@@ -21,11 +21,16 @@
 // 行列: タイマーの 1 コマごとに、ときどき仲間が本体のあとを一列についていく（.scratch/parade/spec.md）。
 // ひとり遊び: 本体がひとりのときは、ときどき波乗りか蝶々を追いかける遊びをする（.scratch/play/spec.md）。
 // 飾り: 本体が作業中にたまに、ふわっと消えて、王冠・サングラス・ヘッドフォン・小鳥のどれかを付けた姿で現れ直し、数秒したらまた消えて飾りなしで戻る（.scratch/outfits/spec.md・.scratch/outfit-fade/spec.md）。
+// /clawd <演目>: 偶然を待たずに演目（波乗り・蝶々・飾り・紙吹雪・驚き・居眠り・ぺしゃんこ）を演じさせる。出番の間は作業中でなくても本体を出す
+//   （出番の進め方は tricks.ts。.scratch/tricks/spec.md）。
+// session.start: /clawd を登録する。このセッションで 2 回目以降の読み込み（読み直し）なら、紙吹雪の出番と回数のトーストで知らせる
+//   （.scratch/reload-fanfare/spec.md。回数は読み直しでも消えない $.state に持つ）。
 // Raster はターミナルにしかないので、ほかの画面では何も描かない。
 //
 // エンジンは on(...) と $.noun.method(...) をソースから読むので、$ を受け取る
 // ヘルパーはファイルの最上位に関数宣言で置く。
 
+import { atom, update } from 'claude-code'
 import type { AgentInfo, AgentStatus, EngineInterface, Register } from 'claude-code'
 
 import {
@@ -54,10 +59,15 @@ import {
   wield,
 } from './crew'
 import { propFor } from './props'
+import { cue, parseTrick, perform, type Show, type TrickId, TRICKS } from './tricks'
 import { WIDEST } from './mascots'
 import { paint, SPRITE_ROWS } from './sprite'
 
 const KEY = 'clawd'
+/** 演目を演じさせるスラッシュコマンド（.scratch/tricks/spec.md） */
+const COMMAND = 'clawd'
+/** このセッションで session.start を受けた回数（.scratch/reload-fanfare/spec.md の R3） */
+const LOADS = atom({ plugin: 'clawd-wander', key: 'loads' } as const, 0)
 const TICK_MS = 100
 /** 何コマごとにエージェントの一覧を見直すか（10 コマ = 1 秒） */
 const POLL_TICKS = 10
@@ -88,11 +98,38 @@ let timing: Timing = timingOf({})
 let plays = true
 /** /config で飾りを止めていなければ true（.scratch/outfit-fade/spec.md の R7） */
 let dresses = true
+/** /clawd で頼まれた演目の出番。出番が無ければ null（.scratch/tricks/spec.md） */
+let show: Show | null = null
 
 export const register: Register = (on, options) => {
   timing = timingOf(options)
   plays = options.play !== false
   dresses = options.outfits !== false
+  // tricks の R13: 作業中にも打て、ターンの終わりを待たずにすぐ効く
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: COMMAND,
+      description: 'Clawd に演目をすぐ演じさせる（引数なしならランダム）',
+      argumentHint: `[${TRICKS.join('|')}]`,
+      immediate: true,
+    })
+    // reload-fanfare の R1・R2: 2 回目以降の読み込みは読み直し
+    const loads = await update($, LOADS, n => n + 1)
+    if (loads >= 2) {
+      summon($, 'confetti')
+      $.ui.toast(`clawd-wander を読み直しました（#${loads - 1}）`)
+    }
+    return next(e)
+  })
+
+  // tricks の R1〜R3・R7・R8: 演目を待ち始め、本体を呼び出す。知らない演目なら一覧を返す
+  on('command.run', { command: COMMAND }, async ($, e) => {
+    const trick = parseTrick(e.args, Math.random)
+    if (trick === null) return { text: `知らない演目です: ${e.args.trim()}\n演目: ${TRICKS.join(', ')}` }
+    summon($, trick)
+    return { text: `Clawd が ${trick} を演じます` }
+  })
+
   on('agent.spawn', async ($, e, next) => {
     const result = await next(e)
     if (result.agentId !== undefined) {
@@ -149,7 +186,8 @@ export const register: Register = (on, options) => {
     const { isWorking, hasSurvey, bodyColumns } = e.props
     lastWorking = isWorking
     // 本体は、Claude が作業中か、サブエージェントが動いているか、圧縮でつぶれている・戻っている間だけ出す（.scratch/always/spec.md・.scratch/squash/spec.md の R7）
-    crew = setMain(crew, wantsMain(crew, isWorking))
+    // tricks の R4: 出番の間は作業中でなくても出す
+    crew = setMain(crew, wantsMain(crew, isWorking || show !== null))
     if (!isVisible(crew) || hasSurvey || !('Raster' in ui) || bodyColumns * 2 < WIDEST) {
       stage = null
       return next(e)
@@ -186,9 +224,12 @@ function tick($: EngineInterface) {
     )
   }
   const canvas = stage.columns * 2
-  const lined = lineUp(crew, Math.random, canvas, timing)
-  const played = plays ? startPlay(lined, Math.random, canvas, timing) : lined
-  crew = advance(dresses ? beginSwap(played, Math.random, timing) : played, canvas, Math.random, timing)
+  stageTrick($, canvas)
+  // tricks の R10: 出番の間は、ひとりでに行列・ひとり遊び・飾りの入れ替えを始めない
+  const free = show === null
+  const lined = free ? lineUp(crew, Math.random, canvas, timing) : crew
+  const played = free && plays ? startPlay(lined, Math.random, canvas, timing) : lined
+  crew = advance(free && dresses ? beginSwap(played, Math.random, timing) : played, canvas, Math.random, timing)
   if (!isVisible(crew)) {
     // 最後の 1 体が消えきった。帯を描き直させ、描くものが無ければ次のコマで止まる
     $.ui.invalidate('ui.render')
@@ -205,6 +246,26 @@ function tick($: EngineInterface) {
       result => missed($, result.deny !== undefined),
       () => missed($, true),
     )
+}
+
+/** 演目 `trick` の出番を始め、本体を呼び出して帯を描き直させる（tricks の R1・R7・R8） */
+function summon($: EngineInterface, trick: TrickId) {
+  ;({ crew, show } = cue(crew, show, trick))
+  crew = setMain(crew, true)
+  $.ui.invalidate('ui.render')
+}
+
+/**
+ * 出番を 1 コマ進める（tricks の状態遷移表）。始められずにやめたら理由をトーストで知らせ（R6）、
+ * 出番が終わったら、作業中でなければ本体を消し始める（R5）
+ */
+function stageTrick($: EngineInterface, canvas: number) {
+  if (show === null) return
+  const next = perform(crew, show, canvas, Math.random, timing)
+  crew = next.crew
+  show = next.show
+  if (next.excuse !== undefined) $.ui.toast(next.excuse)
+  if (show === null) crew = setMain(crew, wantsMain(crew, lastWorking))
 }
 
 /**
@@ -235,7 +296,7 @@ function refresh($: EngineInterface, list: readonly AgentInfo[]) {
     timing,
   )
   // 仲間がいなくなって Claude も作業しておらず、つぶれても戻ってもいなければ、本体も消え始める
-  crew = setMain(crew, wantsMain(crew, lastWorking))
+  crew = setMain(crew, wantsMain(crew, lastWorking || show !== null))
   if (isVisible(crew) !== wasVisible) {
     $.ui.invalidate('ui.render')
   }

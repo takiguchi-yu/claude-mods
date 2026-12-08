@@ -2,6 +2,7 @@
   "name": "clawd-wander",
   "version": "0.1.0",
   "description": "While Claude works, Clawd wanders back and forth in the band above the prompt.",
+  "types": "./types/index.d.ts",
   "userConfig": {
     "doze_seconds": {
       "type": "number",

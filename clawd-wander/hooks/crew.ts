@@ -290,11 +290,24 @@ function outfitSwapStep(m: Member, presence: Presence, timing: Timing): Pick<Mem
  * 条件を満たさないときは random を呼ばない。設定で飾りが止められている（R7）なら、呼び出し元が呼ばない
  */
 export function beginSwap(crew: Crew, random: () => number, timing: Timing = DEFAULT_TIMING): Crew {
-  const [main, ...friends] = crew
-  if (main === undefined || !canWalk(main, timing) || main.play !== null || main.parade !== null) return crew
-  if (main.outfit !== null || main.outfitSwap !== null) return crew
+  if (!canDress(crew, timing) || crew[0]!.outfit !== null) return crew
   if (random() >= OUTFIT_CHANCE) return crew
-  const to = chooseOutfit(random)
+  return dress(crew, chooseOutfit(random), random)
+}
+
+/** 本体が歩けて、ひとり遊びも行列もしておらず、入れ替え中でもない（入れ替えを始められる。.scratch/tricks/spec.md の T1） */
+export function canDress(crew: Crew, timing: Timing = DEFAULT_TIMING): boolean {
+  const main = crew[0]
+  return main !== undefined && canWalk(main, timing) && main.play === null && main.parade === null && main.outfitSwap === null
+}
+
+/**
+ * 本体の飾りを `to` へ入れ替え始める（outfit-fade の R1）。本体は跳ねずに消え始め、消えきったら `to` を付けて現れ直す。
+ * 付けておく長さは OUTFIT_HOLD から `random` で選ぶ。始められるかは呼び出し元が canDress で確かめる
+ */
+export function dress(crew: Crew, to: OutfitId, random: () => number): Crew {
+  const [main, ...friends] = crew
+  if (main === undefined) return crew
   const hold = between(random, OUTFIT_HOLD.min, OUTFIT_HOLD.max)
   return [{ ...main, presence: fadeOut(main.presence), outfitSwap: { to, hold } }, ...friends]
 }
@@ -308,13 +321,21 @@ const widerSide = (x: number, room: number): Heading => (room - x >= x ? 'right'
  * 設定でひとり遊びが止められている（T1）なら、呼び出し元が呼ばない。`canvas` は帯の幅（ピクセル）
  */
 export function startPlay(crew: Crew, random: () => number, canvas: number, timing: Timing = DEFAULT_TIMING): Crew {
-  const [main, ...friends] = crew
-  if (main === undefined || friends.length > 0 || !canWalk(main, timing) || main.parade !== null || main.play !== null) return crew
-  const kinds = playable(main.wanderer.x, roomFor(main.mascot, canvas))
+  const kinds = canPlay(crew, canvas, timing)
   if (kinds.length === 0) return crew
   if (random() >= PLAY_CHANCE) return crew
   const kind = kinds[Math.min(kinds.length - 1, Math.floor(random() * kinds.length))]!
   return beginPlay(crew, kind, canvas, random)
+}
+
+/**
+ * いま始められるひとり遊び（.scratch/play/spec.md の T2〜T7）。本体がひとりで歩けて、行列もひとり遊びもしていなければ、
+ * 帯の広いほうの奥行きが足りる遊び。それ以外は []。`canvas` は帯の幅（ピクセル）
+ */
+export function canPlay(crew: Crew, canvas: number, timing: Timing = DEFAULT_TIMING): PlayKind[] {
+  const [main, ...friends] = crew
+  if (main === undefined || friends.length > 0 || !canWalk(main, timing) || main.parade !== null || main.play !== null) return []
+  return playable(main.wanderer.x, roomFor(main.mascot, canvas))
 }
 
 /** 本体に遊び `kind` を始めさせる（各遊びの仕様の始め方）。`canvas` は帯の幅（ピクセル）。`random` は蝶々の飛んでいられる長さを選ぶ */
@@ -596,6 +617,10 @@ export const squeeze = (crew: Crew, id: string): Crew => crew.map(m => (m.id !==
  */
 export const unsqueeze = (crew: Crew, id: string): Crew =>
   crew.map(m => (m.id !== id || m.squash?.kind !== 'pressed' ? m : { ...m, squash: unpress(m.squash), idle: 0 }))
+
+/** id の 1 体を居眠りさせる（.scratch/tricks/spec.md の T1）。途切れを居眠りの長さにする。いない id・いない 1 体では何もしない */
+export const nap = (crew: Crew, id: string, timing: Timing = DEFAULT_TIMING): Crew =>
+  crew.map(m => (m.id !== id || m.presence.kind !== 'here' ? m : { ...m, idle: Math.max(m.idle, timing.dozeFrames) }))
 
 /**
  * id の 1 体のツールの呼び出しが始まった。動いている呼び出しの数を 1 増やす（emotes の R12）。

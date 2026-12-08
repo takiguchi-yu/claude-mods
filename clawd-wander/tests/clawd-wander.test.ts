@@ -7,11 +7,14 @@ import {
   agentCount,
   assemble,
   beginPlay,
+  canDress,
+  canPlay,
   celebrate,
   type Crew,
   DEFAULT_TIMING,
   disengage,
   beginSwap,
+  dress,
   DOZE_FRAMES,
   engage,
   isVisible,
@@ -20,6 +23,7 @@ import {
   MAIN,
   MAX_AGENTS,
   type Member,
+  nap,
   PARADE_CHANCE,
   poke,
   release,
@@ -45,12 +49,14 @@ import { butterflyPixels, CHASE_MAX, CHASE_MIN, GAP, launch, MIN_CHASE, WATCH_FR
 import { CHEER_FRAMES, confettiPixels } from '../hooks/cheer'
 import { flatten, SPRING_FRAMES } from '../hooks/squash'
 import { chooseOutfit, OUTFIT_CHANCE, OUTFIT_COLOR, OUTFIT_HOLD, type OutfitId, outfitLook } from '../hooks/outfits'
+import { BOW_FRAMES, cue, HOLD_FRAMES, parseTrick, perform, PERFORM_CAP, type Show, TRICKS, WAIT_FRAMES } from '../hooks/tricks'
 
 const PLUGIN = 'clawd-wander'
 const BLUE = 0x6a9bcc
 
 const bandProps = (isWorking: boolean, bodyColumns = 40) => ({
   hasSurvey: false,
+  isCollapsed: false,
   isWorking,
   maxRows: 10,
   bodyColumns,
@@ -79,7 +85,21 @@ const clawd = (x: number, overrides: Partial<Actor> = {}): Actor => ({
   ...overrides,
 })
 
-const agent = (id: string, status: AgentStatus): AgentInfo => ({ id, description: id, type: 'Explore', status })
+// clawd-wander が読むのは id と status だけ。残りは型を満たすための値
+const agent = (id: string, status: AgentStatus): AgentInfo => ({
+  id,
+  description: id,
+  type: 'Explore',
+  status,
+  kind: 'local_agent',
+  taskStatus: status === 'waiting' || status === 'idle' ? 'running' : status,
+  label: id,
+  startTime: 0,
+  cwd: '/',
+  tokenCount: 0,
+  tokenSamples: [],
+  hasRow: false,
+})
 
 /** 決まった順に値を返す乱数の代わり。尽きたら 0 */
 const seq = (...values: number[]) => () => values.shift() ?? 0
@@ -3003,5 +3023,244 @@ test('outfit-fade R1〜R3・register: outfits がオン（既定）なら、作�
   const first = frames.findIndex(white)
   await clock.advance(20_000)
   expect(frames.slice(first).some(cells => !white(cells))).toBe(true)
+  await ui.unmount()
+})
+
+// ---- /clawd で演目をすぐ見せる（.scratch/tricks/spec.md） --------------------------------
+
+/** 作業が始まったばかり（現れかけ）の本体 */
+const calledMain = (x = 50): Crew =>
+  setMain([{ ...assemble()[0]!, wanderer: { x, facing: 'right', mode: 'walk', left: 1000, gait: 'walk', frame: 0 } }], true)
+
+/**
+ * register のタイマーと同じ順に、出番を 1 コマ進めてから全員を 1 コマ進める。出番が終わるか frames コマで止める。
+ * phases は各コマの出番の状態、staged は出番を進めた直後（全員を進める前）の本体、excuses は始められなかった理由
+ */
+function rehearse(crew: Crew, show: Show | null, frames: number, canvas = 200) {
+  let state: { crew: Crew; show: Show | null } = { crew, show }
+  const phases: string[] = []
+  const staged: Member[] = []
+  const excuses: string[] = []
+  for (let i = 0; i < frames && state.show !== null; i += 1) {
+    const next = perform(state.crew, state.show, canvas, () => 0.5)
+    if (next.excuse !== undefined) excuses.push(next.excuse)
+    phases.push(next.show?.phase ?? 'none')
+    staged.push(next.crew[0]!)
+    state = { crew: advance(next.crew, canvas, () => 0.5), show: next.show }
+  }
+  return { ...state, phases, staged, excuses }
+}
+
+const count = (phases: string[], phase: string) => phases.filter(p => p === phase).length
+
+test('tricks R2・R3・契約 parseTrick: 名前ならその演目（乱数は使わない）、空ならランダム、知らない名前は null', () => {
+  const r = counted(0.5)
+  expect(parseTrick('surf', r.random)).toBe('surf')
+  expect(parseTrick('  SQUASH ', r.random)).toBe('squash')
+  expect(r.calls()).toBe(0)
+  expect(parseTrick('', () => 0)).toBe(TRICKS[0])
+  expect(parseTrick('   ', () => 0.9999)).toBe(TRICKS[TRICKS.length - 1])
+  expect(parseTrick('dance', () => 0)).toBe(null)
+})
+
+test('tricks R1・R5・T1・S2→S3→S4→S1: 現れきるまで待って波乗りを始め、遊び終えたら 1 秒お辞儀して出番を終える', () => {
+  const { show } = cue(calledMain(), null, 'surf')
+  const run = rehearse(calledMain(), show, 2000)
+  expect(run.phases[0]).toBe('waiting')
+  const first = run.phases.indexOf('performing')
+  expect(first).toBeGreaterThan(0)
+  expect(run.staged[first]!.play?.kind).toBe('surf')
+  expect(count(run.phases, 'bowing')).toBe(BOW_FRAMES)
+  expect(run.phases[run.phases.length - 1]).toBe('none')
+  expect(run.show).toBe(null)
+  expect(run.crew[0]!.play).toBe(null)
+})
+
+test('tricks T1: butterfly は蝶々を追いかける', () => {
+  const run = rehearse(hereMain(), cue(hereMain(), null, 'butterfly').show, 3000)
+  expect(run.staged[0]!.play?.kind).toBe('butterfly')
+  expect(run.show).toBe(null)
+})
+
+test('tricks T1・契約 canDress・dress: 頼んだ飾りに入れ替わり、外れたら出番が終わる。別の飾りを付けていても入れ替えられる', () => {
+  const run = rehearse(hereMain(), cue(hereMain(), null, 'crown').show, 1000)
+  expect(run.staged[0]!.outfitSwap).toEqual({ to: 'crown', hold: expect.any(Number) })
+  expect(run.staged.some(m => m.outfit === 'crown')).toBe(true)
+  expect(run.show).toBe(null)
+  expect(run.crew[0]!.outfit).toBe(null)
+  const wearing: Crew = [{ ...hereMain()[0]!, outfit: 'shades', wear: 100 }]
+  expect(canDress(wearing)).toBe(true)
+  expect(dress(wearing, 'bird', () => 0)[0]!.outfitSwap).toEqual({ to: 'bird', hold: OUTFIT_HOLD.min })
+  expect(canDress(surfing())).toBe(false)
+})
+
+test('tricks T1: confetti・startle は、いるようになったコマで始まる', () => {
+  const confetti = rehearse(calledMain(), cue(calledMain(), null, 'confetti').show, 500)
+  const at = confetti.phases.indexOf('performing')
+  expect(confetti.staged[at - 1]!.presence.kind).not.toBe('here')
+  expect(confetti.staged[at]!.cheer).toBe(CHEER_FRAMES)
+  expect(confetti.show).toBe(null)
+  const startle = rehearse(hereMain(), cue(hereMain(), null, 'startle').show, 500)
+  expect(startle.staged[0]!.startle).toBe(STARTLE_FRAMES)
+  expect(startle.show).toBe(null)
+})
+
+test('tricks T1・S3 の HOLD 後・契約 nap: doze は 2 秒居眠りして起き、squash は 2 秒つぶれてからぽよんと戻る', () => {
+  const doze = rehearse(hereMain(), cue(hereMain(), null, 'doze').show, 500)
+  expect(doze.staged[0]!.idle).toBeGreaterThanOrEqual(DOZE_FRAMES)
+  expect(count(doze.phases, 'performing')).toBe(HOLD_FRAMES)
+  expect(doze.crew[0]!.idle).toBeLessThan(DOZE_FRAMES)
+  expect(nap(calledMain(), MAIN)[0]!.idle).toBe(0) // 現れかけでは眠らせない
+  const squash = rehearse(hereMain(), cue(hereMain(), null, 'squash').show, 500)
+  expect(squash.staged[0]!.squash?.kind).toBe('pressed')
+  expect(squash.staged[HOLD_FRAMES - 1]!.squash?.kind).toBe('pressed')
+  expect(squash.staged[HOLD_FRAMES]!.squash?.kind).toBe('spring')
+  expect(squash.show).toBe(null)
+  expect(squash.crew[0]!.squash).toBe(null)
+})
+
+test('tricks R6: 10 秒待っても始められなければやめて理由を返す（仲間がいる・帯が狭い・手が離せない）', () => {
+  const crowded = sync(hereMain(), ['a'], () => 0, 200)
+  const withFriend = rehearse(crowded, cue(crowded, null, 'surf').show, 1000)
+  expect(withFriend.phases.length).toBe(WAIT_FRAMES)
+  expect(withFriend.excuses).toEqual(['/clawd surf: 仲間がいる間はできません'])
+  expect(withFriend.show).toBe(null)
+  const narrow = rehearse(hereMain(5), cue(hereMain(5), null, 'butterfly').show, 1000, 40)
+  expect(canPlay(hereMain(5), 40)).toEqual([])
+  expect(narrow.excuses).toEqual(['/clawd butterfly: 帯が狭くてできません'])
+  const startled = poke(hereMain(), MAIN, true)
+  const busy = perform(startled, { trick: 'crown', phase: 'waiting', left: 1 }, 200, () => 0.5)
+  expect(busy.excuse).toBe('/clawd crown: Clawd の手が離せず、始められませんでした')
+})
+
+test('tricks R7・R8・契約 cue: つぶれている途中で替えると戻り始め、居眠りしていれば起こす。驚かせはしない', () => {
+  const pressed = rehearse(hereMain(), cue(hereMain(), null, 'squash').show, 5)
+  expect(pressed.crew[0]!.squash?.kind).toBe('pressed')
+  const swapped = cue(pressed.crew, pressed.show, 'confetti')
+  expect(swapped.crew[0]!.squash?.kind).toBe('spring')
+  expect(swapped.show).toEqual({ trick: 'confetti', phase: 'waiting', left: WAIT_FRAMES })
+  const dozing = nap(hereMain(), MAIN)
+  const woken = cue(dozing, null, 'surf').crew[0]!
+  expect(woken.idle).toBe(0)
+  expect(woken.startle).toBe(0)
+})
+
+test('tricks R11: 演じ始めて 60 秒たっても終わらなければ、お辞儀に移る', () => {
+  const run = rehearse(hereMain(), cue(hereMain(), null, 'surf').show, 2000, 4000)
+  expect(count(run.phases, 'performing')).toBe(PERFORM_CAP)
+  expect(count(run.phases, 'bowing')).toBe(BOW_FRAMES)
+})
+
+/** セッションの始まりと、コマンドの登録に答える（エンジンの代わり）。登録されたコマンドを返す */
+function engineStart(on: On) {
+  const registered: unknown[] = []
+  on('session.start', async (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', async (_$, e) => {
+    registered.push(e)
+    return { value: { command: e.name } }
+  })
+  return registered
+}
+
+/** 人がプロンプトで `/clawd <args>` と打ったときの command.run */
+const typed = (args: string) => ({
+  command: 'clawd',
+  args,
+  origin: { kind: 'composer' as const },
+  presentation: { isFullscreen: false, columns: 100 },
+})
+
+/** 作業していない帯を描き、/clawd を打てるようにする（session.start でコマンドを登録する） */
+async function idleStage($: Parameters<TestBody>[0], on: On, bodyColumns = 100) {
+  const clock = mock.clock(on)
+  beneath(on)
+  engineStart(on)
+  on('agent.list', async () => ({ value: [] }))
+  const frames: string[] = []
+  on('ui.blit', async (_$, e) => {
+    if ('cells' in e) frames.push(e.cells)
+    return { value: {} }
+  })
+  const toasts: string[] = []
+  on('ui.toast', async (_$, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...band(false, bodyColumns), surface: 'terminal' })
+  return { clock, frames, toasts, ui }
+}
+
+test('tricks R13・register: session.start で /clawd をすぐ効くコマンドとして登録する', async ($, on) => {
+  const registered = engineStart(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(registered).toEqual([expect.objectContaining({ name: 'clawd', immediate: true })])
+})
+
+test('tricks R1・R4・R5・R9・register: 作業していない帯で /clawd surf を打つと、play がオフでも現れて波乗りし、終わると消える', STEADY, async ($, on) => {
+  const { clock, frames, ui } = await idleStage($, on)
+  await clock.advance(1000)
+  expect(frames.length).toBe(0) // 作業していないので出ない
+  const { text } = await $.command.run(typed('surf'))
+  expect(text).toBe('Clawd が surf を演じます')
+  await clock.advance(2000)
+  expect(frames.some(cells => cellColors(cells).has(BOARD))).toBe(true)
+  await clock.advance(PERFORM_CAP * 100)
+  const drawn = frames.length
+  await clock.advance(5000)
+  expect(frames.length).toBe(drawn) // 消えきってタイマーが止まった
+  await ui.unmount()
+})
+
+test('tricks R3・register: 知らない演目では一覧を返し、本体を呼び出さない', STEADY, async ($, on) => {
+  const { clock, frames, ui } = await idleStage($, on)
+  const { text } = await $.command.run(typed('dance'))
+  expect(text).toBe(`知らない演目です: dance\n演目: ${TRICKS.join(', ')}`)
+  await clock.advance(2000)
+  expect(frames.length).toBe(0)
+  await ui.unmount()
+})
+
+test('tricks R6・register: 帯が狭くて始められなければ、10 秒でトーストを出して本体は消える', STEADY, async ($, on) => {
+  const { clock, frames, toasts, ui } = await idleStage($, on, 20)
+  await $.command.run(typed('butterfly'))
+  await clock.advance(WAIT_FRAMES * 100 + 3000)
+  expect(toasts).toEqual(['/clawd butterfly: 帯が狭くてできません'])
+  const drawn = frames.length
+  await clock.advance(5000)
+  expect(frames.length).toBe(drawn)
+  await ui.unmount()
+})
+
+test('tricks R10・register: 出番の間は、outfits がオンでも、ひとりでに飾りの入れ替えを始めない', { options: { play: false, doze_seconds: DOZE_OFF } }, async ($, on) => {
+  const { clock, frames, ui } = await idleStage($, on, 40)
+  // 紙吹雪の出番（およそ 2.5 秒）が切れないよう 2 秒ごとに打ち直す。入れ替えを止めなければ 6000 コマのうちに始まらない確率は 100 万分の 2 未満
+  for (let i = 0; i < 300; i += 1) {
+    await $.command.run(typed('confetti'))
+    await clock.advance(2000)
+  }
+  expect(frames.length).toBeGreaterThan(0)
+  expect(frames.some(cells => cellColors(cells).has(OUTFIT_COLOR))).toBe(false)
+  await ui.unmount()
+})
+
+// ---- 読み直しファンファーレ（.scratch/reload-fanfare/spec.md） --------------------------------
+
+test('reload-fanfare R1〜R3・register: 最初の読み込みでは何も出さず、2 回目からは紙吹雪と読み直しの回数を出す', STEADY, async ($, on) => {
+  const { clock, frames, toasts, ui } = await idleStage($, on, 60) // ここで 1 回目の session.start
+  await clock.advance(3000)
+  expect(toasts).toEqual([]) // R2
+  expect(frames.length).toBe(0)
+  for (const n of [1, 2]) {
+    const start = frames.length
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await clock.advance(4000) // 現れて紙吹雪を降らせ、お辞儀して消えはじめる
+    expect(toasts[n - 1]).toBe(`clawd-wander を読み直しました（#${n}）`)
+    expect(frames.slice(start).some(hasConfetti)).toBe(true)
+  }
+  await clock.advance(5000)
+  const drawn = frames.length
+  await clock.advance(3000)
+  expect(frames.length).toBe(drawn) // 作業していないので、終わると消える
   await ui.unmount()
 })
