@@ -82,6 +82,9 @@ export const register: Register = (on, options) => {
                 </Box>
               )
             case 'table':
+              // Off the terminal (desktop, VS Code, phones) text is set in a proportional face,
+              // so the │ and ─── drawn here cannot line up; the surface's own table can.
+              if (e.surface !== 'terminal') return <Markdown key={`b${i}`} text={block.source} />
               return (
                 <Box key={`b${i}`} flexDirection="column">
                   {layoutTable(block.rows, available, ctx).map((line, l) => (

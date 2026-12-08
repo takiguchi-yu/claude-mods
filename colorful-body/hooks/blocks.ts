@@ -5,7 +5,7 @@ export type Block =
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'plain'; text: string }
   | { kind: 'item'; indent: number; marker: string; text: string }
-  | { kind: 'table'; rows: string[][] }
+  | { kind: 'table'; rows: string[][]; source: string }
   | { kind: 'markdown'; text: string }
   | { kind: 'blank' }
 
@@ -35,6 +35,12 @@ export const splitRow = (line: string): string[] => {
   }
   cells.push(cell.trim())
   return cells
+}
+
+// The common indent comes off, so a table nested in a list is not read as an indented code block.
+const dedent = (raw: string[]): string => {
+  const pad = Math.min(...raw.map(l => /^\s*/.exec(l)?.[0].length ?? 0))
+  return raw.map(l => l.slice(pad)).join('\n')
 }
 
 const isSeparatorRow = (cells: string[]) => cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c))
@@ -84,7 +90,7 @@ export const splitBlocks = (source: string): Block[] => {
       while (end + 1 < lines.length && TABLE_LINE.test(lines[end + 1] ?? '')) end += 1
       const rows = lines.slice(i, end + 1).map(splitRow)
       if (rows.length >= 2 && isSeparatorRow(rows[1] ?? [])) {
-        blocks.push({ kind: 'table', rows: [rows[0] ?? [], ...rows.slice(2)] })
+        blocks.push({ kind: 'table', rows: [rows[0] ?? [], ...rows.slice(2)], source: dedent(lines.slice(i, end + 1)) })
       } else {
         for (const raw of lines.slice(i, end + 1)) pushMarkdown(raw)
       }

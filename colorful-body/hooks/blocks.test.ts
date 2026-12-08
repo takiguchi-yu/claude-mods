@@ -9,7 +9,11 @@ test('blocks: headings, items, tables split out; fences stay markdown; blanks no
     'heading', 'blank', 'plain', 'blank', 'item', 'item', 'item', 'blank', 'table', 'blank', 'markdown',
   ])
   expect(blocks[5]).toEqual({ kind: 'item', indent: 2, marker: '-', text: 'nested' })
-  expect(blocks[8]).toEqual({ kind: 'table', rows: [['A', 'B'], ['x', '`y`']] })
+  expect(blocks[8]).toEqual({ kind: 'table', rows: [['A', 'B'], ['x', '`y`']], source: '| A | B |\n|---|---|\n| x | `y` |' })
+})
+
+test('an indented table loses its common indent in source', async () => {
+  expect(splitBlocks('    | A | B |\n    |---|---|\n    | x | y |')[0]).toMatchObject({ kind: 'table', source: '| A | B |\n|---|---|\n| x | y |' })
 })
 
 test('a pipe line without a separator row stays markdown', async () => {
