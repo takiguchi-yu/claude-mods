@@ -2268,6 +2268,9 @@ test('surf R16・paint: どの形・x の偶奇でも、本体の橙と板の黄
   }
 })
 
+/** 10 分ぶんのコマを実際に回すので、既定の 5 秒では足りない（実測 6〜7 秒） */
+const PLAY_TIMEOUT_MS = 60_000
+
 /**
  * ひとりの本体を `minutes` 分歩かせ、帯に黄色（波乗りの板と蝶々の色）が出たか（ひとり遊びをしたか）。
  * 小踊りだけでは黄色が出ないが、10 分の遊びがすべて小踊りになる確率は無視できる。
@@ -2289,11 +2292,11 @@ async function playsWithin($: Parameters<TestBody>[0], on: On, minutes: number):
   return played
 }
 
-test('play R5・T1・register: play が false なら、10 分ひとりで歩いてもひとり遊びをしない', { options: { play: false, outfits: false, doze_seconds: 3600 } }, async ($, on) => {
+test('play R5・T1・register: play が false なら、10 分ひとりで歩いてもひとり遊びをしない', { options: { play: false, outfits: false, doze_seconds: 3600 }, timeoutMs: PLAY_TIMEOUT_MS }, async ($, on) => {
   expect(await playsWithin($, on, 10)).toBe(false)
 })
 
-test('play R1・R5・register: play がオン（既定）なら、10 分ひとりで歩く間にひとり遊びをする', { options: { outfits: false, doze_seconds: 3600 } }, async ($, on) => {
+test('play R1・R5・register: play がオン（既定）なら、10 分ひとりで歩く間にひとり遊びをする', { options: { outfits: false, doze_seconds: 3600 }, timeoutMs: PLAY_TIMEOUT_MS }, async ($, on) => {
   expect(await playsWithin($, on, 10)).toBe(true)
 })
 
@@ -2442,9 +2445,9 @@ const COMPACTION: TestOptions = {
     },
     {
       name: 'compactor',
-      tier: 'prepend',
-      // 圧縮を起こす役。$.session.compact は呼んだプラグインのフックを通らないので、テスト（＝clawd-wander の $）からではなく、
-      // 別のプラグインから起こす。CompactNow という名前のツール呼び出しを合図にする
+      // user に置く。prepend・append は組織の mod の扱いで、その $ の呼び出しは利用者の mod（clawd-wander）に届かない（型定義の Tier）
+      tier: 'user',
+      // 圧縮を起こす役。CompactNow という名前のツール呼び出しを合図にする
       register(on) {
         on('tool.call', async ($, e, next) => {
           if ((e as { tool: string }).tool !== 'CompactNow') return next(e)
