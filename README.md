@@ -12,7 +12,7 @@
 ## インストール
 
 ```bash
-claude plugin marketplace add ~/git/private/claude-mods
+claude plugin marketplace add ~/git/dev/claude-mods
 claude plugin install <mod>@local-mods --scope user
 ```
 
@@ -24,5 +24,5 @@ claude plugin install <mod>@local-mods --scope user
 効くのは、設定を入れたあとに始めたセッションから。
 
 ```json
-"CLAUDE_CODE_PLUGIN_DIRS": "/Users/<you>/git/private/claude-mods/clawd-wander:/Users/<you>/git/private/claude-mods/colorful-body"
+"CLAUDE_CODE_PLUGIN_DIRS": "/Users/<you>/git/dev/claude-mods/clawd-wander:/Users/<you>/git/dev/claude-mods/colorful-body"
 ```
