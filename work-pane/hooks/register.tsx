@@ -46,6 +46,8 @@ import { buildScene } from './scene'
 import { bodyOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
 const PANE = 'work-pane'
+/** グラフの操作のヒント（R121）。キーは図をクリックしてから届き、Esc で入力欄に戻る（R116） */
+const MAP_HINT = 'クリックで選択 · n/p 次・前 · hjkl/矢印 移動 · Esc 戻る'
 const TITLE = '作業のいま'
 const COMMAND = 'work'
 /** エージェント一覧を読み直す間隔（R12） */
@@ -264,8 +266,9 @@ export const register: Register = on => {
     // 状態の印。スピナーか、止まった記号
     const markOf = (key: string, look: Look) => (look.isSpinning ? spinner(key) : <Text color={look.color}>{look.mark}</Text>)
 
-    // R22: 角丸の枠と、見出しの右端の添え書き。R89: scroll はペインに収まらない分をスクロールさせる部分（描画全体で 1 つ）
-    const card = (title: string, aside: RenderElement | null, body: RenderElement | null, scroll: RenderElement | null = null) => (
+    // R22: 角丸の枠と、見出しの右端の添え書き。R89: scroll はペインに収まらない分をスクロールさせる部分（描画全体で 1 つ）。
+    // foot はスクロールの外の最下行（R121）
+    const card = (title: string, aside: RenderElement | null, body: RenderElement | null, scroll: RenderElement | null = null, foot: RenderElement | null = null) => (
       <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
         <Box flexDirection="row" justifyContent="space-between">
           <Text bold>{title}</Text>
@@ -277,6 +280,7 @@ export const register: Register = on => {
             {scroll}
           </Box>
         )}
+        {foot}
       </Box>
     )
 
@@ -668,6 +672,12 @@ export const register: Register = on => {
               </Box>,
               null,
               shownView === 'map' ? mapBody : agentBody,
+              // R121: キーとクリックを受けるのは Client だけなので、Client のある画面でだけ操作のヒントを出す
+              shownView === 'map' && Client !== null ? (
+                <Text key="hint" dimColor>
+                  {fit(MAP_HINT, inner)}
+                </Text>
+              ) : null,
             )
     return (
       <Box flexDirection="column">

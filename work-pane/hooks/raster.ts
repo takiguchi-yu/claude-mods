@@ -19,9 +19,22 @@ const DOT_RADIUS = 1.2
 const MIN_TAG_CELLS = 5
 
 /** 1 行の中の、同じ見た目の文字のまとまり */
-/** ノードを塗る色（R69）。返事待ち・失敗は種類の色より優先する */
+/**
+ * 終わったエージェントの色（R113）。今のテーマの merged（#A78BFA）を背景（#262626）へ 45% 寄せた色。
+ * Claude Code は dimColor の文字を種類の色ではなく灰色で描き、mod からテーマの色は読めないので、固定の色にする
+ */
+export const STILL_AGENT_COLOR = '#6D5E9B'
+
+/** ノードを塗る色と、dimColor にするか（R69・R113）。返事待ち・失敗は種類の色より優先する */
+function looksOf(n: SceneNode): { color: string; isDim: boolean } {
+  if (n.alert !== undefined) return { color: n.alert, isDim: false }
+  if (n.kind === 'agent' && n.isDim) return { color: STILL_AGENT_COLOR, isDim: false }
+  return { color: KIND_COLOR[n.kind], isDim: n.isDim }
+}
+
+/** ノードを塗る色（R69・R113） */
 export function colorOf(n: SceneNode): string {
-  return n.alert ?? KIND_COLOR[n.kind]
+  return looksOf(n).color
 }
 
 export type Run = { text: string; color?: string; isDim?: boolean; isBold?: boolean }
@@ -124,7 +137,7 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
   for (const n of scene.nodes) {
     const c = center(n, scale)
     const r = n.radius
-    const isDim = n.isDim || (near !== null && !near.nodes.has(n.id))
+    const isDim = looksOf(n).isDim || (near !== null && !near.nodes.has(n.id))
     for (let y = Math.floor(c.y - r - 1); y <= Math.ceil(c.y + r + 1); y += 1) {
       for (let x = Math.floor(c.x - r - 1); x <= Math.ceil(c.x + r + 1); x += 1) {
         if ((x - c.x) ** 2 + (y - c.y) ** 2 > r * r + 0.5) continue
@@ -190,12 +203,14 @@ function cellSteps(seq: readonly { x: number; y: number }[]): { x: number; y: nu
 /** 円が覆う桁の範囲 */
 function extent(n: SceneNode, scale: number): { left: number; right: number; top: number; bottom: number } {
   const c = center(n, scale)
-  const r = n.radius
+  // 円を塗る点と同じ条件（中心からの距離の 2 乗が r² + 0.5 以下）で、点の行・列にいちばん近い組から端を出す。
+  // 中心は点と点の間（0.5 ずれ）にあるので、もう一方の向きのずれは最小で 0.5
+  const reach = Math.sqrt(n.radius * n.radius + 0.25)
   return {
-    left: Math.floor((c.x - r) / 2),
-    right: Math.floor((c.x + r) / 2),
-    top: Math.floor((c.y - r) / 4),
-    bottom: Math.floor((c.y + r) / 4),
+    left: Math.floor(Math.ceil(c.x - reach) / 2),
+    right: Math.floor(Math.floor(c.x + reach) / 2),
+    top: Math.floor(Math.ceil(c.y - reach) / 4),
+    bottom: Math.floor(Math.floor(c.y + reach) / 4),
   }
 }
 
@@ -234,11 +249,13 @@ function placeTags(
     const min = n.kind === 'file' ? Math.min(want, MIN_TAG_CELLS) : want
     const row = Math.round(n.row)
     const mid = Math.round(n.col * scale) - Math.floor(want / 2)
-    const right = () => ({ r: row, start: e.right + 1, len: room(row, e.right + 1, want) })
+    // ファイル名は円から 1 桁空ける（エージェントと main のタグは円に付けて置く）
+    const gap = n.kind === 'file' ? 1 : 0
+    const right = () => ({ r: row, start: e.right + 1 + gap, len: room(row, e.right + 1 + gap, want) })
     const left = () => {
       let k = 0
-      while (k < want && isOpen(row, e.left - 1 - k)) k += 1
-      return { r: row, start: e.left - k, len: k }
+      while (k < want && isOpen(row, e.left - 1 - gap - k)) k += 1
+      return { r: row, start: e.left - gap - k, len: k }
     }
     const centered = (r: number) => ({ r, start: mid, len: room(r, mid, want) === want ? want : 0 })
     const below = () => centered(e.bottom + 1)
@@ -251,7 +268,7 @@ function placeTags(
       const { r, start, len } = t()
       if (len < min || len === 0) continue
       const text = len >= want ? n.tag : fit(n.tag, len)
-      const isDim = n.isDim || (near !== null && !near.nodes.has(n.id))
+      const isDim = looksOf(n).isDim || (near !== null && !near.nodes.has(n.id))
       let c = start
       for (const ch of text) {
         const w = cellsOf(ch)
@@ -325,12 +342,22 @@ export function stepFrom(scene: Scene, from: string | null, key: 'next' | 'prev'
 }
 
 /** 凡例（R112） */
-export function legend(): Run[] {
+/**
+ * 凡例の 1 行（R112）。ノードの種類の色に続けて、線の意味（書いた・読んだ・流れる点）を線と同じ色の記号で出す。
+ * width に入らなければ区切りの空白を詰め、それでも入らなければ線の部分を省く（2 行にはしない）。
+ * 動きを減らす設定では点を流さないので、Live を出さない（R105）
+ */
+export function legend(width: number = Number.POSITIVE_INFINITY, isMotionReduced: boolean = false): Run[] {
   const kinds: SceneKind[] = ['main', 'session', 'agent', 'file']
-  return kinds.flatMap((k, i) => [
-    { text: '●', color: KIND_COLOR[k] },
-    { text: ` ${KIND_NAME[k]}${i < kinds.length - 1 ? '  ' : ''}`, isDim: true },
-  ])
+  const nodes: Run[][] = kinds.map(k => [{ text: '●', color: KIND_COLOR[k] }, { text: ` ${KIND_NAME[k]}`, isDim: true }])
+  const edges: Run[][] = [
+    [{ text: '⠤⠤', color: EDGE_COLOR.write }, { text: ' Write', isDim: true }],
+    [{ text: '⠤⠤', color: EDGE_COLOR.read }, { text: ' Read', isDim: true }],
+    ...(isMotionReduced ? [] : [[{ text: '•', color: GLOW_COLOR }, { text: ' Live', isDim: true }]]),
+  ]
+  const join = (groups: Run[][], sep: string): Run[] => groups.flatMap((g, i) => (i === 0 ? g : [{ text: sep }, ...g]))
+  const tries = [join([...nodes, ...edges], '  '), join([...nodes, ...edges], ' '), join(nodes, '  '), join(nodes, ' ')]
+  return tries.find(runs => cellsOf(runs.map(r => r.text).join('')) <= width) ?? tries[tries.length - 1]!
 }
 
 /** インスペクタの 3 行（R115）。width は欄の桁数 */

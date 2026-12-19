@@ -4,7 +4,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { addTouch, assignSlots, drawList, GLOW_MS, isHumanAsk, liveOf, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf } from '../hooks/map'
 import type { MapNode } from '../hooks/map'
 import { cellsOf } from '../hooks/model'
-import { hitAt, inspector, legend, neighbors, paint, stepFrom } from '../hooks/raster'
+import { hitAt, inspector, legend, neighbors, paint, STILL_AGENT_COLOR, stepFrom } from '../hooks/raster'
 import type { Painted, View } from '../hooks/raster'
 import { buildScene, tagLetter } from '../hooks/scene'
 import type { Scene, SceneNode } from '../hooks/scene'
@@ -245,7 +245,13 @@ describe('地図の点字', () => {
     expect(cellsIn(p, 'permission')).toBeGreaterThan(0)
     expect(cellsIn(p, 'error')).toBeGreaterThan(0)
     expect(p.rows.flat().some(r => r.color === 'error' && r.isDim === true)).toBe(false) // 失敗は dim にしない
-    expect(p.rows.flat().some(r => r.color === 'merged' && r.isDim === true)).toBe(true) // 完了は dim
+    // R113: 完了は灰色（dimColor）ではなく暗めの紫で、dimColor にしない
+    expect(p.rows.flat().some(r => r.color === STILL_AGENT_COLOR && r.isDim !== true)).toBe(true)
+    expect(p.rows.flat().some(r => r.color === 'merged')).toBe(false)
+    expect(inspector(scene.nodes.find(n => n.id === 'a3')!, 60)[0]![0]).toMatchObject({ text: 'E1', color: STILL_AGENT_COLOR })
+    // R118: 強調から外れたときは、完了したものも dim（灰色）
+    const away = paint(scene, 60, view({ focus: 'peer:2' }))
+    expect(away.rows.flat().some(r => r.color === STILL_AGENT_COLOR && r.isDim === true)).toBe(true)
     expect(scene.nodes.find(n => n.id === 'peer:2')?.radius).toBe(2.2) // 返事待ちは動いているものと同じ大きさ
     const head = inspector(scene.nodes.find(n => n.id === 'peer:2')!, 60)[0]!
     expect(head.find(r => r.text.includes('返事待ち'))?.color).toBe('permission')
@@ -272,6 +278,20 @@ describe('地図の点字', () => {
     expect(rows[1]?.[15]).toMatch(/[\u2801-\u28ff]/) // b の円が残る
     expect(rows[1]).toContain('abcdefg')
     expect(rows[1]?.indexOf('abcdefg')).toBeLessThan(12)
+  })
+
+  test('R114: ファイル名は円から左右とも 1 桁空け、エージェントのタグは円に付けて置く', () => {
+    const file = (id: string, col: number, tag: string, side: -1 | 1): SceneNode => ({ id, kind: 'file', col, row: 1, radius: 1, tag, side, isDim: false, title: tag, word: '', info: '', detail: '' })
+    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'E1', side: 1, isDim: false, title: 'E1', word: '', info: '', detail: '' }
+    const scene: Scene = { columns: 40, rows: 3, nodes: [file('r', 30, 'db.ts', 1), file('l', 8, 'api.ts', -1), agent], edges: [], notes: [], frame: 0 }
+    const row = textOfPaint(paint(scene, 40, view()))[1] ?? ''
+    expect(row).toContain('⠶ db.ts')
+    expect(row).toContain('api.ts ⠶')
+    expect(row).toMatch(/E1[\u2801-\u28ff]/) // 右に置いたエージェントのタグは内側（左）に、円に付けて置く
+    // 右端に寄ったファイルは、空けた 1 桁のぶん名前を縮めて欄に収める
+    const edge = textOfPaint(paint({ ...scene, nodes: [file('r', 32, 'register.tsx', 1)] }, 40, view()))[1] ?? ''
+    expect(cellsOf(edge)).toBe(40)
+    expect(edge).toMatch(/⠶ regis…$/)
   })
 
   test('R114: 線の通らない場所があれば、線の上にはタグを置かない', () => {
@@ -344,7 +364,15 @@ describe('地図の点字', () => {
   })
 
   test('R112・R115・R75: 凡例と、インスペクタの 3 行。収まらない件名は … で切り、状態は右端', () => {
-    expect(legend().map(r => r.text).join('')).toBe('● main  ● Session  ● Agent  ● File')
+    const text = (w: number, isMotionReduced = false) => legend(w, isMotionReduced).map(r => r.text).join('')
+    expect(text(61)).toBe('● main  ● Session  ● Agent  ● File  ⠤⠤ Write  ⠤⠤ Read  • Live')
+    expect(text(60)).toBe('● main ● Session ● Agent ● File ⠤⠤ Write ⠤⠤ Read • Live') // 入らなければ空白を詰める
+    expect(text(54)).toBe('● main  ● Session  ● Agent  ● File') // それでも入らなければ線の部分を省く
+    expect(text(33)).toBe('● main ● Session ● Agent ● File')
+    expect(text(20)).toBe('● main ● Session ● Agent ● File') // どれも入らなければ、いちばん短い形
+    expect(text(61, true)).toBe('● main  ● Session  ● Agent  ● File  ⠤⠤ Write  ⠤⠤ Read') // R105: 点を流さないので Live を出さない
+    const colors = legend(61).filter(r => r.text === '⠤⠤' || r.text === '•').map(r => r.color)
+    expect(colors).toEqual(['warning', 'inactive', 'claude']) // 記号は線と同じ色
     const node = { ...sc.nodes.find(n => n.id === 'a1')!, title: 'Explore とても長い説明のサブエージェント', word: '稼働中' }
     const lines = inspector(node, 30).map(l => l.map(r => r.text).join(''))
     expect(cellsOf(lines[0] ?? '')).toBe(30)

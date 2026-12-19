@@ -1271,9 +1271,16 @@ async function edgeOn(ui: MapUi, id: string): Promise<SceneEdge | undefined> {
   return (await sceneOf(ui))?.edges.find(e => e.id === id)
 }
 
-/** 地図の Client の中で、その色で描いた桁の数 */
+/** 地図の Client の中で、その色で描いた桁の数。凡例（R112）の記号は数えない */
 async function colorCells(ui: MapUi, color: string): Promise<number> {
-  return (await ui.findAll({ type: 'Text', in: 'graph' })).filter(t => t.props.color === color).reduce((n, t) => n + [...t.text].length, 0)
+  let n = 0
+  let skip = 0 // 凡例の行の、まだ飛ばしていない文字数（行の Text のあとに、行を分けた Text が続く）
+  for (const t of await ui.findAll({ type: 'Text', in: 'graph' })) {
+    if (skip > 0) skip -= t.text.length
+    else if (t.text.startsWith('● main')) skip = t.text.length
+    else if (t.props.color === color) n += [...t.text].length
+  }
+  return n
 }
 
 /** 地図の Client の文字（点の位置の見比べに使う） */
@@ -1465,7 +1472,7 @@ describe('地図', () => {
     await $.tool.call({ tool: 'Edit', file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b', agentId: 'a1' })
     await clock.advance(2000)
     const ui = await mapView($, 90)
-    const head = async () => (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).find(t => /稼働中$|入力待ち$|Read$|Write$/.test(t))
+    const head = async () => (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).find(t => / {2,}(稼働中|入力待ち|Read|Write)$/.test(t))
     expect(await head()).toMatch(/^main {2}このセッション +入力待ち$/) // 選んでいなければ main
     // R116: n で次（main のファイル）、もう一度で E1
     await ui.key({ key: 'n', in: 'graph' })
@@ -1675,6 +1682,37 @@ describe('地図', () => {
     expect((await edgeOn(ui, 'e:peer:s-0002:/repo/spec.md'))).toMatchObject({ isFresh: false })
     expect((await edgeOn(ui, 'e:peer:s-0002:/repo/types.ts'))).toMatchObject({ isFresh: true })
     await ui.unmount()
+  })
+
+  test('R121: グラフの欄の最下行に操作のヒントを出す。ツリーと Client の無い画面では出さない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await clock.settle()
+    const hint = /^クリックで選択 · n\/p 次・前 · hjkl\/矢印 移動 · Esc 戻る$/
+    let ui = await mapView($, 90)
+    const texts = await ui.findAll({ type: 'Text' })
+    const at = texts.findIndex(t => hint.test(t.text))
+    expect(at).toBeGreaterThan(-1)
+    expect(texts[at]?.props.dimColor).toBe(true)
+    // 欄の枠の中で、スクロールする部分のすぐ後ろ（最下行）に置く
+    type Child = { type?: string; props?: { key?: string }; children?: unknown[] } | null
+    const card = (await ui.findAll({ type: 'Box' })).find(b => b.children.some(c => (c as Child)?.props?.key === 'scroll'))
+    const kids = (card?.children ?? []) as Child[]
+    const scroll = kids.findIndex(c => c?.props?.key === 'scroll')
+    expect(scroll).toBeGreaterThan(-1)
+    expect(scroll).toBe(kids.length - 2) // スクロールする部分の後ろはヒントの行だけ
+    expect(JSON.stringify(kids[scroll + 1])).toContain('クリックで選択')
+    await ui.press({ key: 'view:tree' })
+    expect(await ui.find({ type: 'Text', text: hint })).toBeUndefined()
+    await ui.press({ key: 'view:map' })
+    await ui.unmount()
+    ui = await mapView($, 30) // 入らない幅では … で切る
+    expect(await ui.find({ type: 'Text', text: /^クリックで選択 .*…$/ })).toBeDefined()
+    await ui.unmount()
+    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
+    expect(await plain.find({ type: 'Text', text: hint })).toBeUndefined()
+    await plain.unmount()
   })
 
   test('R69・R113: 失敗したサブエージェントは error の色で dim にせず、完了したものは dim にする', async ($, on) => {

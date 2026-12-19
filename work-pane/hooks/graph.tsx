@@ -125,7 +125,7 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
   )
   return (
     <Box flexDirection="column">
-      {line(legend(), 'legend')}
+      {line(legend(columns, surface.isMotionReduced), 'legend')}
       {painted.rows.map((runs, i) => line(runs, `g${i}`))}
       {props.notes.map((note, i) => (
         <Text key={`n${i}`} dimColor>
