@@ -1,8 +1,8 @@
 // 地図の純粋な関数のテスト。名前の R 番号は .scratch/work-pane/spec.md を指す。値はすべて架空のもの。
 import { describe, expect, test } from 'claude-code/testing'
 
-import { addTouch, assignSlots, drawMap, GLOW_MS, isHumanAsk, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf, TRUNK_GAP } from '../hooks/map'
-import { dotAt } from '../hooks/glow'
+import { addTouch, assignSlots, drawMap, GLOW_MS, isHumanAsk, liveOf, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf, TRUNK_GAP } from '../hooks/map'
+import { dotAt, liveDotAt } from '../hooks/glow'
 import { isDotAt } from '../hooks/trunk'
 import type { MapNode, Part } from '../hooks/map'
 import { cellsOf } from '../hooks/model'
@@ -283,6 +283,43 @@ describe('地図の並べ方', () => {
     expect(trunks.some(p => p.key.startsWith('trunk:a2'))).toBe(false)
   })
 
+  test('R106: 動いているノードの、時刻がいちばん新しいファイルを流し続ける線にする。時刻 0 は除き、同じ時刻なら記録の後ろのもの', () => {
+    const files = [touch('/r/a.ts', 'read', T - 300), touch('/r/b.ts', 'write', T - 100), touch('/r/c.ts', 'read', T - 200)]
+    expect(liveOf(node('a1', 'A1', files))).toBe('/r/b.ts')
+    expect(liveOf(node('a1', 'A1', files, { kind: 'text', text: '✓', color: 'success' }))).toBeNull() // 止まっている
+    expect(liveOf(node('a1', 'A1', [touch('/r/a.ts', 'read', 0)]))).toBeNull()
+    expect(liveOf(node('a1', 'A1', [touch('/r/a.ts', 'read', T), touch('/r/b.ts', 'read', T)]))).toBe('/r/b.ts')
+    // main は印が動かないので、ターンの途中かどうか（isRunning）で決める
+    expect(liveOf(MAIN_NODE(files))).toBeNull()
+    expect(liveOf({ ...MAIN_NODE(files), isRunning: true })).toBe('/r/b.ts')
+    expect(liveOf({ ...node('a1', 'A1', files), isRunning: false })).toBeNull()
+  })
+
+  test('R106・R107: 流し続ける線の升目だけが isLive になり、別のファイルに触ると移る', () => {
+    const before = [touch('/r/a.ts', 'read', T - 3000), touch('/r/b.ts', 'read', T - 2000)]
+    const liveKeys = (rows: Part[][]) => [...new Set(edges(rows).filter(e => e.isLive).map(e => e.key.split('~')[0]))]
+    let rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', before)], 86, T)
+    expect(liveKeys(rows)).toEqual(['edge:a1:/r/b.ts'])
+    expect(edges(rows).filter(e => e.key.startsWith('edge:a1:/r/a.ts')).every(e => !e.isLive)).toBe(true)
+    rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', addTouch(before, touch('/r/a.ts', 'read', T - 500)))], 86, T)
+    expect(liveKeys(rows)).toEqual(['edge:a1:/r/a.ts'])
+    // 止まったら、どの線も流し続けない
+    rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', before, { kind: 'text', text: '✓', color: 'success' })], 86, T)
+    expect(liveKeys(rows)).toEqual([])
+    // 狭い形（R74）でも同じ
+    rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', before)], 40, T)
+    expect(liveKeys(rows)).toEqual(['edge:a1:/r/b.ts'])
+  })
+
+  test('R106: 流し続ける点は 4 マスおき。書いた線はノードから ○ へ、読んだ線は ○ からノードへ、コマごとに 1 マス進む', () => {
+    const cells = [0, 1, 2, 3, 4, 5, 6]
+    expect(cells.filter(i => liveDotAt(i, 7, 'out', 0))).toEqual([0, 4])
+    expect(cells.filter(i => liveDotAt(i, 7, 'out', 1))).toEqual([1, 5])
+    // 読んだ線は ○（番号 6）の側から数える
+    expect(cells.filter(i => liveDotAt(i, 7, 'in', 0))).toEqual([2, 6])
+    expect(cells.filter(i => liveDotAt(i, 7, 'in', 1))).toEqual([1, 5])
+  })
+
   test('R104: 点は 4 マスおきに置き、コマが進むと main からノードへ 1 マス進む', () => {
     expect(TRUNK_GAP).toBe(4)
     expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 0))).toEqual([0, 4, 8])
@@ -332,6 +369,18 @@ describe('サブセッションのログ', () => {
     expect(scanTouches(chunk)).toEqual([
       { kind: 'touch', id: 'tu1', path: '/r/a.ts', touch: 'read' },
       { kind: 'touch', id: 'tu3', path: '/r/b.ts', touch: 'write' },
+    ])
+  })
+
+  test('R66: 行の時刻（timestamp）を拾い、無ければ持たない', () => {
+    const at = Date.parse('2026-01-01T00:00:01.000Z')
+    const chunk = [
+      JSON.stringify({ type: 'assistant', timestamp: '2026-01-01T00:00:01.000Z', message: { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/r/a.ts' } }] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/r/b.ts' } }] } }),
+    ].join('\n')
+    expect(scanTouches(chunk)).toEqual([
+      { kind: 'touch', id: 't1', path: '/r/a.ts', touch: 'read', when: at },
+      { kind: 'touch', id: 't2', path: '/r/b.ts', touch: 'read' },
     ])
   })
 

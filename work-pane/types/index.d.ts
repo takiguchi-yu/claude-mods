@@ -108,6 +108,8 @@ declare module 'claude-code' {
       patch: Shaped<PatchState>
       /** サブセッションの ID ごとの作業中のタスク（activeForm か subject）。R100 */
       doing: Shaped<Record<string, string>>
+      /** main がターンの途中か（turn.start から turn.complete まで）。R106 */
+      busy: Shaped<boolean>
     }
   }
 }

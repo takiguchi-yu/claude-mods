@@ -98,7 +98,8 @@ export function bodyOf(text: string, offset: number): string {
 }
 
 /** ログに現れた出来事: 人の依頼（R67）か、ファイルに触ったツール呼び出し（R66） */
-export type LogEvent = { kind: 'prompt'; id: string } | { kind: 'touch'; id: string; path: string; touch: 'read' | 'write' }
+/** when はログの行の時刻（ミリ秒）。行に時刻が無ければ持たない（R66） */
+export type LogEvent = { kind: 'prompt'; id: string } | { kind: 'touch'; id: string; path: string; touch: 'read' | 'write'; when?: number }
 
 /** JSONL の断片から、人の依頼とファイルに触ったツール呼び出しを、現れた順に拾う */
 export function scanTouches(chunk: string): LogEvent[] {
@@ -111,7 +112,7 @@ export function scanTouches(chunk: string): LogEvent[] {
     } catch {
       continue // 書きかけの行。次の読み取りで拾う
     }
-    const o = row as { type?: unknown; uuid?: unknown; isSidechain?: unknown; isMeta?: unknown; origin?: unknown; message?: { content?: unknown } }
+    const o = row as { type?: unknown; uuid?: unknown; timestamp?: unknown; isSidechain?: unknown; isMeta?: unknown; origin?: unknown; message?: { content?: unknown } }
     if (o.isSidechain === true) continue
     if (o.type === 'user') {
       if (o.isMeta === true) continue
@@ -123,11 +124,14 @@ export function scanTouches(chunk: string): LogEvent[] {
       continue
     }
     if (o.type !== 'assistant' || !Array.isArray(o.message?.content)) continue
+    const when = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
     for (const block of o.message.content as unknown[]) {
       const b = block as { type?: unknown; id?: unknown; name?: unknown; input?: unknown }
       if (b.type !== 'tool_use' || typeof b.name !== 'string' || typeof b.input !== 'object' || b.input === null) continue
       const t = touchOf(b.name, b.input as Record<string, unknown>)
-      if (t !== null) events.push({ kind: 'touch', id: typeof b.id === 'string' ? b.id : `${b.name}:${t.path}`, path: t.path, touch: t.kind })
+      if (t === null) continue
+      const id = typeof b.id === 'string' ? b.id : `${b.name}:${t.path}`
+      events.push({ kind: 'touch', id, path: t.path, touch: t.kind, ...(Number.isFinite(when) ? { when } : {}) })
     }
   }
   return events

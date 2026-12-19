@@ -1248,6 +1248,8 @@ describe('時計と引き継ぎ', () => {
 
 const use = (id: string, name: string, input: object) =>
   JSON.stringify({ type: 'assistant', message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name, input }] } })
+const useAt = (id: string, name: string, input: object, at: number) =>
+  JSON.stringify({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name, input }] } })
 const asked = (id: string, text: string) => JSON.stringify({ type: 'user', uuid: id, origin: { kind: 'human' }, message: { content: text } })
 
 /** 欄を地図に切り替えた画面を開く */
@@ -1389,6 +1391,142 @@ describe('地図', () => {
     expect(await plain.find({ type: 'Client' })).toBeUndefined()
     expect(await plain.find({ type: 'Text', text: '•' })).toBeUndefined()
     await plain.unmount()
+  })
+
+  /** key で始まる線の Client（行ごとに分かれる）に出ている点の数 */
+  async function dotsOn(ui: Awaited<ReturnType<typeof mapView>>, key: string): Promise<number> {
+    let n = 0
+    for (const c of await ui.findAll({ type: 'Client' })) {
+      if (c.key !== key && !c.key?.startsWith(`${key}~`)) continue
+      n += (await ui.findAll({ type: 'Text', text: /^[•●]$/, in: c.key })).length
+    }
+    return n
+  }
+
+  /** key で始まる線の Client ごとの文字（点の位置の見比べに使う） */
+  async function lineOn(ui: Awaited<ReturnType<typeof mapView>>, key: string): Promise<string[]> {
+    const out: string[] = []
+    for (const c of await ui.findAll({ type: 'Client' })) {
+      if (c.key !== key && !c.key?.startsWith(`${key}~`)) continue
+      out.push((await ui.findAll({ type: 'Text', in: c.key })).map(t => t.text).join('|'))
+    }
+    return out
+  }
+
+  test('R106・R107・R110・R105: main はターンの途中だけ、最後に触ったファイルの線に点を流し続け、ターンが終わったら止める', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    await start($)
+    await clock.settle()
+    await $.turn.start({ text: '', turnId: 't1' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    await clock.advance(10)
+    await $.tool.call({ tool: 'Read', file_path: '/repo/b.ts' })
+    await clock.advance(3000) // 1 回だけ流す 1 秒（R103）を過ぎても
+    const ui = await mapView($)
+    const props = async (key: string) => (await ui.find({ type: 'Client', key }))?.props.props
+    expect(await props('edge:main:/repo/b.ts')).toMatchObject({ isLive: true })
+    expect(await props('edge:main:/repo/a.ts')).toMatchObject({ isLive: false })
+    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBeGreaterThan(0)
+    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(0) // R110: 最後でない線は流し続けない
+    const before = await dotsOn(ui, 'edge:main:/repo/b.ts')
+    await ui.advance(5000)
+    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBe(before) // 5 秒後も流れている
+    const shown = await lineOn(ui, 'edge:main:/repo/b.ts')
+    await ui.advance(250)
+    expect(await lineOn(ui, 'edge:main:/repo/b.ts')).not.toEqual(shown) // 0.25 秒ごとに点が進む
+    // R105: 動きを減らす設定では流さない
+    await ui.setMotionReduced(true)
+    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBe(0)
+    await ui.setMotionReduced(false)
+    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBeGreaterThan(0)
+    // R107: ターンが終わったら止める
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    await ui.advance(300)
+    expect(await props('edge:main:/repo/b.ts')).toMatchObject({ isLive: false })
+    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBe(0)
+    await ui.unmount()
+  })
+
+  test('R110: 流し続けていない線は、同じファイルにまた触れるたびに 1 回流す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    const ui = await mapView($)
+    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(1)
+    await ui.advance(1100)
+    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(0)
+    await clock.advance(2000)
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(1)
+    await ui.advance(1100)
+    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(0)
+    await ui.unmount()
+  })
+
+  test('R66・R108・R109・R106・R107: 後から現れたログも次の読み取りで見つけて光らせ、読み込む前の呼び出しはログの時刻で記録する', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.dirs[ROOT] = [{ name: '-repo', kind: 'dir' }]
+    // s-0003 は読み込む前から動いていて、ログに時刻つきの呼び出しがある
+    world.files[`${ROOT}/-repo/s-0003.jsonl`] = [
+      useAt('h1', 'Read', { file_path: '/repo/older.ts' }, T0 - 90_000),
+      useAt('h2', 'Read', { file_path: '/repo/old.ts' }, T0 - 60_000),
+      '',
+    ].join('\n')
+    // s-0002 は起動したばかりで、まだログが無い
+    world.herdr = herdrList([
+      ['self-0001', 'tA', 'working'],
+      ['s-0002', 'tA', 'working', '新入り', '/repo'],
+      ['s-0003', 'tA', 'working', '古参', '/repo'],
+    ])
+    await start($)
+    await clock.settle()
+    let ui = await mapView($, 90)
+    const props = async (key: string) => (await ui.find({ type: 'Client', key }))?.props.props
+    // R66: 読み込む前の呼び出しは光らせず、時刻があるので最後に読んだ old.ts を流し続ける（R106）
+    expect(await props('edge:peer:s-0003:/repo/old.ts')).toMatchObject({ isFresh: false, isLive: true })
+    expect(await props('edge:peer:s-0003:/repo/older.ts')).toMatchObject({ isFresh: false, isLive: false })
+    await ui.unmount()
+
+    // R109: ログが現れたら、30 秒を待たずに次の読み取り（2 秒後）で見つける
+    await clock.advance(1000)
+    world.files[`${ROOT}/-repo/s-0002.jsonl`] = [
+      useAt('n1', 'Read', { file_path: '/repo/a.ts' }, T0 + 500),
+      useAt('n2', 'Read', { file_path: '/repo/b.ts' }, T0 + 900),
+      '',
+    ].join('\n')
+    await clock.advance(1000)
+    ui = await mapView($, 90)
+    // R66: 見つけた最初の読み取りでも、読み込んだ後の呼び出しは光らせる。R108: 1 回の読み取りで拾った 2 件は、後ろの b.ts が最後
+    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isFresh: true, isLive: false })
+    expect(await props('edge:peer:s-0002:/repo/b.ts')).toMatchObject({ isFresh: true, isLive: true })
+    await ui.unmount()
+
+    // R108: 記録の並び（初めて触った順）と、触った順が違っても、ログで後ろに現れた方を最後とする
+    world.files[`${ROOT}/-repo/s-0002.jsonl`] += [useAt('n3', 'Read', { file_path: '/repo/c.ts' }, T0 + 2500), useAt('n4', 'Read', { file_path: '/repo/a.ts' }, T0 + 2600), ''].join('\n')
+    await clock.advance(2000)
+    ui = await mapView($, 90)
+    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: true })
+    expect(await props('edge:peer:s-0002:/repo/c.ts')).toMatchObject({ isLive: false })
+    await ui.unmount()
+
+    // R107: 入力待ちになったら止める
+    world.herdr = herdrList([
+      ['self-0001', 'tA', 'working'],
+      ['s-0002', 'tA', 'idle', '新入り', '/repo'],
+      ['s-0003', 'tA', 'working', '古参', '/repo'],
+    ])
+    await clock.advance(2000)
+    ui = await mapView($, 90)
+    expect(await props('edge:peer:s-0002:/repo/b.ts')).toMatchObject({ isLive: false })
+    await ui.unmount()
   })
 
   // R65 の「人の依頼のあとのターンで消す」流れはテスト不能: テストキットは人の依頼（origin composer）を起こせない

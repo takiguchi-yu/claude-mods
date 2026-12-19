@@ -72,6 +72,7 @@ const edited = atom({ plugin: 'work-pane', key: 'edited' } as const, null as str
 const pinned = atom({ plugin: 'work-pane', key: 'pinned' } as const, null as string | null, { shape: 'pinned-1' })
 const patch = atom({ plugin: 'work-pane', key: 'patch' } as const, { kind: 'none' } as PatchState, { shape: 'patch-1' })
 const doing = atom({ plugin: 'work-pane', key: 'doing' } as const, {} as Record<string, string>, { shape: 'doing-1' })
+const busy = atom({ plugin: 'work-pane', key: 'busy' } as const, false, { shape: 'busy-1' })
 
 /** サブセッションのログが見つからなかったとき、探し直すまでの間（R56） */
 const RETRY_MS = 30_000
@@ -88,6 +89,8 @@ let patching = false
 let patchAgain = false
 /** このセッションの ID と、ログの置き場（projects の根）。session.start で埋める */
 let selfId: string | null = null
+/** この mod を読み込んだ時刻。サブセッションのログのうち、これより前の呼び出しは光らせない（R66）。読み込むまでは全部を前とみなす */
+let loadedAt = Number.POSITIVE_INFINITY
 let logRoot: string | null = null
 /** サブセッションのログ。見つからなかったものは探した時刻（R56） */
 const peerLogs = new Map<string, Transcript | number>()
@@ -110,6 +113,7 @@ const running = new Set<string>()
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    loadedAt = await $.clock.now()
     const started = await next(e)
     await $.command.register({ name: COMMAND, description: '作業のいま（状況・タスク・エージェント・差分）のペインを開閉する' })
     await learnSession($).catch(() => undefined) // 取れなくてもペインは開く（サブセッションが見えなくなるだけ）
@@ -178,6 +182,7 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await update($, busy, () => true) // R106: main はターンの途中
     // R14・R65・R77・R78: 人の依頼で始まった main のターンだけ、終わったエージェントを外し、main とサブエージェントの記録を消す。
     // サブエージェントの報告や通知で始まったターンでは残す（報告は main のターンを新しく始めるため、ここで外すと
     // 報告が届いた瞬間に、そのエージェントが触ったファイルごと見えなくなる）。サブセッションの記録は、そのログの依頼で区切る（R67）
@@ -198,6 +203,7 @@ export const register: Register = on => {
   // R16: ターンが終わったら差分を取り直す
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    if (e.agentId === undefined) await update($, busy, () => false) // R107: 中断で終わったときも止める
     if (e.agentId === undefined && (await read($, isOpen))) refreshDiff($)
     return result
   })
@@ -533,7 +539,13 @@ export const register: Register = on => {
         {viewButton('map', 'グラフ')}
       </Box>
     )
-    const mainNode: MapNode = { id: MAIN, mark: { kind: 'text', text: '●', color: 'claude' }, label: 'main', touches: allTouches[MAIN] ?? [] }
+    const mainNode: MapNode = {
+      id: MAIN,
+      mark: { kind: 'text', text: '●', color: 'claude' },
+      label: 'main',
+      isRunning: await read($, busy),
+      touches: allTouches[MAIN] ?? [],
+    }
     const otherNodes: MapNode[] = withPeers(rows, subs).flatMap((r): MapNode[] => {
       if ('peer' in r) {
         const pl = peerLook(r.peer.status)
@@ -573,7 +585,7 @@ export const register: Register = on => {
           <Client
             key={p.key}
             module="./glow.tsx"
-            props={{ text: p.text, color: p.color, at: p.at, isFresh: p.isFresh, idx: p.idx, length: p.length, flow: p.flow }}
+            props={{ text: p.text, color: p.color, at: p.at, isFresh: p.isFresh, isLive: p.isLive, frame: trunkFrame, idx: p.idx, length: p.length, flow: p.flow }}
           />
         ) : (
           <Text key={`e${j}`} color={p.color}>
@@ -742,7 +754,8 @@ async function takeTouches($: EngineInterface, peerId: string, body: string, isF
   const events = scanTouches(body)
   if (events.length === 0) return
   const key = `peer:${peerId}`
-  const at = isFirst ? 0 : await $.clock.now() // 読み込み直後の 1 回目は光らせない
+  const now = await $.clock.now()
+  let last = 0
   let seen = new Set(peerSeen.get(peerId) ?? [])
   const prompts = new Set(peerPrompts.get(peerId) ?? [])
   let list = (await read($, touches))[key] ?? []
@@ -756,6 +769,12 @@ async function takeTouches($: EngineInterface, peerId: string, body: string, isF
     }
     if (seen.has(ev.id)) continue
     seen.add(ev.id)
+    // R66: 読み込み直後の 1 回目に見つけたもののうち、読み込む前の呼び出しはログの時刻で（光らない）、時刻が無ければ 0 で記録する
+    const isBefore = isFirst && (ev.when === undefined || ev.when < loadedAt)
+    const raw = isBefore ? (ev.when ?? 0) : now
+    // R108: 1 回の読み取りで拾ったものは、ログに現れた順に 1 ms ずつずらし、最後に触ったファイルを決められるようにする
+    const at = raw > 0 ? Math.max(raw, last + 1) : 0
+    if (at > 0) last = at
     list = addTouch(list, { path: ev.path, kind: ev.touch, at })
   }
   peerSeen.set(peerId, seen)
@@ -868,14 +887,15 @@ async function rootsOf($: EngineInterface, own: string): Promise<string[]> {
   return logRoots
 }
 
-/** セッション ID のログを探す。作業場所から推したフォルダを先に見て、無ければ根の下を総当たりする（R53・R56） */
-async function findLog($: EngineInterface, roots: readonly string[], sessionId: string, cwd: string): Promise<string | null> {
+/** セッション ID のログを探す。作業場所から推したフォルダを先に見て、無ければ isScan のときだけ根の下を総当たりする（R53・R56・R109） */
+async function findLog($: EngineInterface, roots: readonly string[], sessionId: string, cwd: string, isScan: boolean): Promise<string | null> {
   if (cwd !== '') {
     for (const root of roots) {
       const path = `${root}/${projectDirOf(cwd)}/${sessionId}.jsonl`
       if (await $.fs.exists(path)) return path
     }
   }
+  if (!isScan) return null
   for (const root of roots) {
     for (const entry of await $.fs.list(root).catch(() => [])) {
       if (entry.kind !== 'dir') continue
@@ -886,15 +906,23 @@ async function findLog($: EngineInterface, roots: readonly string[], sessionId: 
   return null
 }
 
-/** サブセッションのログ。見つからなければ RETRY_MS 経つまで探し直さない */
+/**
+ * サブセッションのログ。見つかるまでは、作業場所から推したフォルダを読み取りのたびに見て（exists が根の数だけ）、
+ * 根の下の総当たりは RETRY_MS ごとにする（R109）。起動したばかりのセッションは、最初の依頼まではログが無い
+ */
 async function peerLog($: EngineInterface, id: string, now: number): Promise<Transcript | null> {
   const known = peerLogs.get(id)
   if (known instanceof Transcript) return known
-  if (logRoot === null || (known !== undefined && now - known < RETRY_MS)) return null
-  const path = await findLog($, await rootsOf($, logRoot), id, peerCwd.get(id) ?? '')
-  peerLogs.set(id, path === null ? now : new Transcript(path))
-  const found = peerLogs.get(id)
-  return found instanceof Transcript ? found : null
+  if (logRoot === null) return null
+  const isScan = known === undefined || now - known >= RETRY_MS
+  const path = await findLog($, await rootsOf($, logRoot), id, peerCwd.get(id) ?? '', isScan)
+  if (path !== null) {
+    const log = new Transcript(path)
+    peerLogs.set(id, log)
+    return log
+  }
+  if (isScan) peerLogs.set(id, now)
+  return null
 }
 
 // R48・R53: このセッションの ID と、ログを置くフォルダ（サブセッションのログを探す起点）を覚える

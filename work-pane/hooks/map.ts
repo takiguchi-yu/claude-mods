@@ -54,7 +54,19 @@ export function addTouch(list: readonly Touch[], t: Touch): Touch[] {
 }
 
 export type Mark = { kind: 'spin' } | { kind: 'text'; text: string; color: string }
-export type MapNode = { id: string; mark: Mark; label: string; isDim?: boolean; touches: readonly Touch[] }
+/** isRunning は動いているか。無ければ印がスピナーかで決める（main は印が動かないので、ターンの途中かを渡す） */
+export type MapNode = { id: string; mark: Mark; label: string; isDim?: boolean; isRunning?: boolean; touches: readonly Touch[] }
+
+/**
+ * ノードがいま扱っているファイル（R106）。動いている間だけ、記録の時刻がいちばん新しいもの。
+ * 時刻 0（いつ触ったか分からない記録）は除き、同じ時刻なら記録の後ろのものにする
+ */
+export function liveOf(node: MapNode): string | null {
+  if (!(node.isRunning ?? node.mark.kind === 'spin')) return null
+  let best: Touch | null = null
+  for (const t of node.touches) if (t.at > 0 && (best === null || t.at >= best.at)) best = t
+  return best?.path ?? null
+}
 
 /** 点の向き（R103）。in はファイルの ○ からノードへ（読んだ）、out はノードから ○ へ（書いた） */
 export type Flow = 'in' | 'out'
@@ -67,7 +79,7 @@ export type Flow = 'in' | 'out'
 export type Part =
   | { kind: 'text'; text: string; color?: string; isDim?: boolean }
   | { kind: 'spin'; key: string }
-  | { kind: 'edge'; key: string; text: string; color: string; at: number; isFresh: boolean; idx: number[]; length: number; flow: Flow }
+  | { kind: 'edge'; key: string; text: string; color: string; at: number; isFresh: boolean; isLive: boolean; idx: number[]; length: number; flow: Flow }
   | { kind: 'trunk'; key: string; text: string; idx: number }
 
 type Shown = { node: MapNode; files: Touch[] }
@@ -120,6 +132,7 @@ function edgeOf(node: MapNode, t: Touch, now: number): Extract<Part, { kind: 'ed
     color: t.kind === 'write' ? 'diffAdded' : 'subtle',
     at: t.at,
     isFresh: t.at > 0 && now - t.at < GLOW_MS,
+    isLive: liveOf(node) === t.path,
     idx: [1, 0],
     length: 2,
     flow: t.kind === 'write' ? 'out' : 'in',
@@ -209,7 +222,7 @@ export function assignSlots(prev: ReadonlyMap<string, number>, ids: readonly str
 /** 升目 1 つ分の中身。tail は全角の右半分 */
 type Ink =
   | { kind: 'line'; ch: string }
-  | { kind: 'edge'; ch: string; key: string; color: string; at: number; isFresh: boolean; idx: number; length: number; flow: Flow }
+  | { kind: 'edge'; ch: string; key: string; color: string; at: number; isFresh: boolean; isLive: boolean; idx: number; length: number; flow: Flow }
   | { kind: 'trunk'; ch: string; key: string; idx: number }
   | { kind: 'text'; ch: string; color?: string; isDim?: boolean }
   | { kind: 'spin'; key: string }
@@ -266,7 +279,7 @@ function merged(row: readonly (Ink | undefined)[]): Part[] {
               ? { kind: 'spin', key: ink.key }
               : ink.kind === 'trunk'
                 ? { kind: 'trunk', key: ink.key, text: ink.ch, idx: ink.idx }
-                : { kind: 'edge', key: ink.key, text: ink.ch, color: ink.color, at: ink.at, isFresh: ink.isFresh, idx: [ink.idx], length: ink.length, flow: ink.flow }
+                : { kind: 'edge', key: ink.key, text: ink.ch, color: ink.color, at: ink.at, isFresh: ink.isFresh, isLive: ink.isLive, idx: [ink.idx], length: ink.length, flow: ink.flow }
     const last = out[out.length - 1]
     if (last !== undefined && last.kind === 'text' && next.kind === 'text' && last.color === next.color && last.isDim === next.isDim)
       out[out.length - 1] = { ...last, text: last.text + next.text }
@@ -315,7 +328,7 @@ function drawFan(cv: Canvas, node: MapNode, row: number, anchor: number, side: 1
   const ink = (t: Touch, ch: string, idx: number, length: number, step?: number): Ink => {
     const e = edgeOf(node, t, now)
     const key = step === undefined ? e.key : `${e.key}~${step}`
-    return { kind: 'edge', ch, key, color: e.color, at: e.at, isFresh: e.isFresh, idx, length, flow: e.flow }
+    return { kind: 'edge', ch, key, color: e.color, at: e.at, isFresh: e.isFresh, isLive: e.isLive, idx, length, flow: e.flow }
   }
   /** 斜めの j マスの後に、from から ○ まで横に引く。線のマスの数は 斜め・横・○ の合計 */
   const leaf = (r: number, l: Leaf, from: number, j: number) => {
