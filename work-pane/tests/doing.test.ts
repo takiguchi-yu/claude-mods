@@ -1,7 +1,7 @@
 // インスペクタの一文（R122〜R128）
 import { describe, expect, test } from 'claude-code/testing'
 
-import { argOf, descOf, doingOf, EMPTY_NOW, fileDoing, firstSentence, fromTool, PHASE_CELLS } from '../hooks/doing'
+import { argOf, descOf, doingOf, EMPTY_NOW, fileDoing, firstSentence, fromTool } from '../hooks/doing'
 import { cellsOf } from '../hooks/model'
 import { inspector } from '../hooks/raster'
 import type { SceneNode } from '../hooks/scene'
@@ -17,7 +17,6 @@ const node = (over: Partial<SceneNode>): SceneNode => ({
   tag: 'main',
   side: 0,
   isDim: false,
-  phase: { label: '確認中', color: 'suggestion' },
   title: 'design.md の仕様を読み取り中',
   word: '稼働中',
   info: '',
@@ -98,15 +97,10 @@ describe('一文の材料', () => {
     expect(descOf('Explore')).toBe('Explore')
   })
 
-  test('R128: ファイルは触ったノードを並べ、いま扱っているものに「中」を付けてタグも「中」にする', () => {
-    const f = (ts: Parameters<typeof fileDoing>[0]) => {
-      const x = fileDoing(ts)
-      return `[${x.phase.label}] ${x.text}`
-    }
-    expect(f([{ tag: 'S1', kind: 'write', isLive: false }, { tag: 'E1', kind: 'read', isLive: true }])).toBe('[参照中] S1 が編集・E1 が参照中')
-    expect(f([{ tag: 'S1', kind: 'write', isLive: true }])).toBe('[編集中] S1 が編集中')
-    expect(f([{ tag: 'main', kind: 'read', isLive: false }, { tag: 'E1', kind: 'write', isLive: false }])).toBe('[編集済] main が参照・E1 が編集')
-    expect(f([{ tag: 'main', kind: 'read', isLive: false }])).toBe('[参照済] main が参照')
+  test('R128: ファイルは触ったノードを並べ、いま扱っているものに「中」を付ける', () => {
+    expect(fileDoing([{ tag: 'S1', kind: 'write', isLive: false }, { tag: 'E1', kind: 'read', isLive: true }])).toBe('S1 が編集・E1 が参照中')
+    expect(fileDoing([{ tag: 'S1', kind: 'write', isLive: true }])).toBe('S1 が編集中')
+    expect(fileDoing([{ tag: 'main', kind: 'read', isLive: false }, { tag: 'E1', kind: 'write', isLive: false }])).toBe('main が参照・E1 が編集')
   })
 
   test('R124〜R126: サブセッションのログは、最後の assistant のメッセージ（同じ id の行）の発話とツールを取る', () => {
@@ -125,26 +119,24 @@ describe('一文の材料', () => {
 })
 
 describe('インスペクタの 1 行目', () => {
-  test('R122・R123: フェーズのタグを 8 桁に揃えてノード名の位置を固定し、一文の後ろの右端に状態を出す', () => {
+  test('R122・R123: ノードのタグから始め、一文の後ろの右端に状態を出す。フェーズのタグは出さない', () => {
     const text = (n: SceneNode, w: number) => inspector(n, w)[0]!.map(r => r.text).join('')
     const a = text(node({}), 60)
-    const b = text(node({ phase: { label: '待機', color: 'inactive' }, title: '指示を待機中', word: '入力待ち' }), 60)
-    expect(a).toMatch(/^\[確認中\] main {2}design\.md の仕様を読み取り中 +稼働中$/)
-    expect(b).toMatch(/^\[待機\] {3}main {2}指示を待機中 +入力待ち$/)
-    expect(cellsOf(a.slice(0, a.indexOf('main')))).toBe(PHASE_CELLS + 1)
-    expect(cellsOf(b.slice(0, b.indexOf('main')))).toBe(PHASE_CELLS + 1)
+    const b = text(node({ title: '指示を待機中', word: '入力待ち' }), 60)
+    expect(a).toMatch(/^main {2}design\.md の仕様を読み取り中 +稼働中$/)
+    expect(b).toMatch(/^main {2}指示を待機中 +入力待ち$/)
     expect(cellsOf(a)).toBe(60)
     const runs = inspector(node({}), 60)[0]!
-    expect(runs[0]).toMatchObject({ text: '[確認中] ', color: 'suggestion', isBold: true }) // タグはフェーズの色
+    expect(runs[0]).toMatchObject({ text: 'main', isBold: true }) // 先頭はノードのタグ
   })
 
   test('R123: 入らない一文は表示幅で数えて … で切り、右端の状態と重ねない。とても狭くても 1 行の幅を超えない', () => {
     const long = node({ title: 'とても長い一文のステータスで欄の幅には入りきらないもの' })
     const t30 = inspector(long, 30)[0]!.map(r => r.text).join('')
     expect(cellsOf(t30)).toBe(30)
-    expect(t30).toMatch(/^\[確認中\] main {2}とても.*… +稼働中$/)
-    const t24 = inspector(long, 24)[0]!.map(r => r.text).join('')
-    expect(t24).toBe('[確認中] main  …  稼働中') // 一文の欄が 1 桁なら … だけ
-    expect(cellsOf(t24)).toBe(24)
+    expect(t30).toMatch(/^main {2}とても.*… +稼働中$/)
+    const t15 = inspector(long, 15)[0]!.map(r => r.text).join('')
+    expect(t15).toBe('main  …  稼働中') // 一文の欄が 1 桁なら … だけ
+    expect(cellsOf(t15)).toBe(15)
   })
 })

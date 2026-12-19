@@ -2,7 +2,7 @@
 // 1 桁を横 2・縦 4 の点に分け、線は点の列、ノードは塗りつぶした円で描く。1 桁に色は 1 つなので、
 // 円の桁は円の色だけにし（線の点を消す）、線どうしが重なる桁は後から描いた線の色にする。
 // 入力（graph.tsx）から使う、押された桁のノード（hitAt）と、キーで移る先のノード（stepFrom）もここで決める。
-import { PHASE_CELLS, type Phase } from './doing'
+import type { Phase } from './doing'
 import { TRUNK_GAP } from './map'
 import { cellsOf, fit } from './model'
 import type { Scene, SceneEdge, SceneKind, SceneNode } from './scene'
@@ -398,19 +398,17 @@ export function legend(width: number = Number.POSITIVE_INFINITY, isMotionReduced
 
 /**
  * インスペクタの 3 行（R115）。width は欄の桁数。
- * 1 行目は、8 桁に揃えたフェーズのタグ・ノードのタグ・一文・右端の状態（R122・R123）。一文は表示幅で数えて「…」で切り、右端と重ねない
+ * 1 行目は、ノードのタグ・一文・右端の状態（R122・R123）。一文は表示幅で数えて「…」で切り、右端と重ねない。
+ * フェーズは図のタグの下（R129）と右端の状態に出ているので、ここには重ねて出さない
  */
 export function inspector(node: SceneNode, width: number): Run[][] {
-  const label = node.phase === null ? '' : `[${node.phase.label}]`
-  const phase = label + ' '.repeat(Math.max(0, PHASE_CELLS - cellsOf(label))) + ' '
   const head = `${node.tag}  `
   const word = node.word === '' ? '' : `  ${node.word}`
-  const room = width - cellsOf(phase) - cellsOf(head) - cellsOf(word)
+  const room = width - cellsOf(head) - cellsOf(word)
   const title = room >= 1 ? fit(node.title, room) : ''
-  const gap = Math.max(0, width - cellsOf(phase) - cellsOf(head) - cellsOf(title) - cellsOf(word))
+  const gap = Math.max(0, width - cellsOf(head) - cellsOf(title) - cellsOf(word))
   return [
     [
-      node.phase === null ? { text: phase } : { text: phase, color: node.phase.color, isBold: true },
       { text: node.tag, color: colorOf(node), isBold: true },
       { text: '  ' },
       { text: title + ' '.repeat(gap) },

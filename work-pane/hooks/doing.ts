@@ -12,9 +12,6 @@ export const EMPTY_NOW: Now = { said: '', tool: '', arg: '' }
 /** フェーズのタグ（R123）。label は括弧の中 */
 export type Phase = { label: string; color: Color }
 
-/** タグの桁数（R123）。[確認中] の幅に揃える */
-export const PHASE_CELLS = 8
-
 /** ノードの状態。running は動いている、asking は人の返事待ち、idle は入力待ち */
 export type NodeState = 'running' | 'asking' | 'idle' | 'done' | 'failed' | 'unknown'
 
@@ -134,11 +131,7 @@ export function doingOf(o: { kind: 'main' | 'session' | 'agent'; state: NodeStat
 /** ファイルを触ったノード（R128）。tag はノードのタグ、isLive はそのノードがいま扱っているか */
 export type Toucher = { tag: string; kind: 'read' | 'write'; isLive: boolean }
 
-/** ファイルのフェーズと一文（R128）: 「S1 が編集・E1 が参照中」。いま扱っているノードがあれば「中」のタグにする */
-export function fileDoing(touchers: readonly Toucher[]): { phase: Phase; text: string } {
-  const text = touchers.map(t => `${t.tag} が${t.kind === 'write' ? '編集' : '参照'}${t.isLive ? '中' : ''}`).join('・')
-  const live = touchers.find(t => t.isLive)
-  const anyWrite = touchers.some(t => t.kind === 'write')
-  if (live !== undefined) return { phase: live.kind === 'write' ? P.edit : { label: '参照中', color: 'suggestion' }, text }
-  return { phase: anyWrite ? { label: '編集済', color: 'warning' } : { label: '参照済', color: 'inactive' }, text }
+/** ファイルの一文（R128）: 「S1 が編集・E1 が参照中」。いま扱っているノードに「中」を付ける */
+export function fileDoing(touchers: readonly Toucher[]): string {
+  return touchers.map(t => `${t.tag} が${t.kind === 'write' ? '編集' : '参照'}${t.isLive ? '中' : ''}`).join('・')
 }

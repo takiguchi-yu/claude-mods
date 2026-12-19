@@ -24,8 +24,6 @@ export type SceneNode = {
   side: -1 | 0 | 1
   isDim: boolean
   alert?: 'permission' | 'error'
-  /** インスペクタの 1 行目のフェーズ（R123）。無ければタグの欄を空ける */
-  phase: Phase | null
   /** タグの下に添えるフェーズ（R129）。無ければ添えない */
   badge?: Phase
   title: string
@@ -162,7 +160,6 @@ export function buildScene(
       side,
       isDim: kind !== 'main' && n.isDim === true,
       ...(n.word === '返事待ち' ? { alert: 'permission' as const } : n.word === '失敗' ? { alert: 'error' as const } : {}),
-      phase: n.doing?.phase ?? null,
       ...(n.badge === undefined ? {} : { badge: n.badge }),
       title: n.doing?.text ?? n.title ?? n.label,
       word: n.word ?? '',
@@ -185,7 +182,6 @@ export function buildScene(
         return [{ tag: tags.get(s.node.id) ?? s.node.id, kind, isLive: liveOf(s.node) === t.path, at: last.at }]
       })
       .sort((a, b) => b.at - a.at)
-    const doing = fileDoing(touchers)
     nodes.push({
       id,
       kind: 'file',
@@ -195,8 +191,7 @@ export function buildScene(
       tag: names.get(t.path) ?? base(t.path),
       side,
       isDim: false,
-      phase: doing.phase,
-      title: doing.text,
+      title: fileDoing(touchers),
       word: how,
       info: shownPath(t.path, diff),
       detail: [`${how} · ${tags.get(owner.id) ?? owner.id}`, d === null ? '' : `+${d.added} −${d.removed}`].filter(x => x !== '').join(' · '),

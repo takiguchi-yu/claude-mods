@@ -161,7 +161,7 @@ describe('地図の場面', () => {
     const diff = { root: '/r', files: [{ path: 'hooks/herdr.ts', added: 14, removed: 21, isUntracked: false, isBinary: false }] }
     const sc = buildScene(MAIN_NODE([]), [{ ...explore, word: '稼働中', detail: 'Read index.d.ts' }], 60, T, new Map([['a1', 0]]), diff, 0)
     expect(at(sc, 'a1')).toMatchObject({ title: 'Explore 調査', word: '稼働中', info: 'Write herdr.ts · Read index.d.ts', detail: 'Read index.d.ts' })
-    expect(at(sc, 'f:a1:/r/hooks/herdr.ts')).toMatchObject({ phase: { label: '編集済' }, title: 'E1 が編集', word: 'Write', info: 'hooks/herdr.ts', detail: 'Write · E1 · +14 −21' }) // R128
+    expect(at(sc, 'f:a1:/r/hooks/herdr.ts')).toMatchObject({ title: 'E1 が編集', word: 'Write', info: 'hooks/herdr.ts', detail: 'Write · E1 · +14 −21' }) // R128
     expect(at(sc, 'f:a1:/r/types/index.d.ts')).toMatchObject({ info: 'types/index.d.ts', detail: 'Read · E1' })
     expect(at(sc, 'main').info).toBe('ファイルはまだありません')
   })
@@ -248,14 +248,14 @@ describe('地図の点字', () => {
     // R113: 完了は灰色（dimColor）ではなく暗めの紫で、dimColor にしない
     expect(p.rows.flat().some(r => r.color === STILL_AGENT_COLOR && r.isDim !== true)).toBe(true)
     expect(p.rows.flat().some(r => r.color === 'merged')).toBe(false)
-    expect(inspector(scene.nodes.find(n => n.id === 'a3')!, 60)[0]![1]).toMatchObject({ text: 'E1', color: STILL_AGENT_COLOR })
+    expect(inspector(scene.nodes.find(n => n.id === 'a3')!, 60)[0]![0]).toMatchObject({ text: 'E1', color: STILL_AGENT_COLOR })
     // R118: 強調から外れたときは、完了したものも dim（灰色）
     const away = paint(scene, 60, view({ focus: 'peer:2' }))
     expect(away.rows.flat().some(r => r.color === STILL_AGENT_COLOR && r.isDim === true)).toBe(true)
     expect(scene.nodes.find(n => n.id === 'peer:2')?.radius).toBe(2.2) // 返事待ちは動いているものと同じ大きさ
     const head = inspector(scene.nodes.find(n => n.id === 'peer:2')!, 60)[0]!
     expect(head.find(r => r.text.includes('返事待ち'))?.color).toBe('permission')
-    expect(head[1]).toMatchObject({ text: 'S1', color: 'permission' })
+    expect(head[0]).toMatchObject({ text: 'S1', color: 'permission' })
   })
 
   test('R70・R114: タグを円の横に出し、円とタグに重ねない。入りきらないファイルのタグは 5 桁まで縮める', () => {
@@ -271,7 +271,7 @@ describe('地図の点字', () => {
   })
 
   test('R114: タグは円に重ねない。外側に入りきらなければ反対側に置く', () => {
-    const file = (id: string, col: number, tag: string): SceneNode => ({ id, kind: 'file', col, row: 1, radius: 1, tag, side: 1, isDim: false, phase: null, title: tag, word: '', info: '', detail: '' })
+    const file = (id: string, col: number, tag: string): SceneNode => ({ id, kind: 'file', col, row: 1, radius: 1, tag, side: 1, isDim: false, title: tag, word: '', info: '', detail: '' })
     // a の外側（右）は 2 桁先に b の円があり、5 桁に足りないので左に置く
     const tight: Scene = { columns: 30, rows: 3, nodes: [file('a', 12, 'abcdefg'), file('b', 15, 'b')], edges: [], notes: [], frame: 0 }
     const rows = textOfPaint(paint(tight, 30, view()))
@@ -281,8 +281,8 @@ describe('地図の点字', () => {
   })
 
   test('R114: ファイル名は円から左右とも 1 桁空け、エージェントのタグは円に付けて置く', () => {
-    const file = (id: string, col: number, tag: string, side: -1 | 1): SceneNode => ({ id, kind: 'file', col, row: 1, radius: 1, tag, side, isDim: false, phase: null, title: tag, word: '', info: '', detail: '' })
-    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'E1', side: 1, isDim: false, phase: null, title: 'E1', word: '', info: '', detail: '' }
+    const file = (id: string, col: number, tag: string, side: -1 | 1): SceneNode => ({ id, kind: 'file', col, row: 1, radius: 1, tag, side, isDim: false, title: tag, word: '', info: '', detail: '' })
+    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'E1', side: 1, isDim: false, title: 'E1', word: '', info: '', detail: '' }
     const scene: Scene = { columns: 40, rows: 3, nodes: [file('r', 30, 'db.ts', 1), file('l', 8, 'api.ts', -1), agent], edges: [], notes: [], frame: 0 }
     const row = textOfPaint(paint(scene, 40, view()))[1] ?? ''
     expect(row).toContain('⠶ db.ts')
@@ -295,7 +295,7 @@ describe('地図の点字', () => {
   })
 
   test('R129: フェーズはタグの真下にフェーズの色で添える。無ければ添えない', () => {
-    const agent = (over: Partial<SceneNode>): SceneNode => ({ id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'S1', side: 1, isDim: false, phase: null, title: 'S1', word: '', info: '', detail: '', ...over })
+    const agent = (over: Partial<SceneNode>): SceneNode => ({ id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'S1', side: 1, isDim: false, title: 'S1', word: '', info: '', detail: '', ...over })
     const scene = (n: SceneNode, rows = 4, columns = 40): Scene => ({ columns, rows, nodes: [n], edges: [], notes: [], frame: 0 })
     const painted = paint(scene(agent({ badge: { label: '編集中', color: 'warning' } })), 40, view())
     const rows = textOfPaint(painted)
@@ -311,8 +311,8 @@ describe('地図の点字', () => {
 
   test('R129: フェーズの行はファイル名のタグより後に置き、ファイル名のタグを押しのけない。入らなければ縮めずに添えない', () => {
     // E1 の真下の行に、ファイル db.ts のタグ（外側＝左）が来る並び。フェーズを先に置くと db.ts が外側に置けなくなる
-    const file: SceneNode = { id: 'f', kind: 'file', col: 16, row: 2, radius: 1, tag: 'db.ts', side: -1, isDim: false, phase: null, title: 'db.ts', word: '', info: '', detail: '' }
-    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 10, row: 1, radius: 2.2, tag: 'E1', side: -1, isDim: false, phase: null, title: 'E1', word: '', info: '', detail: '', badge: { label: '編集中', color: 'warning' } }
+    const file: SceneNode = { id: 'f', kind: 'file', col: 16, row: 2, radius: 1, tag: 'db.ts', side: -1, isDim: false, title: 'db.ts', word: '', info: '', detail: '' }
+    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 10, row: 1, radius: 2.2, tag: 'E1', side: -1, isDim: false, title: 'E1', word: '', info: '', detail: '', badge: { label: '編集中', color: 'warning' } }
     const rows = textOfPaint(paint({ columns: 40, rows: 4, nodes: [agent, file], edges: [], notes: [], frame: 0 }, 40, view()))
     expect(rows[2]).toContain('db.ts ⠶') // ファイル名は外側（左）のまま
     expect(rows[2]?.indexOf('db.ts')).toBe(10) // タグの左側に 2 桁だけ空きがある並び
@@ -320,7 +320,7 @@ describe('地図の点字', () => {
   })
 
   test('R114: 線の通らない場所があれば、線の上にはタグを置かない', () => {
-    const at = (id: string, kind: 'main' | 'agent', col: number, tag: string, side: -1 | 0 | 1): SceneNode => ({ id, kind, col, row: 2, radius: kind === 'main' ? 3.2 : 2.2, tag, side, isDim: false, phase: null, title: tag, word: '', info: '', detail: '' })
+    const at = (id: string, kind: 'main' | 'agent', col: number, tag: string, side: -1 | 0 | 1): SceneNode => ({ id, kind, col, row: 2, radius: kind === 'main' ? 3.2 : 2.2, tag, side, isDim: false, title: tag, word: '', info: '', detail: '' })
     // main から左の a1 へ横の線。a1 の内側（右）は線が通るので、タグは下に回る
     const scene: Scene = {
       columns: 40,
@@ -401,7 +401,7 @@ describe('地図の点字', () => {
     const node = { ...sc.nodes.find(n => n.id === 'a1')!, title: 'Explore とても長い説明のサブエージェント', word: '稼働中' }
     const lines = inspector(node, 30).map(l => l.map(r => r.text).join(''))
     expect(cellsOf(lines[0] ?? '')).toBe(30)
-    expect(lines[0]).toMatch(/^ {9}E1 {2}Explore .*… +稼働中$/) // フェーズが無ければタグの欄を空けて、ノード名の位置を揃える（R123）
+    expect(lines[0]).toMatch(/^E1 {2}Explore .*… +稼働中$/) // 1 行目はノードのタグから始める（R123）
     expect(lines[1]).toBe('Write herdr.ts · Read index.d…')
   })
 })

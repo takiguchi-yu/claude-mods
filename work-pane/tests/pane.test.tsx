@@ -1381,7 +1381,7 @@ describe('地図', () => {
     expect(await edgeOn(ui, 'e:main:/repo/broken.ts')).toBeUndefined()
     expect(sc.edges.filter(e => e.kind !== 'trunk')).toHaveLength(2)
     // R70・R113: 動いているエージェントは中くらいの円とタグ
-    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, phase: { label: '編集中' }, title: '調査', word: '稼働中' }) // R125
+    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, badge: { label: '編集中' }, title: '調査', word: '稼働中' }) // R125
     expect(await graphText(ui)).toContain('E1')
     expect(await colorCells(ui, 'merged')).toBeGreaterThan(0) // R69: サブエージェントの色
     expect(await ui.find({ type: 'Text', text: '● main  ● Session  ● Agent  ● File', in: 'graph' })).toBeDefined() // R112
@@ -1508,18 +1508,18 @@ describe('地図', () => {
     await clock.advance(2000)
     const ui = await mapView($, 90)
     const head = async () => (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).find(t => / {2,}(稼働中|入力待ち|Read|Write)$/.test(t))
-    expect(await head()).toMatch(/^\[待機\] {3}main {2}指示を待機中 +入力待ち$/) // 選んでいなければ main（R122・R123）
+    expect(await head()).toMatch(/^main {2}指示を待機中 +入力待ち$/) // 選んでいなければ main（R122・R123）
     // R116: n で次（main のファイル）、もう一度で E1
     await ui.key({ key: 'n', in: 'graph' })
-    expect(await head()).toMatch(/^\[参照済\] model\.ts {2}main が参照 +Read$/) // R128
+    expect(await head()).toMatch(/^model\.ts {2}main が参照 +Read$/) // R128
     expect((await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).slice(-2)).toEqual(['Read · main', 'Read · main']) // R115: 3 行目は読んだか書いたかと、触ったノード
     await ui.key({ key: 'p', in: 'graph' })
-    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
+    expect(await head()).toMatch(/^main /)
     // R117: 円をクリックすると選ぶ
     const sc = await sceneOf(ui)
     const a1 = sc.nodes.find(n => n.id === 'a1')!
     await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
-    expect(await head()).toMatch(/^\[編集中\] E1 {2}調査 +稼働中$/) // R125
+    expect(await head()).toMatch(/^E1 {2}調査 +稼働中$/) // R125
     // R118: a1 につながらない main のファイルは dim、a1 自身は元の色
     const texts = await ui.findAll({ type: 'Text', in: 'graph' })
     expect(texts.some(t => t.props.color === 'suggestion' && t.props.dimColor === true)).toBe(true)
@@ -1527,21 +1527,21 @@ describe('地図', () => {
     // R118: マウスが乗っている間はそのノード、離れたら選んだノード
     const m = sc.nodes.find(n => n.id === 'main')!
     await ui.pointer({ type: 'move', x: m.col, y: m.row + 1, in: 'graph' })
-    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
+    expect(await head()).toMatch(/^main /)
     await ui.pointer({ type: 'leave', x: m.col, y: m.row + 1, in: 'graph' })
-    expect(await head()).toMatch(/^\[[^\]]+\] +E1 /)
+    expect(await head()).toMatch(/^E1 /)
     // R117: 何も無い所をクリックすると選択を解く
     await ui.pointer({ type: 'down', x: 0, y: 1, button: 'left', in: 'graph' })
-    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
+    expect(await head()).toMatch(/^main /)
     // R119: 選んでいたノードが地図から消えたら、選択を解く
     await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
     world.agents = []
     await clock.advance(2000)
-    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
+    expect(await head()).toMatch(/^main /)
     world.agents = [agentInfo('running')] // 同じノードがまた現れても、選び直さない
     await clock.advance(2000)
     expect((await sceneOf(ui)).nodes.some(n => n.id === 'a1')).toBe(true)
-    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
+    expect(await head()).toMatch(/^main /)
     await ui.unmount()
   })
 
@@ -1808,7 +1808,7 @@ describe('地図', () => {
       const ui = await mapView($)
       const n = (await sceneOf(ui)).nodes.find(x => x.id === 'main')
       await ui.unmount()
-      return `[${n?.phase?.label}] ${n?.title}`
+      return `[${n?.badge?.label}] ${n?.title}`
     }
     await step(0)
     expect(await main()).toBe('[思考中] 仕様を確認します') // R124: 記号を外した先頭の 1 文
@@ -1824,7 +1824,7 @@ describe('地図', () => {
     await clock.advance(2000)
     const ui = await mapView($)
     const a1 = (await sceneOf(ui)).nodes.find(x => x.id === 'a1')
-    expect(`[${a1?.phase?.label}] ${a1?.title}`).toBe('[完了] 4 つのファイルを順に読みました')
+    expect([a1?.badge, a1?.title, a1?.word]).toEqual([undefined, '4 つのファイルを順に読みました', '完了'])
     await ui.unmount()
   })
 
@@ -1859,7 +1859,7 @@ describe('地図', () => {
     expect(rows[tagRow + 1]).toContain('確認中') // 下端の main の下にも 1 行空けて添える
     const rule = rows.findIndex(r => r.startsWith('─'))
     expect(rows.slice(0, rule).some(r => r.includes('README を作成'))).toBe(false) // タスクは図には描かない
-    expect(rows[rule + 1]).toMatch(/^\[確認中\] main {2}README を作成 +稼働中$/) // インスペクタの 1 行目に出す
+    expect(rows[rule + 1]).toMatch(/^main {2}README を作成 +稼働中$/) // インスペクタの 1 行目に出す
     await ui.unmount()
     expect(await byId('a1')).toEqual({ badge: '思考中', title: '調査' }) // サブエージェントはタスクの代わりに説明
     await $.tool.call({ tool: 'Bash', command: 'npm test', agentId: 'a1' })

@@ -28,7 +28,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 使うエンジンの機能: `$.agent.list`（エージェントの木。2 秒ごと）、`$.vcs.detect`・`$.vcs.diff`（ファイル一覧と 1 ファイルの中身）、`$.session.usage`（費用）、`$.session.id`・`$.session.info`（サブセッションとログの置き場を探す）、`$.session.cwd`（作業コピーを探す）、`$.process.run`（`herdr agent list`。2 秒ごと）、`$.fs.read`・`$.fs.list`・`$.fs.exists`・`$.fs.stat`（サブセッションのログとタスクのファイル）、`$.clock`（2 秒ごとの読み取りと時刻）、`$.ui.open`・`$.ui.close`・`$.ui.resolve`（ペイン）、`$.command.register`（`/work`）、`$.state`（タスク・欄・比較の基準などの記録。契約は `types/index.d.ts`）。
 
-グラフは 1 つの `Client`（`hooks/graph.tsx`）が描く。出すノードとファイルの選び方・エージェントの置き場は `hooks/map.ts`、ノードの位置・円の大きさ・タグ・線の場面は `hooks/scene.ts` が決める。`Client` は点字に塗り（`hooks/raster.ts`）、点を流し、選択とマウスを受ける。インスペクタのフェーズと一文は `hooks/doing.ts` が、発話・ツールと引数・サブエージェントの説明から作る。
+グラフは 1 つの `Client`（`hooks/graph.tsx`）が描く。出すノードとファイルの選び方・エージェントの置き場は `hooks/map.ts`、ノードの位置・円の大きさ・タグ・線の場面は `hooks/scene.ts` が決める。`Client` は点字に塗り（`hooks/raster.ts`）、点を流し、選択とマウスを受ける。タグの下のフェーズとインスペクタの一文は `hooks/doing.ts` が、作業中のタスク・発話・ツールと引数・サブエージェントの説明から作る。
 
 ## しないこと
 
