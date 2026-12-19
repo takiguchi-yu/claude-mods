@@ -232,9 +232,44 @@ function placeTags(
   const order = [...scene.nodes].sort((a, b) => rank(a) - rank(b))
   const isFree = (r: number, c: number) => r >= 0 && r < cells.length && c >= 0 && c < width && cells[r]![c]!.layer !== 3 && labels[r]![c] === undefined
   const isClear = (r: number, c: number) => isFree(r, c) && !cells[r]![c]!.isEdge
+  const placed = new Map<string, { r: number; start: number; len: number }>()
   for (const n of order) {
     // 1 巡目は線の通らない桁だけ（線をタグで切ると、隠れなかった桁が欠けらに見えるため）、2 巡目は線の上も許す
     for (const isOpen of [isClear, isFree]) if (placeTag(n, isOpen)) break
+  }
+  // R129: タスクの行は、すべてのタグを置いたあとに、タグの真下へ添える（置き場が無ければ添えない）
+  for (const n of order) {
+    const at = placed.get(n.id)
+    if (n.task === undefined || at === undefined) continue
+    for (const isOpen of [isClear, isFree]) if (placeTask(n, n.task, at, isOpen)) break
+  }
+
+  /** タグの真下の行に、タグの左端か右端に揃えてタスクを置けたら true。入らなければ 6 桁まで縮めて「…」を付ける */
+  function placeTask(n: SceneNode, task: string, at: { r: number; start: number; len: number }, isOpen: (r: number, c: number) => boolean): boolean {
+    const r = at.r + 1
+    const want = Math.min(cellsOf(task), MAX_TASK_CELLS)
+    const run = (start: number) => {
+      let k = 0
+      while (k < want && isOpen(r, start + k)) k += 1
+      return k
+    }
+    const starts = [at.start, at.start + at.len - want]
+    for (const start of starts) {
+      const free = run(start)
+      // 途中で塞がれたら、塞いでいるタグとくっつかないよう 1 桁空ける
+      const len = free < want ? free - 1 : free
+      if (len < Math.min(want, MIN_TASK_CELLS)) continue
+      const isDim = true
+      let c = start
+      for (const ch of fit(task, len)) {
+        const w = cellsOf(ch)
+        labels[r]![c] = { kind: 'char', ch, color: TASK_COLOR, isDim, isBold: false, owner: n.id }
+        if (w === 2) labels[r]![c + 1] = { kind: 'tail', owner: n.id }
+        c += w
+      }
+      return true
+    }
+    return false
   }
 
   /** そのノードのタグを置けたら true */
@@ -277,6 +312,7 @@ function placeTags(
         if (w === 2) labels[r]![c + 1] = { kind: 'tail', owner: n.id }
         c += w
       }
+      placed.set(n.id, { r, start, len: cellsOf(text) })
       return true
     }
     return false
@@ -341,6 +377,11 @@ export function stepFrom(scene: Scene, from: string | null, key: 'next' | 'prev'
   }
   return best?.id ?? cur.id
 }
+
+/** タグの下に添えるタスクの行（R129）: 最大の桁数・縮めるときの最小の桁数・色（薄い灰色） */
+export const MAX_TASK_CELLS = 20
+const MIN_TASK_CELLS = 6
+const TASK_COLOR = 'inactive'
 
 /** 凡例（R112） */
 /**

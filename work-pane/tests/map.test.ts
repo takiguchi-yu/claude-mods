@@ -294,6 +294,35 @@ describe('地図の点字', () => {
     expect(edge).toMatch(/⠶ regis…$/)
   })
 
+  test('R129: タスクはタグの真下に薄い灰色で添え、20 桁を超えれば … で切る。置き場が無ければ添えない', () => {
+    const agent = (over: Partial<SceneNode>): SceneNode => ({ id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'S1', side: 1, isDim: false, phase: null, title: 'S1', word: '', info: '', detail: '', ...over })
+    const scene = (n: SceneNode, rows = 4, columns = 40): Scene => ({ columns, rows, nodes: [n], edges: [], notes: [], frame: 0 })
+    const painted = paint(scene(agent({ task: 'README を作成中' })), 40, view())
+    const rows = textOfPaint(painted)
+    const tagRow = rows.findIndex(r => r.includes('S1'))
+    expect(rows[tagRow + 1]?.indexOf('README を作成中')).toBe(rows[tagRow]?.indexOf('S1')) // タグの左端に揃える
+    const run = painted.rows[tagRow + 1]!.find(r => r.text.includes('README'))
+    expect(run).toMatchObject({ color: 'inactive', isDim: true })
+    expect(painted.owner[tagRow + 1]?.[rows[tagRow]!.indexOf('S1')]).toBe('a1') // 押すとそのノードを選ぶ
+    // 20 桁を超えるタスクは … で切る
+    const long = textOfPaint(paint(scene(agent({ task: 'とても長いタスクの名前で二十桁を超えるもの' })), 40, view()))
+    const cut = long.find(r => r.includes('…')) ?? ''
+    expect(cellsOf(cut.trim())).toBeLessThanOrEqual(20) // 全角は 2 桁なので、20 桁に届かずに切れることがある
+    expect(cellsOf(cut.trim())).toBeGreaterThanOrEqual(19)
+    // タスクが無ければ添えない
+    const none = textOfPaint(paint(scene(agent({})), 40, view()))
+    expect(none.filter(r => r.trim() !== '' && !/^[\u2800-\u28ff ]*S1?[\u2800-\u28ff ]*$/.test(r))).toEqual([])
+  })
+
+  test('R129: タスクの行はファイル名のタグより後に置き、ファイル名のタグを押しのけない', () => {
+    // E1 の真下の行に、ファイル db.ts のタグ（外側＝左）が来る並び。タスクを先に置くと db.ts が外側に置けなくなる
+    const file: SceneNode = { id: 'f', kind: 'file', col: 24, row: 2, radius: 1, tag: 'db.ts', side: -1, isDim: false, phase: null, title: 'db.ts', word: '', info: '', detail: '' }
+    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 10, row: 1, radius: 2.2, tag: 'E1', side: -1, isDim: false, phase: null, title: 'E1', word: '', info: '', detail: '', task: 'README を作成中' }
+    const rows = textOfPaint(paint({ columns: 40, rows: 4, nodes: [agent, file], edges: [], notes: [], frame: 0 }, 40, view()))
+    expect(rows[2]).toContain('db.ts ⠶') // ファイル名は外側（左）のまま
+    expect(rows[2]).not.toContain('READM') // 1 桁空けて 6 桁も置けなければ添えない
+  })
+
   test('R114: 線の通らない場所があれば、線の上にはタグを置かない', () => {
     const at = (id: string, kind: 'main' | 'agent', col: number, tag: string, side: -1 | 0 | 1): SceneNode => ({ id, kind, col, row: 2, radius: kind === 'main' ? 3.2 : 2.2, tag, side, isDim: false, phase: null, title: tag, word: '', info: '', detail: '' })
     // main から左の a1 へ横の線。a1 の内側（右）は線が通るので、タグは下に回る

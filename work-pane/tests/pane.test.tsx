@@ -1828,6 +1828,39 @@ describe('地図', () => {
     await ui.unmount()
   })
 
+  test('R129: 動いている main は作業中のタスク、動いているサブエージェントは説明をタグの下に添え、止まったら添えない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', (_, e) => ({ result: e.tool === 'TaskCreate' ? { task: { id: '1', subject: 'README を作成' } } : {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    const taskOfNode = async (id: string) => {
+      const ui = await mapView($)
+      const n = (await sceneOf(ui)).nodes.find(x => x.id === id)
+      await ui.unmount()
+      return n?.task
+    }
+    await $.turn.start({ text: '', turnId: 't1' })
+    await $.tool.call({ tool: 'TaskCreate', subject: 'README を作成', description: '' } as never)
+    expect(await taskOfNode('main')).toBeUndefined() // 未着手だけなら添えない
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' } as never)
+    expect(await taskOfNode('main')).toBe('README を作成')
+    const ui = await mapView($)
+    const rows = (await graphText(ui)).split('\n').filter(r => r.length >= 40) // 行ごとの Text（入れ子の断片を除く）
+    const tagRow = rows.findIndex(r => /^\s*main\s*$/.test(r)) // 凡例の行ではなく、タグだけの行
+    expect(rows[tagRow + 1]).toContain('README を作成') // 下端の main の下にも 1 行空けて添える
+    await ui.unmount()
+    expect(await taskOfNode('a1')).toBe('調査') // サブエージェントはタスクの代わりに説明
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    world.agents = [agentInfo('completed')]
+    await clock.advance(2000)
+    expect(await taskOfNode('main')).toBeUndefined() // 止まったら添えない
+    expect(await taskOfNode('a1')).toBeUndefined()
+  })
+
   test('R76: 地図を出している間も、エージェントの一覧と直近のツールは取り続ける', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on)
