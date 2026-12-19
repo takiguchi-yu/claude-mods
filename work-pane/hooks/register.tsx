@@ -559,14 +559,16 @@ export const register: Register = on => {
     )
     const startedTurn = await read($, turnAt)
     const allNow = await read($, nowOf)
+    const mainTask = view.list.find(t => t.status === 'in_progress')?.subject
+    const mainDoing = doingOf({ kind: 'main', state: startedTurn !== null ? 'running' : 'idle', now: allNow[MAIN] ?? EMPTY_NOW, ...(mainTask === undefined ? {} : { task: mainTask }) }) // R122・R130
     const mainNode: MapNode = {
       id: MAIN,
       mark: { kind: 'text', text: '●', color: 'claude' },
       label: 'main',
       kind: 'main',
       title: 'このセッション',
-      doing: doingOf({ kind: 'main', state: startedTurn !== null ? 'running' : 'idle', now: allNow[MAIN] ?? EMPTY_NOW }), // R122
-      ...(startedTurn === null ? {} : taskOf(view.list.find(t => t.status === 'in_progress')?.subject)), // R129
+      doing: mainDoing,
+      ...(startedTurn === null ? {} : { badge: mainDoing.phase }), // R129
       word: startedTurn !== null ? '稼働中' : '入力待ち',
       detail: rows[0]?.tool ?? '',
       isRunning: startedTurn !== null,
@@ -577,6 +579,8 @@ export const register: Register = on => {
       if ('peer' in r) {
         const pl = peerLook(r.peer.status)
         const key = `peer:${r.peer.id}`
+        const peerTask = peerTasks[r.peer.id]
+        const doing = doingOf({ kind: 'session', state: peerState(r.peer.status), now: allNow[key] ?? EMPTY_NOW, ...(peerTask === undefined ? {} : { task: peerTask }) }) // R122・R130
         return [
           {
             id: key,
@@ -584,8 +588,8 @@ export const register: Register = on => {
             label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
             kind: 'session',
             title: r.peer.title === '' ? r.peer.id : r.peer.title,
-            doing: doingOf({ kind: 'session', state: peerState(r.peer.status), now: allNow[key] ?? EMPTY_NOW }), // R122
-            ...(r.peer.status === 'working' ? taskOf(peerTasks[r.peer.id]) : {}), // R129
+            doing,
+            ...(r.peer.status === 'working' || r.peer.status === 'blocked' ? { badge: doing.phase } : {}), // R129
             word: pl.word,
             detail: Object.values(peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[key] ?? null) ?? {})
               .filter(x => x !== null)
@@ -598,6 +602,9 @@ export const register: Register = on => {
       }
       if (r.depth === 0) return []
       const mark = r.mark
+      const desc = descOf(r.label)
+      // R130: 動いているサブエージェントは、起動時の説明をタスクの代わりにする
+      const doing = doingOf({ kind: 'agent', state: mark === '' ? 'running' : mark === '✓' ? 'done' : 'failed', now: allNow[r.id] ?? EMPTY_NOW, desc, ...(mark === '' ? { task: desc } : {}) }) // R122
       return [
         {
           id: r.id,
@@ -605,9 +612,9 @@ export const register: Register = on => {
           label: r.label,
           kind: 'agent',
           type: r.label.split(' ')[0] ?? '',
-          doing: doingOf({ kind: 'agent', state: mark === '' ? 'running' : mark === '✓' ? 'done' : 'failed', now: allNow[r.id] ?? EMPTY_NOW, desc: descOf(r.label) }), // R122
+          doing,
           word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
-          ...(mark === '' ? taskOf(descOf(r.label)) : {}), // R129: サブエージェントはタスクの代わりに説明
+          ...(mark === '' ? { badge: doing.phase } : {}), // R129
           detail: r.tool ?? '',
           isDim: mark === '✓', // R113: 完了は dim。失敗は error の色で出す（R69）
           touches: allTouches[r.id] ?? [],
@@ -987,16 +994,6 @@ async function learnSession($: EngineInterface) {
   logRoot = cut > 0 ? path.slice(0, path.lastIndexOf('/', cut - 1)) : null
 }
 
-/** エージェントごとのステップ数・呼び出し数を 1 増やす（R45・R46）。数え損ねても本体の処理は止めない */
-/**
- * tool.call から、そのステップでしたことを作る（R125・R126）。サブエージェントが報告を送るツール（SubagentHandback）は、
- * ツールとしてではなく、報告の 1 文目を発話として覚える（R127: 終わったサブエージェントの一文）
- */
-/** タグの下に添えるタスク（R129）。無ければ何も添えない */
-function taskOf(task: string | undefined): { task?: string } {
-  return task === undefined || task.trim() === '' ? {} : { task: task.trim() }
-}
-
 /** サブセッションの herdr の状態を、一文の状態にする（R122） */
 function peerState(status: string): NodeState {
   if (status === 'working') return 'running'
@@ -1006,6 +1003,10 @@ function peerState(status: string): NodeState {
   return 'unknown'
 }
 
+/**
+ * tool.call から、そのステップでしたことを作る（R125・R126）。サブエージェントが報告を送るツール（SubagentHandback）は、
+ * ツールとしてではなく、報告の 1 文目を発話として覚える（R127: 終わったサブエージェントの一文）
+ */
 function stepOf(tool: string, input: Readonly<Record<string, unknown>>): Partial<Now> {
   if (tool === 'SubagentHandback') {
     // 報告の欄の名前は決まっていないので、id の欄と tool を除いた、いちばん長い文字列を報告とみなす
@@ -1017,6 +1018,7 @@ function stepOf(tool: string, input: Readonly<Record<string, unknown>>): Partial
   return { tool, arg: argOf(tool, input) }
 }
 
+/** エージェントごとのステップ数・呼び出し数を 1 増やす（R45・R46）。数え損ねても本体の処理は止めない */
 function count($: EngineInterface, who: string, kind: keyof Counts) {
   update($, counts, all => {
     const c = all[who] ?? { steps: 0, calls: 0 }

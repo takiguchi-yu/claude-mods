@@ -294,33 +294,29 @@ describe('地図の点字', () => {
     expect(edge).toMatch(/⠶ regis…$/)
   })
 
-  test('R129: タスクはタグの真下に薄い灰色で添え、20 桁を超えれば … で切る。置き場が無ければ添えない', () => {
+  test('R129: フェーズはタグの真下にフェーズの色で添える。無ければ添えない', () => {
     const agent = (over: Partial<SceneNode>): SceneNode => ({ id: 'a1', kind: 'agent', col: 20, row: 1, radius: 2.2, tag: 'S1', side: 1, isDim: false, phase: null, title: 'S1', word: '', info: '', detail: '', ...over })
     const scene = (n: SceneNode, rows = 4, columns = 40): Scene => ({ columns, rows, nodes: [n], edges: [], notes: [], frame: 0 })
-    const painted = paint(scene(agent({ task: 'README を作成中' })), 40, view())
+    const painted = paint(scene(agent({ badge: { label: '編集中', color: 'warning' } })), 40, view())
     const rows = textOfPaint(painted)
     const tagRow = rows.findIndex(r => r.includes('S1'))
-    expect(rows[tagRow + 1]?.indexOf('README を作成中')).toBe(rows[tagRow]?.indexOf('S1')) // タグの左端に揃える
-    const run = painted.rows[tagRow + 1]!.find(r => r.text.includes('README'))
-    expect(run).toMatchObject({ color: 'inactive', isDim: true })
+    expect(rows[tagRow + 1]?.indexOf('編集中')).toBe(rows[tagRow]?.indexOf('S1')) // タグの左端に揃える
+    const run = painted.rows[tagRow + 1]!.find(r => r.text.includes('編集中'))
+    expect(run).toMatchObject({ color: 'warning', isDim: false })
     expect(painted.owner[tagRow + 1]?.[rows[tagRow]!.indexOf('S1')]).toBe('a1') // 押すとそのノードを選ぶ
-    // 20 桁を超えるタスクは … で切る
-    const long = textOfPaint(paint(scene(agent({ task: 'とても長いタスクの名前で二十桁を超えるもの' })), 40, view()))
-    const cut = long.find(r => r.includes('…')) ?? ''
-    expect(cellsOf(cut.trim())).toBeLessThanOrEqual(20) // 全角は 2 桁なので、20 桁に届かずに切れることがある
-    expect(cellsOf(cut.trim())).toBeGreaterThanOrEqual(19)
-    // タスクが無ければ添えない
+    // フェーズが無ければ添えない
     const none = textOfPaint(paint(scene(agent({})), 40, view()))
     expect(none.filter(r => r.trim() !== '' && !/^[\u2800-\u28ff ]*S1?[\u2800-\u28ff ]*$/.test(r))).toEqual([])
   })
 
-  test('R129: タスクの行はファイル名のタグより後に置き、ファイル名のタグを押しのけない', () => {
-    // E1 の真下の行に、ファイル db.ts のタグ（外側＝左）が来る並び。タスクを先に置くと db.ts が外側に置けなくなる
-    const file: SceneNode = { id: 'f', kind: 'file', col: 24, row: 2, radius: 1, tag: 'db.ts', side: -1, isDim: false, phase: null, title: 'db.ts', word: '', info: '', detail: '' }
-    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 10, row: 1, radius: 2.2, tag: 'E1', side: -1, isDim: false, phase: null, title: 'E1', word: '', info: '', detail: '', task: 'README を作成中' }
+  test('R129: フェーズの行はファイル名のタグより後に置き、ファイル名のタグを押しのけない。入らなければ縮めずに添えない', () => {
+    // E1 の真下の行に、ファイル db.ts のタグ（外側＝左）が来る並び。フェーズを先に置くと db.ts が外側に置けなくなる
+    const file: SceneNode = { id: 'f', kind: 'file', col: 16, row: 2, radius: 1, tag: 'db.ts', side: -1, isDim: false, phase: null, title: 'db.ts', word: '', info: '', detail: '' }
+    const agent: SceneNode = { id: 'a1', kind: 'agent', col: 10, row: 1, radius: 2.2, tag: 'E1', side: -1, isDim: false, phase: null, title: 'E1', word: '', info: '', detail: '', badge: { label: '編集中', color: 'warning' } }
     const rows = textOfPaint(paint({ columns: 40, rows: 4, nodes: [agent, file], edges: [], notes: [], frame: 0 }, 40, view()))
     expect(rows[2]).toContain('db.ts ⠶') // ファイル名は外側（左）のまま
-    expect(rows[2]).not.toContain('READM') // 1 桁空けて 6 桁も置けなければ添えない
+    expect(rows[2]?.indexOf('db.ts')).toBe(10) // タグの左側に 2 桁だけ空きがある並び
+    expect(rows.join('\n')).not.toContain('編集中') // フェーズ全体が入らなければ、縮めずに添えない
   })
 
   test('R114: 線の通らない場所があれば、線の上にはタグを置かない', () => {

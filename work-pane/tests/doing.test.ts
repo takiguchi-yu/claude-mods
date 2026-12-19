@@ -69,7 +69,7 @@ describe('一文の材料', () => {
     expect(t('Read')).toBe('[確認中] ファイルを読み込み中') // 引数が取れなければ一般の言い方
   })
 
-  test('R126・R127: 動いている間は発話・ツール・思考中の順、終わったら報告の 1 文目か説明、待ちと失敗はそれぞれの文', () => {
+  test('R126・R127・R130: 動いている間はタスク・発話・ツールの順で、どれも無ければ空。終わったら報告の 1 文目か説明、待ちと失敗はそれぞれの文', () => {
     const d = (o: Parameters<typeof doingOf>[0]) => {
       const x = doingOf(o)
       return `[${x.phase.label}] ${x.text}`
@@ -78,8 +78,15 @@ describe('一文の材料', () => {
     expect(d({ kind: 'main', state: 'running', now: now('設計を確認します', 'Read', 'design.md') })).toBe('[確認中] 設計を確認します')
     expect(d({ kind: 'main', state: 'running', now: now('', 'Edit', 'api.ts') })).toBe('[編集中] api.ts を編集中')
     expect(d({ kind: 'main', state: 'running', now: now('まとめます') })).toBe('[思考中] まとめます')
-    expect(d({ kind: 'main', state: 'running', now: EMPTY_NOW })).toBe('[思考中] 応答を組み立て中')
-    expect(d({ kind: 'agent', state: 'running', now: EMPTY_NOW, desc: '認証フローの調査' })).toBe('[思考中] 認証フローの調査 に取り組み中')
+    expect(d({ kind: 'main', state: 'running', now: EMPTY_NOW })).toBe('[思考中] ') // 決まり文句は出さない
+    expect(d({ kind: 'agent', state: 'running', now: EMPTY_NOW, desc: '認証フローの調査' })).toBe('[思考中] ')
+    // R130: 作業中のタスクは発話とツールより先。フェーズはツールで決める
+    expect(d({ kind: 'main', state: 'running', now: now('設計を確認します', 'Read', 'design.md'), task: 'README を書き直す' })).toBe('[確認中] README を書き直す')
+    expect(d({ kind: 'agent', state: 'running', now: EMPTY_NOW, desc: '認証フローの調査', task: '認証フローの調査' })).toBe('[思考中] 認証フローの調査')
+    expect(d({ kind: 'main', state: 'running', now: now('', 'Edit', 'api.ts'), task: '  ' })).toBe('[編集中] api.ts を編集中') // 空白だけのタスクは無いのと同じ
+    expect(d({ kind: 'main', state: 'running', now: now('聞きます', 'AskUserQuestion'), task: 'x' })).toBe('[待機] あなたの返事を待機中') // 返事待ちはタスクより先
+    expect(d({ kind: 'main', state: 'idle', now: EMPTY_NOW, task: 'x' })).toBe('[待機] 指示を待機中') // 止まっていればタスクは出さない
+    expect(d({ kind: 'agent', state: 'done', now: EMPTY_NOW, desc: '調査', task: '調査' })).toBe('[完了] 調査 を完了')
     expect(d({ kind: 'main', state: 'running', now: now('聞きます', 'AskUserQuestion') })).toBe('[待機] あなたの返事を待機中')
     expect(d({ kind: 'session', state: 'asking', now: now('x', 'Read', 'a') })).toBe('[待機] あなたの返事を待機中')
     expect(d({ kind: 'main', state: 'idle', now: now('前の発話') })).toBe('[待機] 指示を待機中')

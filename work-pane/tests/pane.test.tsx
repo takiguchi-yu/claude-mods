@@ -1381,7 +1381,7 @@ describe('地図', () => {
     expect(await edgeOn(ui, 'e:main:/repo/broken.ts')).toBeUndefined()
     expect(sc.edges.filter(e => e.kind !== 'trunk')).toHaveLength(2)
     // R70・R113: 動いているエージェントは中くらいの円とタグ
-    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, phase: { label: '編集中' }, title: 'herdr.ts を編集中', word: '稼働中' }) // R125
+    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, phase: { label: '編集中' }, title: '調査', word: '稼働中' }) // R125
     expect(await graphText(ui)).toContain('E1')
     expect(await colorCells(ui, 'merged')).toBeGreaterThan(0) // R69: サブエージェントの色
     expect(await ui.find({ type: 'Text', text: '● main  ● Session  ● Agent  ● File', in: 'graph' })).toBeDefined() // R112
@@ -1519,7 +1519,7 @@ describe('地図', () => {
     const sc = await sceneOf(ui)
     const a1 = sc.nodes.find(n => n.id === 'a1')!
     await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
-    expect(await head()).toMatch(/^\[編集中\] E1 {2}herdr\.ts を編集中 +稼働中$/) // R125
+    expect(await head()).toMatch(/^\[編集中\] E1 {2}調査 +稼働中$/) // R125
     // R118: a1 につながらない main のファイルは dim、a1 自身は元の色
     const texts = await ui.findAll({ type: 'Text', in: 'graph' })
     expect(texts.some(t => t.props.color === 'suggestion' && t.props.dimColor === true)).toBe(true)
@@ -1815,7 +1815,7 @@ describe('地図', () => {
     await $.tool.call({ tool: 'Read', file_path: '/repo/docs/design.md' })
     expect(await main()).toBe('[確認中] 仕様を確認します') // 発話を優先し、フェーズはツールで決める
     await step(1)
-    expect(await main()).toBe('[思考中] 応答を組み立て中') // 次のステップでは前の発話とツールを捨てる
+    expect(await main()).toBe('[思考中] ') // 次のステップでは前の発話とツールを捨てる。決まり文句は出さない（R126）
     await $.tool.call({ tool: 'Edit', file_path: '/repo/api.ts', old_string: 'a', new_string: 'b' })
     expect(await main()).toBe('[編集中] api.ts を編集中') // R125
     // R127: サブエージェントが報告を送ったら、その 1 文目を終わったときの一文にする
@@ -1828,37 +1828,56 @@ describe('地図', () => {
     await ui.unmount()
   })
 
-  test('R129: 動いている main は作業中のタスク、動いているサブエージェントは説明をタグの下に添え、止まったら添えない', async ($, on) => {
+  test('R129・R130: 動いているノードと返事待ちのノードはタグの下にフェーズを添え、作業中のタスク（サブエージェントは説明）をインスペクタの一文にする', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     on('tool.call', (_, e) => ({ result: e.tool === 'TaskCreate' ? { task: { id: '1', subject: 'README を作成' } } : {} }))
     on('turn.start', (_, e) => ({ turnId: e.turnId }))
     on('turn.complete', () => ({ text: '' }))
     world.agents = [agentInfo('running')]
+    withPeer(world, 'idle')
     await start($)
     await clock.settle()
-    const taskOfNode = async (id: string) => {
+    const nodeOf = async (pick: (n: SceneNode) => boolean) => {
       const ui = await mapView($)
-      const n = (await sceneOf(ui)).nodes.find(x => x.id === id)
+      const n = (await sceneOf(ui)).nodes.find(pick)
       await ui.unmount()
-      return n?.task
+      return { badge: n?.badge?.label, title: n?.title }
     }
+    const byId = (id: string) => nodeOf(n => n.id === id)
     await $.turn.start({ text: '', turnId: 't1' })
     await $.tool.call({ tool: 'TaskCreate', subject: 'README を作成', description: '' } as never)
-    expect(await taskOfNode('main')).toBeUndefined() // 未着手だけなら添えない
+    expect(await byId('main')).toEqual({ badge: '計画中', title: 'タスクを整理中' }) // 未着手だけならタスクは出さない
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' } as never)
-    expect(await taskOfNode('main')).toBe('README を作成')
+    expect(await byId('main')).toEqual({ badge: '計画中', title: 'README を作成' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/README.md' })
+    expect(await byId('main')).toEqual({ badge: '確認中', title: 'README を作成' }) // フェーズは今のツールで変わり、一文はタスクのまま
     const ui = await mapView($)
     const rows = (await graphText(ui)).split('\n').filter(r => r.length >= 40) // 行ごとの Text（入れ子の断片を除く）
-    const tagRow = rows.findIndex(r => /^\s*main\s*$/.test(r)) // 凡例の行ではなく、タグだけの行
-    expect(rows[tagRow + 1]).toContain('README を作成') // 下端の main の下にも 1 行空けて添える
+    const tagRow = rows.findIndex(r => /(^|\s)main(\s|$)/.test(r) && !r.includes('●')) // 凡例の行ではなく、タグの行
+    expect(tagRow).toBeGreaterThan(0)
+    expect(rows[tagRow + 1]).toContain('確認中') // 下端の main の下にも 1 行空けて添える
+    const rule = rows.findIndex(r => r.startsWith('─'))
+    expect(rows.slice(0, rule).some(r => r.includes('README を作成'))).toBe(false) // タスクは図には描かない
+    expect(rows[rule + 1]).toMatch(/^\[確認中\] main {2}README を作成 +稼働中$/) // インスペクタの 1 行目に出す
     await ui.unmount()
-    expect(await taskOfNode('a1')).toBe('調査') // サブエージェントはタスクの代わりに説明
+    expect(await byId('a1')).toEqual({ badge: '思考中', title: '調査' }) // サブエージェントはタスクの代わりに説明
+    await $.tool.call({ tool: 'Bash', command: 'npm test', agentId: 'a1' })
+    expect(await byId('a1')).toEqual({ badge: '実行中', title: '調査' })
+    expect((await nodeOf(n => n.kind === 'session')).badge).toBeUndefined() // 入力待ちのサブセッションには添えない
+    withPeer(world, 'blocked')
+    await clock.advance(2000)
+    expect((await nodeOf(n => n.kind === 'session')).badge).toBe('待機') // 返事待ちのサブセッションには添える
+    withPeer(world, 'working')
+    await clock.advance(2000)
+    expect((await nodeOf(n => n.kind === 'session')).badge).toBe('思考中')
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
     world.agents = [agentInfo('completed')]
+    withPeer(world, 'idle')
     await clock.advance(2000)
-    expect(await taskOfNode('main')).toBeUndefined() // 止まったら添えない
-    expect(await taskOfNode('a1')).toBeUndefined()
+    expect((await byId('main')).badge).toBeUndefined() // 止まったら添えない
+    expect((await byId('a1')).badge).toBeUndefined()
+    expect((await nodeOf(n => n.kind === 'session')).badge).toBeUndefined()
   })
 
   test('R76: 地図を出している間も、エージェントの一覧と直近のツールは取り続ける', async ($, on) => {

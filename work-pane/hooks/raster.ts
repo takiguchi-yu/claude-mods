@@ -2,7 +2,7 @@
 // 1 桁を横 2・縦 4 の点に分け、線は点の列、ノードは塗りつぶした円で描く。1 桁に色は 1 つなので、
 // 円の桁は円の色だけにし（線の点を消す）、線どうしが重なる桁は後から描いた線の色にする。
 // 入力（graph.tsx）から使う、押された桁のノード（hitAt）と、キーで移る先のノード（stepFrom）もここで決める。
-import { PHASE_CELLS } from './doing'
+import { PHASE_CELLS, type Phase } from './doing'
 import { TRUNK_GAP } from './map'
 import { cellsOf, fit } from './model'
 import type { Scene, SceneEdge, SceneKind, SceneNode } from './scene'
@@ -237,17 +237,18 @@ function placeTags(
     // 1 巡目は線の通らない桁だけ（線をタグで切ると、隠れなかった桁が欠けらに見えるため）、2 巡目は線の上も許す
     for (const isOpen of [isClear, isFree]) if (placeTag(n, isOpen)) break
   }
-  // R129: タスクの行は、すべてのタグを置いたあとに、タグの真下へ添える（置き場が無ければ添えない）
+  // R129: フェーズの行は、すべてのタグを置いたあとに、タグの真下へ添える（置き場が無ければ添えない）
   for (const n of order) {
     const at = placed.get(n.id)
-    if (n.task === undefined || at === undefined) continue
-    for (const isOpen of [isClear, isFree]) if (placeTask(n, n.task, at, isOpen)) break
+    if (n.badge === undefined || at === undefined) continue
+    for (const isOpen of [isClear, isFree]) if (placeBadge(n, n.badge, at, isOpen)) break
   }
 
-  /** タグの真下の行に、タグの左端か右端に揃えてタスクを置けたら true。入らなければ 6 桁まで縮めて「…」を付ける */
-  function placeTask(n: SceneNode, task: string, at: { r: number; start: number; len: number }, isOpen: (r: number, c: number) => boolean): boolean {
+  /** タグの真下の行に、タグの左端か右端に揃えてフェーズを置けたら true。入らなければ置かない */
+  function placeBadge(n: SceneNode, badge: Phase, at: { r: number; start: number; len: number }, isOpen: (r: number, c: number) => boolean): boolean {
     const r = at.r + 1
-    const want = Math.min(cellsOf(task), MAX_TASK_CELLS)
+    const text = badge.label
+    const want = cellsOf(text)
     const run = (start: number) => {
       let k = 0
       while (k < want && isOpen(r, start + k)) k += 1
@@ -256,14 +257,12 @@ function placeTags(
     const starts = [at.start, at.start + at.len - want]
     for (const start of starts) {
       const free = run(start)
-      // 途中で塞がれたら、塞いでいるタグとくっつかないよう 1 桁空ける
-      const len = free < want ? free - 1 : free
-      if (len < Math.min(want, MIN_TASK_CELLS)) continue
-      const isDim = true
+      // 途中で塞がれたら置かない（フェーズは短いので縮めると読めない）
+      if (free < want) continue
       let c = start
-      for (const ch of fit(task, len)) {
+      for (const ch of text) {
         const w = cellsOf(ch)
-        labels[r]![c] = { kind: 'char', ch, color: TASK_COLOR, isDim, isBold: false, owner: n.id }
+        labels[r]![c] = { kind: 'char', ch, color: badge.color, isDim: false, isBold: false, owner: n.id }
         if (w === 2) labels[r]![c + 1] = { kind: 'tail', owner: n.id }
         c += w
       }
@@ -377,11 +376,6 @@ export function stepFrom(scene: Scene, from: string | null, key: 'next' | 'prev'
   }
   return best?.id ?? cur.id
 }
-
-/** タグの下に添えるタスクの行（R129）: 最大の桁数・縮めるときの最小の桁数・色（薄い灰色） */
-export const MAX_TASK_CELLS = 20
-const MIN_TASK_CELLS = 6
-const TASK_COLOR = 'inactive'
 
 /** 凡例（R112） */
 /**

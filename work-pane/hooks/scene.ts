@@ -26,8 +26,8 @@ export type SceneNode = {
   alert?: 'permission' | 'error'
   /** インスペクタの 1 行目のフェーズ（R123）。無ければタグの欄を空ける */
   phase: Phase | null
-  /** タグの下に添える行（R129）。無ければ添えない */
-  task?: string
+  /** タグの下に添えるフェーズ（R129）。無ければ添えない */
+  badge?: Phase
   title: string
   word: string
   info: string
@@ -163,7 +163,7 @@ export function buildScene(
       isDim: kind !== 'main' && n.isDim === true,
       ...(n.word === '返事待ち' ? { alert: 'permission' as const } : n.word === '失敗' ? { alert: 'error' as const } : {}),
       phase: n.doing?.phase ?? null,
-      ...(n.task === undefined || n.task === '' ? {} : { task: n.task }),
+      ...(n.badge === undefined ? {} : { badge: n.badge }),
       title: n.doing?.text ?? n.title ?? n.label,
       word: n.word ?? '',
       info: filesLine(n.touches, names),
@@ -267,8 +267,8 @@ export function buildScene(
   // 円がはみ出す行（main は上下 1 行）と、タグを置く余白 1 行を含めて、行を 0 から数え直す
   const span = (n: SceneNode) => Math.max(0, Math.floor((n.radius + 1.5) / 4))
   const top = Math.min(...nodes.map(n => n.row - span(n))) - 1
-  // R129: タスクを添えるノードがあれば、いちばん下のタグの下にもう 1 行空ける
-  const bottom = Math.max(...nodes.map(n => n.row + span(n))) + 1 + (nodes.some(n => n.task !== undefined) ? 1 : 0)
+  // R129: フェーズを添えるノードがあれば、いちばん下のタグの下にもう 1 行空ける
+  const bottom = Math.max(...nodes.map(n => n.row + span(n))) + 1 + (nodes.some(n => n.badge !== undefined) ? 1 : 0)
   for (const n of nodes) n.row -= top
   return { columns: width, rows: bottom - top + 1, nodes, edges, notes: restNote(shown, restFiles, restAgents), frame }
 }

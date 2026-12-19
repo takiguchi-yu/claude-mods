@@ -71,8 +71,8 @@ export type MapNode = {
   title?: string
   /** インスペクタの 1 行目のフェーズと一文（R122）。無ければ title を出す */
   doing?: { phase: Phase; text: string }
-  /** タグの下に添える、作業中のタスク（R129）。動いている間だけ渡す */
-  task?: string
+  /** タグの下に添えるフェーズ（R129）。動いている間と返事待ちの間だけ渡す */
+  badge?: Phase
   word?: string
   detail?: string
 }

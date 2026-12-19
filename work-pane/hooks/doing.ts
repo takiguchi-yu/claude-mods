@@ -105,13 +105,15 @@ export function descOf(label: string): string {
 }
 
 /**
- * ノードのフェーズと一文（R122〜R127）。
- * 動いている間は、そのステップの発話を最優先にし、無ければツールから作り、ツールも無ければ思考中とする。
+ * ノードのフェーズと一文（R122〜R127・R130）。
+ * 動いている間は、作業中のタスク（サブエージェントは説明）を最優先にし、無ければそのステップの発話、無ければツールから作る。
+ * どれも無ければ一文は空にする（中身の無い決まり文句は出さない）。フェーズはツールから決め、ツールが無ければ思考中とする。
  * 終わったサブエージェントは最後の報告の 1 文目、無ければ説明に「を完了」を付ける
  */
-export function doingOf(o: { kind: 'main' | 'session' | 'agent'; state: NodeState; now: Now; desc?: string }): { phase: Phase; text: string } {
+export function doingOf(o: { kind: 'main' | 'session' | 'agent'; state: NodeState; now: Now; desc?: string; task?: string }): { phase: Phase; text: string } {
   const { now } = o
   const desc = o.desc ?? ''
+  const task = (o.task ?? '').trim()
   if (o.state === 'asking') return { phase: P.ask, text: 'あなたの返事を待機中' }
   if (o.state === 'failed') return { phase: P.failed, text: desc === '' ? '作業に失敗' : `${desc} に失敗` }
   if (o.state === 'done') {
@@ -122,10 +124,11 @@ export function doingOf(o: { kind: 'main' | 'session' | 'agent'; state: NodeStat
   if (o.state === 'unknown') return { phase: P.unknown, text: '状態が分からない' }
   const tool = now.tool === '' ? null : fromTool(now.tool, now.arg)
   if (tool?.phase === P.ask) return tool
-  if (now.said !== '') return { phase: tool?.phase ?? P.think, text: now.said }
+  const phase = tool?.phase ?? P.think
+  if (task !== '') return { phase, text: task }
+  if (now.said !== '') return { phase, text: now.said }
   if (tool !== null) return tool
-  if (o.kind === 'agent' && desc !== '') return { phase: P.think, text: `${desc} に取り組み中` }
-  return { phase: P.think, text: '応答を組み立て中' }
+  return { phase, text: '' }
 }
 
 /** ファイルを触ったノード（R128）。tag はノードのタグ、isLive はそのノードがいま扱っているか */
