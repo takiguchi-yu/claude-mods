@@ -5,7 +5,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, PaneTab, PaneView, PatchState, Peer, Task, Touch, UsageNow } from '../types'
+import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, Now, PaneTab, PaneView, PatchState, Peer, Task, Touch, UsageNow } from '../types'
+import { argOf, descOf, doingOf, EMPTY_NOW, firstSentence } from './doing'
+import type { NodeState } from './doing'
 import { herdrResult, nextPeers, sameTab } from './herdr'
 import type { HerdrResult } from './herdr'
 import {
@@ -43,7 +45,7 @@ import type { Look, PeerRow } from './model'
 import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, TRUNK_MS } from './map'
 import type { MapNode, Part } from './map'
 import { buildScene } from './scene'
-import { bodyOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
+import { bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
 const PANE = 'work-pane'
 /** グラフの操作のヒント（R121）。キーは図をクリックしてから届き、Esc で入力欄に戻る（R116） */
@@ -73,6 +75,7 @@ const paneView = atom({ plugin: 'work-pane', key: 'view' } as const, 'map' as Pa
 const tab = atom({ plugin: 'work-pane', key: 'tab' } as const, 'agents' as PaneTab, { shape: 'tab-1' }) // R87
 const edited = atom({ plugin: 'work-pane', key: 'edited' } as const, null as string | null, { shape: 'edited-1' })
 const pinned = atom({ plugin: 'work-pane', key: 'pinned' } as const, null as string | null, { shape: 'pinned-1' })
+const nowOf = atom({ plugin: 'work-pane', key: 'now' } as const, {} as Record<string, Now>, { shape: 'now-1' }) // R124〜R126
 const patch = atom({ plugin: 'work-pane', key: 'patch' } as const, { kind: 'none' } as PatchState, { shape: 'patch-1' })
 const doing = atom({ plugin: 'work-pane', key: 'doing' } as const, {} as Record<string, string>, { shape: 'doing-1' })
 const turnAt = atom({ plugin: 'work-pane', key: 'turnAt' } as const, null as number | null, { shape: 'turn-at-1' })
@@ -125,9 +128,15 @@ export const register: Register = on => {
   })
 
   // R45: ステップの始まりを、エージェントごとに数える。流れ（text）には触らない
+  // R124: ステップの始まりで、そのノードの発話とツールを空にし、終わったら発話の先頭 1 文を覚える（同じステップの発話だけを使う）
   on('turn.step', async function* ($, e, next) {
-    count($, e.agentId ?? MAIN, 'steps')
-    return yield* next(e)
+    const who = e.agentId ?? MAIN
+    count($, who, 'steps')
+    await update($, nowOf, all => ({ ...all, [who]: EMPTY_NOW }))
+    const result = yield* next(e)
+    const said = firstSentence(result.answer)
+    if (said !== '') await update($, nowOf, all => ({ ...all, [who]: { ...(all[who] ?? EMPTY_NOW), said } }))
+    return result
   })
 
   // R2
@@ -152,6 +161,7 @@ export const register: Register = on => {
     const who = e.agentId ?? MAIN
     const input = e as unknown as Readonly<Record<string, unknown>>
     await update($, tools, all => ({ ...all, [who]: brief(e.tool, input) })) // R11
+    await update($, nowOf, all => ({ ...all, [who]: { ...(all[who] ?? EMPTY_NOW), ...stepOf(e.tool, input) } })) // R125・R126
     count($, who, 'calls') // R46
     const ran = await next(e)
     const failed = ran.deny !== undefined || ran.isError === true // R8
@@ -548,12 +558,14 @@ export const register: Register = on => {
       </Box>
     )
     const startedTurn = await read($, turnAt)
+    const allNow = await read($, nowOf)
     const mainNode: MapNode = {
       id: MAIN,
       mark: { kind: 'text', text: '●', color: 'claude' },
       label: 'main',
       kind: 'main',
       title: 'このセッション',
+      doing: doingOf({ kind: 'main', state: startedTurn !== null ? 'running' : 'idle', now: allNow[MAIN] ?? EMPTY_NOW }), // R122
       word: startedTurn !== null ? '稼働中' : '入力待ち',
       detail: rows[0]?.tool ?? '',
       isRunning: startedTurn !== null,
@@ -571,6 +583,7 @@ export const register: Register = on => {
             label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
             kind: 'session',
             title: r.peer.title === '' ? r.peer.id : r.peer.title,
+            doing: doingOf({ kind: 'session', state: peerState(r.peer.status), now: allNow[key] ?? EMPTY_NOW }), // R122
             word: pl.word,
             detail: Object.values(peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[key] ?? null) ?? {})
               .filter(x => x !== null)
@@ -590,6 +603,7 @@ export const register: Register = on => {
           label: r.label,
           kind: 'agent',
           type: r.label.split(' ')[0] ?? '',
+          doing: doingOf({ kind: 'agent', state: mark === '' ? 'running' : mark === '✓' ? 'done' : 'failed', now: allNow[r.id] ?? EMPTY_NOW, desc: descOf(r.label) }), // R122
           word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
           detail: r.tool ?? '',
           isDim: mark === '✓', // R113: 完了は dim。失敗は error の色で出す（R69）
@@ -845,6 +859,16 @@ async function pollPeers($: EngineInterface) {
         const line = brief(last.name, last.input)
         if ((await read($, tools))[`peer:${peer.id}`] !== line) await update($, tools, all => ({ ...all, [`peer:${peer.id}`]: line }))
       }
+      const step = lastStepOf(got.body) // R124〜R126: 最後のステップの発話とツール
+      if (step !== null) {
+        const next: Now = {
+          said: firstSentence(step.text),
+          tool: step.tool?.name ?? '',
+          arg: step.tool === null ? '' : argOf(step.tool.name, step.tool.input),
+        }
+        const key = `peer:${peer.id}`
+        if (JSON.stringify((await read($, nowOf))[key]) !== JSON.stringify(next)) await update($, nowOf, all => ({ ...all, [key]: next }))
+      }
     }
     if (peer.status === 'working') {
       const task = await peerTask($, log.path, peer.id) // R100・R102
@@ -961,6 +985,30 @@ async function learnSession($: EngineInterface) {
 }
 
 /** エージェントごとのステップ数・呼び出し数を 1 増やす（R45・R46）。数え損ねても本体の処理は止めない */
+/**
+ * tool.call から、そのステップでしたことを作る（R125・R126）。サブエージェントが報告を送るツール（SubagentHandback）は、
+ * ツールとしてではなく、報告の 1 文目を発話として覚える（R127: 終わったサブエージェントの一文）
+ */
+/** サブセッションの herdr の状態を、一文の状態にする（R122） */
+function peerState(status: string): NodeState {
+  if (status === 'working') return 'running'
+  if (status === 'blocked') return 'asking'
+  if (status === 'done') return 'done'
+  if (status === 'idle') return 'idle'
+  return 'unknown'
+}
+
+function stepOf(tool: string, input: Readonly<Record<string, unknown>>): Partial<Now> {
+  if (tool === 'SubagentHandback') {
+    // 報告の欄の名前は決まっていないので、id の欄と tool を除いた、いちばん長い文字列を報告とみなす
+    const texts = Object.entries(input).flatMap(([k, v]) => (typeof v === 'string' && k !== 'tool' && !/id$/i.test(k) ? [v] : []))
+    const report = texts.reduce((a, b) => (b.length > a.length ? b : a), '')
+    const said = firstSentence(report)
+    return said === '' ? {} : { said, tool: '', arg: '' }
+  }
+  return { tool, arg: argOf(tool, input) }
+}
+
 function count($: EngineInterface, who: string, kind: keyof Counts) {
   update($, counts, all => {
     const c = all[who] ?? { steps: 0, calls: 0 }

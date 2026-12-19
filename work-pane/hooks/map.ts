@@ -1,6 +1,7 @@
 // 地図の材料（R63・R71・R74・R79・R106）: 記録したファイル、出すノードとファイルの選び方、エージェントの置き場、
 // いま扱っているファイル。点字の図は scene.ts が組み立て、graph.tsx が描く。ここには Client の無い画面の 1 行ずつの形（R74）だけを残す。
 // 同じファイルは触ったエージェントごとに出す（どのノードの並びに属するかで、置き場と線が決まるため）。
+import type { Phase } from './doing'
 import type { Touch } from '../types'
 import { cellsOf, fit } from './model'
 
@@ -68,6 +69,8 @@ export type MapNode = {
   kind?: 'main' | 'session' | 'agent'
   type?: string
   title?: string
+  /** インスペクタの 1 行目のフェーズと一文（R122）。無ければ title を出す */
+  doing?: { phase: Phase; text: string }
   word?: string
   detail?: string
 }

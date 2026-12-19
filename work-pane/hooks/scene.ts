@@ -1,6 +1,8 @@
 // 地図の場面（R68〜R71・R80・R81・R103〜R106・R113・R115）: 出すノードとファイルを選び、欄の桁と行の上の置き場、
 // 円の大きさ、タグ、線、インスペクタの文を決めて、graph.tsx に渡す JSON にする。描くこと（点字・色・入力）は graph.tsx がする。
 // 置き場は放射状で固定する（R79）。見ている最中にノードが跳ねないように、力学で動かすことはしない。
+import { fileDoing } from './doing'
+import type { Phase } from './doing'
 import type { DiffFile, Touch } from '../types'
 import { choose, GLOW_MS, liveOf, namesOf, restNote } from './map'
 import type { Flow, MapNode, Shown } from './map'
@@ -22,6 +24,8 @@ export type SceneNode = {
   side: -1 | 0 | 1
   isDim: boolean
   alert?: 'permission' | 'error'
+  /** インスペクタの 1 行目のフェーズ（R123）。無ければタグの欄を空ける */
+  phase: Phase | null
   title: string
   word: string
   info: string
@@ -156,7 +160,8 @@ export function buildScene(
       side,
       isDim: kind !== 'main' && n.isDim === true,
       ...(n.word === '返事待ち' ? { alert: 'permission' as const } : n.word === '失敗' ? { alert: 'error' as const } : {}),
-      title: n.title ?? n.label,
+      phase: n.doing?.phase ?? null,
+      title: n.doing?.text ?? n.title ?? n.label,
       word: n.word ?? '',
       info: filesLine(n.touches, names),
       detail: n.detail ?? '',
@@ -167,6 +172,17 @@ export function buildScene(
     const isLive = liveOf(owner) === t.path
     const d = diffOf(t.path, diff)
     const how = t.kind === 'write' ? 'Write' : 'Read'
+    // R128: そのファイルに触った、図に出ているノードを新しい順に並べる
+    const touchers = shown
+      .flatMap(s => {
+        const mine = s.node.touches.filter(x => x.path === t.path)
+        const last = mine[mine.length - 1]
+        if (last === undefined) return []
+        const kind = mine.some(x => x.kind === 'write') ? ('write' as const) : ('read' as const)
+        return [{ tag: tags.get(s.node.id) ?? s.node.id, kind, isLive: liveOf(s.node) === t.path, at: last.at }]
+      })
+      .sort((a, b) => b.at - a.at)
+    const doing = fileDoing(touchers)
     nodes.push({
       id,
       kind: 'file',
@@ -176,7 +192,8 @@ export function buildScene(
       tag: names.get(t.path) ?? base(t.path),
       side,
       isDim: false,
-      title: base(t.path),
+      phase: doing.phase,
+      title: doing.text,
       word: how,
       info: shownPath(t.path, diff),
       detail: [`${how} · ${tags.get(owner.id) ?? owner.id}`, d === null ? '' : `+${d.added} −${d.removed}`].filter(x => x !== '').join(' · '),

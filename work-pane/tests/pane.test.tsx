@@ -1381,7 +1381,7 @@ describe('地図', () => {
     expect(await edgeOn(ui, 'e:main:/repo/broken.ts')).toBeUndefined()
     expect(sc.edges.filter(e => e.kind !== 'trunk')).toHaveLength(2)
     // R70・R113: 動いているエージェントは中くらいの円とタグ
-    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, title: 'Explore 調査', word: '稼働中' })
+    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, phase: { label: '編集中' }, title: 'herdr.ts を編集中', word: '稼働中' }) // R125
     expect(await graphText(ui)).toContain('E1')
     expect(await colorCells(ui, 'merged')).toBeGreaterThan(0) // R69: サブエージェントの色
     expect(await ui.find({ type: 'Text', text: '● main  ● Session  ● Agent  ● File', in: 'graph' })).toBeDefined() // R112
@@ -1508,18 +1508,18 @@ describe('地図', () => {
     await clock.advance(2000)
     const ui = await mapView($, 90)
     const head = async () => (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).find(t => / {2,}(稼働中|入力待ち|Read|Write)$/.test(t))
-    expect(await head()).toMatch(/^main {2}このセッション +入力待ち$/) // 選んでいなければ main
+    expect(await head()).toMatch(/^\[待機\] {3}main {2}指示を待機中 +入力待ち$/) // 選んでいなければ main（R122・R123）
     // R116: n で次（main のファイル）、もう一度で E1
     await ui.key({ key: 'n', in: 'graph' })
-    expect(await head()).toMatch(/^model\.ts {2}File {2}model\.ts +Read$/)
+    expect(await head()).toMatch(/^\[参照済\] model\.ts {2}main が参照 +Read$/) // R128
     expect((await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).slice(-2)).toEqual(['Read · main', 'Read · main']) // R115: 3 行目は読んだか書いたかと、触ったノード
     await ui.key({ key: 'p', in: 'graph' })
-    expect(await head()).toMatch(/^main /)
+    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
     // R117: 円をクリックすると選ぶ
     const sc = await sceneOf(ui)
     const a1 = sc.nodes.find(n => n.id === 'a1')!
     await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
-    expect(await head()).toMatch(/^E1 {2}Agent {2}Explore 調査 +稼働中$/)
+    expect(await head()).toMatch(/^\[編集中\] E1 {2}herdr\.ts を編集中 +稼働中$/) // R125
     // R118: a1 につながらない main のファイルは dim、a1 自身は元の色
     const texts = await ui.findAll({ type: 'Text', in: 'graph' })
     expect(texts.some(t => t.props.color === 'suggestion' && t.props.dimColor === true)).toBe(true)
@@ -1527,21 +1527,21 @@ describe('地図', () => {
     // R118: マウスが乗っている間はそのノード、離れたら選んだノード
     const m = sc.nodes.find(n => n.id === 'main')!
     await ui.pointer({ type: 'move', x: m.col, y: m.row + 1, in: 'graph' })
-    expect(await head()).toMatch(/^main /)
+    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
     await ui.pointer({ type: 'leave', x: m.col, y: m.row + 1, in: 'graph' })
-    expect(await head()).toMatch(/^E1 /)
+    expect(await head()).toMatch(/^\[[^\]]+\] +E1 /)
     // R117: 何も無い所をクリックすると選択を解く
     await ui.pointer({ type: 'down', x: 0, y: 1, button: 'left', in: 'graph' })
-    expect(await head()).toMatch(/^main /)
+    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
     // R119: 選んでいたノードが地図から消えたら、選択を解く
     await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
     world.agents = []
     await clock.advance(2000)
-    expect(await head()).toMatch(/^main /)
+    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
     world.agents = [agentInfo('running')] // 同じノードがまた現れても、選び直さない
     await clock.advance(2000)
     expect((await sceneOf(ui)).nodes.some(n => n.id === 'a1')).toBe(true)
-    expect(await head()).toMatch(/^main /)
+    expect(await head()).toMatch(/^\[[^\]]+\] +main /)
     await ui.unmount()
   })
 
@@ -1684,7 +1684,7 @@ describe('地図', () => {
     let ui = await mapView($, 90)
     // R66: 読み込み直後の 1 回目に見つけたものは光らせない
     expect((await edgeOn(ui, peerEdge))).toMatchObject({ isFresh: false })
-    expect((await sceneOf(ui)).nodes.find(n => n.id === 'peer:s-0002')).toMatchObject({ kind: 'session', tag: 'S1', title: '下調べ役' })
+    expect((await sceneOf(ui)).nodes.find(n => n.id === 'peer:s-0002')).toMatchObject({ kind: 'session', tag: 'S1' })
     await ui.unmount()
 
     // 2 回目以降に見つけたものは見つけた時刻で記録し、同じ id は数え直さない
@@ -1786,6 +1786,46 @@ describe('地図', () => {
     await clock.advance(2000)
     expect(await side(n => n.id === 'a1')).toEqual(before)
     expect(await side(n => n.kind === 'session')).toEqual([1, -1])
+  })
+
+  test('R122・R124・R126・R127: 一文は同じステップの発話を最優先にし、次のステップでは捨てる。終わったサブエージェントは報告の 1 文目', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    const answers = ['## **仕様**を確認します。そのあと直します', '']
+    on('turn.step', async function* (_, e) {
+      return { turnId: e.turnId, index: e.index, answer: answers[e.index] ?? '', toolUses: [] } as never
+    })
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    await $.turn.start({ text: '', turnId: 't1' })
+    const step = async (index: number) => {
+      for await (const _ of $.turn.step({ turnId: 't1', index, model: 'm', messageCount: 1 } as never)) void _
+    }
+    const main = async () => {
+      const ui = await mapView($)
+      const n = (await sceneOf(ui)).nodes.find(x => x.id === 'main')
+      await ui.unmount()
+      return `[${n?.phase?.label}] ${n?.title}`
+    }
+    await step(0)
+    expect(await main()).toBe('[思考中] 仕様を確認します') // R124: 記号を外した先頭の 1 文
+    await $.tool.call({ tool: 'Read', file_path: '/repo/docs/design.md' })
+    expect(await main()).toBe('[確認中] 仕様を確認します') // 発話を優先し、フェーズはツールで決める
+    await step(1)
+    expect(await main()).toBe('[思考中] 応答を組み立て中') // 次のステップでは前の発話とツールを捨てる
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/api.ts', old_string: 'a', new_string: 'b' })
+    expect(await main()).toBe('[編集中] api.ts を編集中') // R125
+    // R127: サブエージェントが報告を送ったら、その 1 文目を終わったときの一文にする
+    await $.tool.call({ tool: 'SubagentHandback', report: '4 つのファイルを順に読みました。詳しくは以下', agentId: 'a1' } as never)
+    world.agents = [agentInfo('completed')]
+    await clock.advance(2000)
+    const ui = await mapView($)
+    const a1 = (await sceneOf(ui)).nodes.find(x => x.id === 'a1')
+    expect(`[${a1?.phase?.label}] ${a1?.title}`).toBe('[完了] 4 つのファイルを順に読みました')
+    await ui.unmount()
   })
 
   test('R76: 地図を出している間も、エージェントの一覧と直近のツールは取り続ける', async ($, on) => {

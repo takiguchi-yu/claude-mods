@@ -39,6 +39,9 @@ export type Counts = { steps: number; calls: number }
 /** 地図の材料: エージェントが触ったファイル（R63・R66）。at は記録した時刻（0 は光らせない） */
 export type Touch = { path: string; kind: 'read' | 'write'; at: number }
 
+/** ノードが直近のステップでしたこと（R124〜R126）。said はそのステップの発話の先頭 1 文、tool・arg はそのステップで呼んだツールと一文に使う引数 */
+export type Now = { said: string; tool: string; arg: string }
+
 /** エージェントの欄に出すもの（R60） */
 export type PaneView = 'tree' | 'map'
 
@@ -108,6 +111,8 @@ declare module 'claude-code' {
       patch: Shaped<PatchState>
       /** サブセッションの ID ごとの作業中のタスク（activeForm か subject）。R100 */
       doing: Shaped<Record<string, string>>
+      /** エージェント id（main は 'main'、サブセッションは 'peer:<セッション ID>'）ごとの、直近のステップの発話とツール。R124〜R126 */
+      now: Shaped<Record<string, Now>>
       /** main のターンが始まった時刻（ミリ秒）。ターンの途中でなければ null。R106・R111 */
       turnAt: Shaped<number | null>
     }

@@ -162,6 +162,38 @@ export function lastToolOf(chunk: string): { name: string; input: Record<string,
 }
 
 /**
+ * JSONL の断片の、最後の assistant のメッセージ（同じ message.id の行の集まり＝1 ステップ）の発話とツール（R124〜R126）。
+ * text は発話をつないだもの、tool はそのステップで最後に呼んだツール。断片に assistant の行が無ければ null
+ */
+export function lastStepOf(chunk: string): { text: string; tool: { name: string; input: Record<string, unknown> } | null } | null {
+  const rows: { id: string; content: unknown[] }[] = []
+  for (const raw of chunk.split('\n')) {
+    if (!raw.includes('"assistant"')) continue
+    let row: unknown
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      continue // 書きかけの行
+    }
+    const o = row as { type?: unknown; isSidechain?: unknown; message?: { id?: unknown; content?: unknown } }
+    if (o.type !== 'assistant' || o.isSidechain === true || !Array.isArray(o.message?.content)) continue
+    rows.push({ id: typeof o.message.id === 'string' ? o.message.id : '', content: o.message.content as unknown[] })
+  }
+  const last = rows[rows.length - 1]
+  if (last === undefined) return null
+  const texts: string[] = []
+  let tool: { name: string; input: Record<string, unknown> } | null = null
+  for (const r of rows.filter(r => r.id === last.id && (r.id !== '' || r === last))) {
+    for (const b of r.content as { type?: unknown; text?: unknown; name?: unknown; input?: unknown }[]) {
+      if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+      if (b.type === 'tool_use' && typeof b.name === 'string' && typeof b.input === 'object' && b.input !== null)
+        tool = { name: b.name, input: b.input as Record<string, unknown> }
+    }
+  }
+  return { text: texts.join('\n'), tool }
+}
+
+/**
  * 作業場所から、ログを置くフォルダの名前を推す（英数字以外を - にする）。
  * 外れても総当たりで探すので、近道に使うだけ
  */
