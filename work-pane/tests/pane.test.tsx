@@ -156,6 +156,13 @@ async function texts($: Engine, tab?: Tab): Promise<string[]> {
   return all.map(t => t.text)
 }
 
+/** エージェントの欄を木に切り替えておく（R61）。既定はグラフ（R62）なので、木を確かめるテストは先にこれを呼ぶ */
+async function treeView($: Engine) {
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'view:tree' })
+  await ui.unmount()
+}
+
 describe('ペインの開閉', () => {
   test('R1: セッションが始まったらペインを開く', async ($, on) => {
     const world = engine(on)
@@ -250,6 +257,7 @@ describe('エージェントの表示', () => {
     await $.tool.call({ tool: 'Read', file_path: '/repo/vcs.ts', agentId: 'a1' })
     await clock.advance(2000)
     expect(world.agentLists).toBe(first + 1)
+    await treeView($)
     const shown = await texts($)
     // R44: 動いているサブエージェントは 2 行。直近のツールは 2 行目
     expect(shown).toContain(' Explore 調査')
@@ -264,6 +272,7 @@ describe('エージェントの表示', () => {
     world.agents = [agentInfo('completed')]
     await start($)
     await clock.settle()
+    await treeView($)
     let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
     await ui.unmount()
@@ -285,6 +294,7 @@ describe('エージェントの表示', () => {
     await clock.advance(2000)
     world.agents = [] // エンジンがバックグラウンドのサブエージェントを一覧から外した
     await clock.advance(4000)
+    await treeView($)
     let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
     await ui.unmount()
@@ -307,6 +317,7 @@ describe('エージェントの表示', () => {
     })
     await start($)
     await clock.advance(2000)
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
     await ui.unmount()
@@ -331,6 +342,7 @@ describe('エージェントの表示', () => {
     await clock.settle()
     world.agents = new Error('boom')
     await clock.advance(2000)
+    await treeView($)
     expect((await texts($)).some(t => t.includes('Explore 調査'))).toBe(true)
   })
 })
@@ -484,6 +496,7 @@ describe('見た目と動き', () => {
     world.agents = [agentInfo('running'), { ...agentInfo('failed'), id: 'a2' }]
     await withTasks($, on)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: 'agent:a1' })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^●$/ }))?.props.color).toBe('claude')
@@ -550,6 +563,7 @@ describe('見た目と動き', () => {
     await clock.settle()
     world.agents = [agentInfo('completed')]
     await clock.advance(2000)
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const lit = await ui.find({ type: 'Text', text: /^Explore 調査$/, in: 'done:a1' })
     expect([lit?.props.bold, lit?.props.color]).toEqual([true, 'success'])
@@ -564,6 +578,7 @@ describe('見た目と動き', () => {
     world.agents = [agentInfo('completed')]
     await start($)
     await clock.advance(2000)
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^Explore 調査$/, in: 'done:a1' }))?.props.dimColor).toBe(true)
     await ui.unmount()
@@ -577,6 +592,7 @@ describe('見た目と動き', () => {
     await clock.settle()
     world.agents = [agentInfo('completed')]
     await clock.advance(2000)
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await ui.setMotionReduced(true)
     expect((await ui.find({ type: 'Text', text: /^Explore 調査$/, in: 'done:a1' }))?.props.dimColor).toBe(true)
@@ -606,6 +622,7 @@ describe('見た目と動き', () => {
     world.agents = [agentInfo('completed')]
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const clients = await ui.findAll({ type: 'Client' })
     expect(clients.map(c => c.key)).toEqual(['done:a1'])
@@ -617,6 +634,7 @@ describe('見た目と動き', () => {
     world.agents = [{ ...agentInfo('running'), description: 'とても長い説明の付いたサブエージェントの仕事' }]
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 30 }, surface: 'terminal' })
     const row = await ui.find({ type: 'Text', text: /^ Explore とても/ })
     expect(row?.text.endsWith('…')).toBe(true)
@@ -716,6 +734,7 @@ describe('欄の切り替え', () => {
     const clock = mock.clock(on)
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect([await ui.find({ type: 'Button', key: 'view:map' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual(['m', undefined])
     await ui.press({ key: 'tab:diff' })
@@ -913,6 +932,7 @@ describe('状況', () => {
     expect(() => decode(all.subarray(all.length - (1 << 20)), true)).toThrow() // 前提: ずらさずに読むと失敗する
     await start($)
     await clock.settle()
+    await treeView($)
     expect((await texts($)).some(t => t.endsWith('長いログの最後'))).toBe(true)
   })
 
@@ -925,6 +945,7 @@ describe('状況', () => {
     await clock.settle()
     delete world.files[PEER_LOG]
     await clock.advance(2000)
+    await treeView($)
     expect(await texts($)).toContain(' · 前の一文')
   })
 
@@ -959,6 +980,7 @@ describe('サブエージェントの 2 行目', () => {
     await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' })
     await $.tool.call({ tool: 'Read', file_path: '/repo/vcs.ts', agentId: 'a1' })
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', in: 'agent-clock:a1' }))?.text).toBe('1:42 ')
     expect(await ui.find({ type: 'Text', text: '⟳3 ⚒2  Read  vcs.ts  31k' })).toBeDefined()
@@ -971,6 +993,7 @@ describe('サブエージェントの 2 行目', () => {
     world.agents = [{ ...agentInfo('completed'), startTime: T0 - 5000, tokenCount: 10 } as AgentInfo]
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: 'done:a1' })).toBeDefined()
     expect(await ui.find({ type: 'Client', key: 'agent-clock:a1' })).toBeUndefined()
@@ -990,6 +1013,7 @@ describe('サブセッション', () => {
     await start($)
     await clock.settle()
     await clock.advance(40_000)
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: 'peer:s-0002' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: ' セッション 下調べ役' })).toBeDefined()
@@ -1010,6 +1034,7 @@ describe('サブセッション', () => {
     ])
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const keys = (await ui.findAll({ type: 'Box' })).map(b => b.key).filter(k => typeof k === 'string' && k.startsWith('row:'))
     expect(keys).toEqual(['row:peer:s-0003', 'row:a1', 'row:peer:s-0002'])
@@ -1032,6 +1057,7 @@ describe('サブセッション', () => {
     ])
     await start($)
     await clock.settle()
+    await treeView($)
     let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^ · / }))?.text).toBe(' · 詳細は下に')
     await ui.unmount()
@@ -1070,6 +1096,7 @@ describe('サブセッション', () => {
     ])
     await start($)
     await clock.settle()
+    await treeView($)
     const shown = await texts($)
     expect(shown).toContain(' · 近道で見つけた')
     expect(shown).toContain(' · 総当たりで見つけた')
@@ -1118,6 +1145,7 @@ describe('サブセッション', () => {
     ])
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: /^材料を集めています$/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /^ · Read {2}b\.ts$/ }))?.props.dimColor).toBe(true)
@@ -1132,6 +1160,7 @@ describe('サブセッション', () => {
     withPeerWork(world, null)
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: /^Read {2}b\.ts$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^稼働中 $/ })).toBeUndefined()
@@ -1148,6 +1177,7 @@ describe('サブセッション', () => {
     ])
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: /^返事待ち $/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^材料を集める$/ })).toBeUndefined()
@@ -1163,6 +1193,7 @@ describe('サブセッション', () => {
     ])
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: 'peer-clock:s-0002' })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^ · / })).toBeUndefined()
@@ -1177,6 +1208,7 @@ describe('時計と引き継ぎ', () => {
     withPeer(world)
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', in: 'peer-clock:s-0002' }))?.text).toBe('0:00')
     await ui.advance(3000)
@@ -1191,6 +1223,7 @@ describe('時計と引き継ぎ', () => {
     withPeer(world)
     await start($)
     await clock.settle()
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const shown = async () => (await ui.find({ type: 'Text', in: 'peer-clock:s-0002' }))?.text
     await ui.advance(3000) // 描画の時計だけが 3 秒進んだ
@@ -1211,6 +1244,7 @@ describe('時計と引き継ぎ', () => {
     await start($)
     await clock.settle()
     await clock.advance(7000)
+    await treeView($)
     const ui = await $.ui.mount({ ...PANE, surface: 'vscode' })
     expect(await ui.find({ type: 'Text', text: '0:07' })).toBeDefined()
     await ui.unmount()
@@ -1234,6 +1268,7 @@ describe('時計と引き継ぎ', () => {
     const peer = { id: 's-0002', title: '下調べ役', status: 'blocked', since: T0 }
     on('state.get', (_, e) => {
       if (e.key === 'peers') return { value: { value: { shape: 'peers-1', value: [peer] }, version: 1 } }
+      if (e.key === 'view') return { value: { value: { shape: 'view-1', value: 'tree' }, version: 1 } } // 木を選んだ記録（R61）
       if (e.key === 'words')
         return { value: { value: { shape: 'words-1', value: { 's-0002': { messageId: 'm1', first: '結論', last: 'どちらにしますか', at: T0 } } }, version: 1 } }
       return { value: { value: undefined, version: 0 } }
@@ -1289,7 +1324,7 @@ async function graphText(ui: MapUi): Promise<string> {
 }
 
 describe('地図', () => {
-  test('R60・R61・R62: 既定はツリー。ツリーとグラフのボタンを並べて出している方を強調し、m で入れ替え、選んだ方を覚える', async ($, on) => {
+  test('R60・R61・R62: 既定はグラフ。ツリーとグラフのボタンを並べて出している方を強調し、m で入れ替え、選んだ方を覚える', async ($, on) => {
     engine(on)
     const clock = mock.clock(on)
     await start($)
@@ -1301,23 +1336,23 @@ describe('地図', () => {
         return [b?.text, b?.props.variant ?? null, b?.props.hotkey ?? null]
       }))
     expect(await look()).toEqual([
-      ['ツリー', 'primary', null],
-      ['グラフ', null, 'm'], // キー m は出していない方に付く
-    ])
-    expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません' })).toBeUndefined()
-    await ui.press({ key: 'view:map' })
-    expect(await look()).toEqual([
-      ['ツリー', null, 'm'],
+      ['ツリー', null, 'm'], // キー m は出していない方に付く
       ['グラフ', 'primary', null],
     ])
     expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません', in: 'graph' })).toBeDefined()
-    await ui.press({ key: 'view:map' }) // 出している方を押しても変わらない
-    expect((await look())[1]?.[1]).toBe('primary')
-    await ui.unmount()
-    ui = await $.ui.mount({ ...PANE, surface: 'terminal' }) // R61: 開き直してもグラフのまま
-    expect((await look())[1]?.[1]).toBe('primary')
     await ui.press({ key: 'view:tree' })
+    expect(await look()).toEqual([
+      ['ツリー', 'primary', null],
+      ['グラフ', null, 'm'],
+    ])
+    expect(await ui.find({ type: 'Client', key: 'graph' })).toBeUndefined()
+    await ui.press({ key: 'view:tree' }) // 出している方を押しても変わらない
     expect((await look())[0]?.[1]).toBe('primary')
+    await ui.unmount()
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' }) // R61: 開き直してもツリーのまま
+    expect((await look())[0]?.[1]).toBe('primary')
+    await ui.press({ key: 'view:map' })
+    expect((await look())[1]?.[1]).toBe('primary')
     await ui.unmount()
   })
 

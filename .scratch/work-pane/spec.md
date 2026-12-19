@@ -233,7 +233,7 @@ TaskUpdate                                ← 直近のツール
 
 R60 [ALWAYS] work-pane はエージェントの欄の見出しに、木を出す「ツリー」と地図を出す「グラフ」の 2 つのボタンを並べ、出している方を `variant: 'primary'`、もう一方を `dimColor` で出す。キー `m` は出していない方のボタンに付ける（押すたびに入れ替わる）。
 R61 [WHEN] 「ツリー」か「グラフ」のボタンが押されたとき、work-pane はその表示にし、どちらを出しているかを `$.state` に記録する。
-R62 [ALWAYS] 記録が無ければ、work-pane は木を出す。
+R62 [ALWAYS] 記録が無ければ、work-pane はグラフを出す。
 R63 [WHEN] main かサブエージェントの Read・Edit・Write・NotebookEdit・Grep が成功したとき、work-pane はそのファイルを、呼んだエージェントが読んだもの（Read・Grep）か書いたもの（Edit・Write・NotebookEdit）として、時刻とともに記録する。Grep は `path` がファイルを指す（最後の `/` の後に `.` を含む）ときだけ記録する。
 R64 [IF] 呼び出しが拒否された、または失敗した場合、work-pane はそのファイルを記録しない。
 R65 [WHEN] 人が送った依頼（`prompt.submit` の `origin.kind` が `composer`・`bridge`・`slack-ping`）のあとで main のターンが始まったとき、work-pane は main とサブエージェントの記録を消す。サブセッションの記録は消さない。
