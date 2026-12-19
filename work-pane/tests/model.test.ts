@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { AgentSnap, DiffFile, Task } from '../types'
-import { brief, created, hideFinished, summarize, taskView, tree, updated } from '../hooks/model'
+import { approach, brief, cellsOf, created, fillBar, fit, FLASH_MS, GROW_MS, hideFinished, isFresh, newlyFinished, ratioBar, SPINNER, summarize, taskView, tree, updated } from '../hooks/model'
 
 const task = (id: string, status: Task['status'] = 'pending', subject = `t${id}`): Task => ({ id, subject, status })
 const agent = (id: string, status = 'running', parentId?: string): AgentSnap => ({
@@ -100,5 +100,52 @@ describe('差分', () => {
     const { shown, rest } = summarize(files)
     expect(shown.map(f => f.path)).toEqual(['f9', 'f8', 'f7', 'f6', 'f5', 'f4', 'f3', 'f2'])
     expect(rest).toBe(2)
+  })
+})
+
+describe('見た目と動きの計算', () => {
+  test('R24: 比率バーは追加と削除の比で ▰ を塗り分け、変更行 0 なら ▱', () => {
+    expect(ratioBar(12, 3)).toEqual({ plus: '▰▰▰▰', minus: '▰', empty: '' })
+    expect(ratioBar(0, 4)).toEqual({ plus: '', minus: '▰▰▰▰▰', empty: '' })
+    expect(ratioBar(0, 0)).toEqual({ plus: '', minus: '', empty: '▱▱▱▱▱' })
+  })
+
+  test('R25: 進捗バーの塗りは比に合わせ、0〜1 の外は丸める', () => {
+    expect(fillBar(0.5, 4)).toEqual({ filled: '██', empty: '░░' })
+    expect(fillBar(2, 3)).toEqual({ filled: '███', empty: '' })
+  })
+
+  test('R29: 0.3 秒で新しい値に着き、途中は前と新しい値の間', () => {
+    expect(approach(0, 1, 0)).toBe(0)
+    const mid = approach(0, 1, 150)
+    expect(mid > 0 && mid < 1).toBe(true)
+    expect(approach(0, 1, GROW_MS)).toBe(1)
+  })
+
+  test('R27: 前回は終わっていなかったものだけを「終わったばかり」にする', () => {
+    const prev = [agent('a', 'running'), agent('b', 'completed')]
+    const next = [agent('a', 'completed'), agent('b', 'completed'), agent('c', 'failed'), agent('d', 'running')]
+    expect(newlyFinished(prev, next)).toEqual(['a', 'c'])
+  })
+
+  test('R28: 終わってから 1.5 秒未満だけ強調する', () => {
+    expect(isFresh(1000, 1000 + FLASH_MS - 1)).toBe(true)
+    expect(isFresh(1000, 1000 + FLASH_MS)).toBe(false)
+    expect(isFresh(undefined, 0)).toBe(false)
+  })
+
+  test('R26: スピナーは 10 コマ', () => {
+    expect(SPINNER).toHaveLength(10)
+  })
+})
+
+describe('表示幅', () => {
+  test('R22: 全角は 2 マスで数え、カードの内側の幅に … で収める', () => {
+    expect(cellsOf('abc')).toBe(3)
+    expect(cellsOf('テスト')).toBe(6)
+    expect(fit('テストと実データで確かめる', 10)).toBe('テストと…')
+    expect(cellsOf(fit('テストと実データで確かめる', 10)) <= 10).toBe(true)
+    expect(fit('src/a.ts', 10)).toBe('src/a.ts')
+    expect(fit('abcdefghijkl', 5)).toBe('abcd…')
   })
 })

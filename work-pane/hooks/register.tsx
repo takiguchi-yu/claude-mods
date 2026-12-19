@@ -3,10 +3,10 @@
 // 中身の組み立ては model.ts、ここは Claude Code のイベントと $.state をつなぐだけ。
 
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, Timer } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
 import type { AgentSnap, DiffBase, DiffState, Task } from '../types'
-import { brief, created, hideFinished, MAIN, summarize, taskView, tree, updated } from './model'
+import { brief, cellsOf, created, fit, hideFinished, isFresh, MAIN, newlyFinished, ratioBar, STILL, summarize, taskView, tree, updated } from './model'
 
 const PANE = 'work-pane'
 const TITLE = '作業のいま'
@@ -24,9 +24,12 @@ const hidden = atom({ plugin: 'work-pane', key: 'hidden' } as const, [] as strin
 const base = atom({ plugin: 'work-pane', key: 'base' } as const, 'head' as DiffBase, { shape: 'base-1' })
 const diff = atom({ plugin: 'work-pane', key: 'diff' } as const, { kind: 'pending' } as DiffState, { shape: 'diff-1' })
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
+const doneAt = atom({ plugin: 'work-pane', key: 'doneAt' } as const, {} as Record<string, number>, { shape: 'done-1' })
 
 /** 一覧を読み直すタイマー。再読み込みで消えるので、session.start で張り直す */
 let polling: Timer | null = null
+/** ペインを開いてから一覧を読んだか。開いた時点ですでに終わっていたエージェントは「終わったばかり」に数えない（R27） */
+let primed = false
 /** 差分を取っている最中か、その間にもう一度頼まれたか */
 let diffing = false
 let diffAgain = false
@@ -97,40 +100,149 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button, Progress } = ui
+    // R31: Client を描けるのは端末とデスクトップだけ。vscode・mobile では空の箱になるので、画面の種類で決める
+    const Client = (e.surface === 'terminal' || e.surface === 'desktop') && 'Client' in ui ? ui.Client : null
     const view = taskView(await read($, tasks))
     const rows = tree(await read($, agents), await read($, tools), await read($, hidden))
+    const finishedAt = await read($, doneAt)
+    const now = await $.clock.now()
     const which = await read($, base)
     const state = await read($, diff)
+    const width = Math.max(24, e.props.bodyColumns)
+    /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
+    const inner = width - 4
 
-    const taskPart =
-      view.total === 0 ? (
-        <Text dimColor>タスク一覧なし</Text>
+    // R23・R26・R30・R31: 作業中の印。Client があれば回し、無ければ止まったコマ
+    const spinner = (key: string) =>
+      Client !== null ? (
+        <Client key={key} module="./spinner.tsx" props={{ color: 'claude' }} />
       ) : (
-        <Box flexDirection="column">
-          {view.now.map(t => (
-            <Text>▶ 今: {t.subject}</Text>
-          ))}
-          {view.next !== null && <Text>· 次: {view.next.subject}</Text>}
-          <Text dimColor>
-            ✓ {view.done}/{view.total}
-          </Text>
-        </Box>
+        <Text color="claude">{STILL}</Text>
       )
 
-    const agentPart = (
-      <Box flexDirection="column">
-        {rows.map(r => (
-          <Text dimColor={r.mark !== ''}>
-            {'  '.repeat(r.depth)}
-            {r.depth > 0 ? '└ ' : ''}
-            {r.label}
-            {r.mark !== '' ? ` ${r.mark}` : ''}
-            {r.tool !== null && r.mark === '' ? `  ${r.tool}` : ''}
-          </Text>
-        ))}
+    // R22: 角丸の枠と、見出しの右端の添え書き
+    const card = (title: string, aside: RenderElement | null, body: RenderElement) => (
+      <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text bold>{title}</Text>
+          {aside ?? <Text> </Text>}
+        </Box>
+        {body}
       </Box>
     )
+
+    // ---- タスク（R9・R10・R23・R25・R29） ----
+    let taskBody: RenderElement
+    if (view.total === 0) taskBody = <Text dimColor>タスク一覧なし</Text>
+    else {
+      const ratio = view.done / view.total
+      const progress =
+        Client !== null ? (
+          <Client key="progress" module="./bar.tsx" props={{ ratio, cells: Math.max(4, inner - 5) }} />
+        ) : (
+          <Progress label="完了" value={view.done} max={view.total} valueText={`${view.done}/${view.total}`} color="success" />
+        )
+      taskBody = (
+        <Box flexDirection="column">
+          {view.now.map(t => (
+            <Box flexDirection="row" key={`now:${t.id}`}>
+              {spinner(`task:${t.id}`)}
+              <Text> {fit(t.subject, inner - 2)}</Text>
+            </Box>
+          ))}
+          {view.next !== null && (
+            <Text>
+              <Text color="subtle">○</Text> <Text dimColor>{fit(view.next.subject, inner - 2)}</Text>
+            </Text>
+          )}
+          {progress}
+        </Box>
+      )
+    }
+
+    // ---- エージェント（R12〜R14・R23・R28） ----
+    const agentBody = (
+      <Box flexDirection="column">
+        {rows.map(r => {
+          const indent = r.depth > 0 ? `${'  '.repeat(r.depth - 1)}└ ` : ''
+          // 印と空白の 2 マスを除いた幅に、件名、残りに直近のツールを収める
+          const room = Math.max(4, inner - cellsOf(indent) - 2)
+          const label = fit(r.label, room)
+          const left = room - cellsOf(label) - 2
+          const tool = r.tool !== null && r.mark === '' && left >= 4 ? <Text dimColor>  {fit(r.tool, left)}</Text> : null
+          if (r.depth === 0)
+            return (
+              <Text>
+                <Text color="claude">●</Text> {label}
+                {tool}
+              </Text>
+            )
+          if (r.mark === '')
+            return (
+              <Box flexDirection="row" key={`row:${r.id}`}>
+                <Text>{indent}</Text>
+                {spinner(`agent:${r.id}`)}
+                <Text>
+                  {' '}
+                  {label}
+                  {tool}
+                </Text>
+              </Box>
+            )
+          const mark = r.mark
+          return (
+            <Box flexDirection="row" key={`row:${r.id}`}>
+              <Text>{indent}</Text>
+              {Client !== null ? (
+                <Client
+                  key={`done:${r.id}`}
+                  module="./flash.tsx"
+                  props={{ mark, label, isFresh: isFresh(finishedAt[r.id], now) }}
+                />
+              ) : (
+                <Text>
+                  <Text color={mark === '✓' ? 'success' : 'error'}>{mark}</Text> <Text dimColor>{label}</Text>
+                </Text>
+              )}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+
+    // ---- 差分（R17〜R20・R24） ----
+    let diffBody: RenderElement
+    if (state.kind === 'pending') diffBody = <Text dimColor>差分を取得中…</Text>
+    else if (state.kind === 'none') diffBody = <Text dimColor>差分なし（{state.reason}）</Text>
+    else if (state.files.length === 0) diffBody = <Text dimColor>変更なし</Text>
+    else {
+      const { shown, rest } = summarize(state.files)
+      diffBody = (
+        <Box flexDirection="column">
+          {shown.map(f => {
+            const bar = ratioBar(f.added, f.removed)
+            return (
+              <Box flexDirection="row" justifyContent="space-between" key={`file:${f.path}`}>
+                <Text>
+                  {fit(f.path, inner - 22)}
+                  {f.isUntracked ? <Text color="success"> 新規</Text> : ''}
+                  {f.isBinary ? <Text dimColor> バイナリ</Text> : ''}
+                </Text>
+                <Text>
+                  <Text color="diffAdded">+{f.added}</Text> <Text color="diffRemoved">-{f.removed}</Text>{' '}
+                  <Text color="diffAdded">{bar.plus}</Text>
+                  <Text color="diffRemoved">{bar.minus}</Text>
+                  <Text color="subtle">{bar.empty}</Text>
+                </Text>
+              </Box>
+            )
+          })}
+          {rest > 0 && <Text dimColor>… 他 {rest} 件</Text>}
+        </Box>
+      )
+    }
 
     const toggle = (
       <Button
@@ -141,47 +253,15 @@ export const register: Register = on => {
           refreshDiff($)
         }}
       >
-        {which === 'head' ? 'mainline 比にする' : 'HEAD 比にする'}
+        {which === 'head' ? 'HEAD 比' : 'mainline 比'}
       </Button>
     )
 
-    let diffPart
-    if (state.kind === 'pending') diffPart = <Text dimColor>差分を取得中…</Text>
-    else if (state.kind === 'none') diffPart = <Text dimColor>差分なし（{state.reason}）</Text> // R19
-    else if (state.files.length === 0) diffPart = <Text dimColor>変更なし</Text> // R20
-    else {
-      const { shown, rest } = summarize(state.files) // R18
-      diffPart = (
-        <Box flexDirection="column">
-          {shown.map(f => (
-            <Text>
-              {f.path}
-              {f.isBinary ? '  (バイナリ)' : `  +${f.added} -${f.removed}`}
-              {f.isUntracked ? '  (新規)' : ''}
-            </Text>
-          ))}
-          {rest > 0 && <Text dimColor>… 他 {rest} 件</Text>}
-        </Box>
-      )
-    }
-
     return (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="column">
-          <Text bold>タスク</Text>
-          {taskPart}
-        </Box>
-        <Box flexDirection="column">
-          <Text bold>エージェント</Text>
-          {agentPart}
-        </Box>
-        <Box flexDirection="column">
-          <Box flexDirection="row" gap={2}>
-            <Text bold>差分（{which === 'head' ? 'HEAD 比' : 'mainline 比'}）</Text>
-            {toggle}
-          </Box>
-          {diffPart}
-        </Box>
+      <Box flexDirection="column">
+        {card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody)}
+        {card('エージェント', <Text dimColor>{`${rows.length - 1} 体`}</Text>, agentBody)}
+        {card('差分', toggle, diffBody)}
       </Box>
     )
   })
@@ -203,14 +283,24 @@ async function closed($: EngineInterface) {
 // R12: 開いている間だけ一覧を読み直す
 function startPolling($: EngineInterface) {
   polling?.cancel()
+  primed = false
   const poll = () => {
-    $.agent.list().then(
-      list =>
-        update($, agents, () =>
-          list.map(a => ({ id: a.id, type: a.type, description: a.description, status: a.status, parentId: a.parentId })),
-        ),
-      () => undefined, // R15: 前回の木を出し続ける
-    ).catch(() => undefined) // 書き込みに失敗しても次の周期で取り直す
+    $.agent.list()
+      .then(
+        async list => {
+          const snap = list.map(a => ({ id: a.id, type: a.type, description: a.description, status: a.status, parentId: a.parentId }))
+          // R27: 強調の判定に使う時刻を、木を書き換える前に置く（先に木が変わると、強調なしで描かれてしまう）
+          const fresh = primed ? newlyFinished(await read($, agents), snap) : []
+          primed = true
+          if (fresh.length > 0) {
+            const at = await $.clock.now()
+            await update($, doneAt, m => ({ ...m, ...Object.fromEntries(fresh.map(id => [id, at])) }))
+          }
+          await update($, agents, () => snap)
+        },
+        () => undefined, // R15: 前回の木を出し続ける
+      )
+      .catch(() => undefined) // 書き込みに失敗しても次の周期で取り直す
   }
   poll()
   polling = $.clock.every(POLL_MS, poll)

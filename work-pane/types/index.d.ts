@@ -41,6 +41,8 @@ declare module 'claude-code' {
       base: Shaped<DiffBase>
       diff: Shaped<DiffState>
       isOpen: Shaped<boolean>
+      /** エージェントが終わったのを見つけた時刻（ミリ秒）。R27 */
+      doneAt: Shaped<Record<string, number>>
     }
   }
 }
