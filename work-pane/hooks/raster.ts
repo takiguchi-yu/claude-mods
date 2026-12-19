@@ -33,7 +33,8 @@ export type Run = { text: string; color?: string; isDim?: boolean; isBold?: bool
 export type View = { focus: string | null; frame: number; flashes: Readonly<Record<string, number>>; isMotionReduced: boolean }
 
 /** 桁の中身。layer は 0 空き・1 線・2 流す点・3 円 */
-type Cell = { bits: number; color: string; layer: number; isDim: boolean; owner: string | null }
+/** isEdge は線が通る桁（流す点は数えない。点は動くので、タグの置き場所がコマごとに揺れないように） */
+type Cell = { bits: number; color: string; layer: number; isDim: boolean; isEdge: boolean; owner: string | null }
 /** タグの 1 桁。tail は全角の右半分 */
 type Label = { kind: 'char'; ch: string; color: string; isDim: boolean; isBold: boolean; owner: string } | { kind: 'tail'; owner: string }
 
@@ -86,7 +87,7 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
   const height = scene.rows
   const scale = scene.columns > 0 ? (width - 1) / Math.max(1, scene.columns - 1) : 1
   const cells: Cell[][] = Array.from({ length: height }, () =>
-    Array.from({ length: width }, (): Cell => ({ bits: 0, color: '', layer: 0, isDim: false, owner: null })),
+    Array.from({ length: width }, (): Cell => ({ bits: 0, color: '', layer: 0, isDim: false, isEdge: false, owner: null })),
   )
   const labels: (Label | undefined)[][] = Array.from({ length: height }, () => new Array<Label | undefined>(width).fill(undefined))
   const near = neighbors(scene, view.focus)
@@ -115,6 +116,7 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
       hit.cell.color = color
       hit.cell.layer = Math.max(hit.cell.layer, 1)
       hit.cell.isDim = isDim
+      hit.cell.isEdge = true
     }
   }
 
@@ -213,13 +215,20 @@ function placeTags(
   const rank = (n: SceneNode) => (near?.nodes.has(n.id) === true ? 0 : n.kind === 'file' ? 2 : 1)
   const order = [...scene.nodes].sort((a, b) => rank(a) - rank(b))
   const isFree = (r: number, c: number) => r >= 0 && r < cells.length && c >= 0 && c < width && cells[r]![c]!.layer !== 3 && labels[r]![c] === undefined
-  // 左端 start から右へ何桁空いているか（max まで）
-  const room = (r: number, start: number, max: number) => {
-    let n = 0
-    while (n < max && isFree(r, start + n)) n += 1
-    return n
-  }
+  const isClear = (r: number, c: number) => isFree(r, c) && !cells[r]![c]!.isEdge
   for (const n of order) {
+    // 1 巡目は線の通らない桁だけ（線をタグで切ると、隠れなかった桁が欠けらに見えるため）、2 巡目は線の上も許す
+    for (const isOpen of [isClear, isFree]) if (placeTag(n, isOpen)) break
+  }
+
+  /** そのノードのタグを置けたら true */
+  function placeTag(n: SceneNode, isOpen: (r: number, c: number) => boolean): boolean {
+    // 左端 start から右へ何桁空いているか（max まで）
+    const room = (r: number, start: number, max: number) => {
+      let k = 0
+      while (k < max && isOpen(r, start + k)) k += 1
+      return k
+    }
     const e = extent(n, scale)
     const want = cellsOf(n.tag)
     const min = n.kind === 'file' ? Math.min(want, MIN_TAG_CELLS) : want
@@ -228,7 +237,7 @@ function placeTags(
     const right = () => ({ r: row, start: e.right + 1, len: room(row, e.right + 1, want) })
     const left = () => {
       let k = 0
-      while (k < want && isFree(row, e.left - 1 - k)) k += 1
+      while (k < want && isOpen(row, e.left - 1 - k)) k += 1
       return { r: row, start: e.left - k, len: k }
     }
     const centered = (r: number) => ({ r, start: mid, len: room(r, mid, want) === want ? want : 0 })
@@ -250,8 +259,9 @@ function placeTags(
         if (w === 2) labels[r]![c + 1] = { kind: 'tail', owner: n.id }
         c += w
       }
-      break
+      return true
     }
+    return false
   }
 }
 

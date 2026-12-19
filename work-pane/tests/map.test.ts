@@ -274,6 +274,23 @@ describe('地図の点字', () => {
     expect(rows[1]?.indexOf('abcdefg')).toBeLessThan(12)
   })
 
+  test('R114: 線の通らない場所があれば、線の上にはタグを置かない', () => {
+    const at = (id: string, kind: 'main' | 'agent', col: number, tag: string, side: -1 | 0 | 1): SceneNode => ({ id, kind, col, row: 2, radius: kind === 'main' ? 3.2 : 2.2, tag, side, isDim: false, title: tag, word: '', info: '', detail: '' })
+    // main から左の a1 へ横の線。a1 の内側（右）は線が通るので、タグは下に回る
+    const scene: Scene = {
+      columns: 40,
+      rows: 5,
+      nodes: [at('main', 'main', 30, 'main', 0), at('a1', 'agent', 6, 'E1', -1)],
+      edges: [{ id: 't:a1', from: 'main', to: 'a1', kind: 'trunk', at: 0, isFresh: false, isLive: false, isFlowing: false, flow: 'out' }],
+      notes: [],
+      frame: 0,
+    }
+    const rows = textOfPaint(paint(scene, 40, view()))
+    expect(rows[2]).not.toContain('E1')
+    expect(rows[3]).toContain('E1')
+    expect(rows[2]?.slice(9, 24)).toMatch(/^[\u2800-\u28ff]+$/) // 線は途切れない
+  })
+
   test('R118: 強調したノードにつながる線と隣のノードだけを元の色で、ほかを dim にする', () => {
     const p = paint(sc, 50, view({ focus: 'a1' }))
     const dimColors = new Set(p.rows.flat().filter(r => r.isDim === true && r.text.trim() !== '').map(r => r.color))
