@@ -45,6 +45,14 @@ export function sameTab(agents: readonly HerdrAgent[], selfId: string): HerdrAge
   return agents.filter(a => a.tabId === self.tabId && a.sessionId !== selfId)
 }
 
+/**
+ * ログで答えの無い AskUserQuestion が見えているサブセッションを、返事待ち（blocked）として扱う（R131）。
+ * herdr は AskUserQuestion の画面を入力待ち（idle・done）と報告することがあるため。それ以外の状態はそのまま
+ */
+export function withAsking(found: readonly HerdrAgent[], asking: ReadonlySet<string>): HerdrAgent[] {
+  return found.map(a => (asking.has(a.sessionId) && (a.status === 'idle' || a.status === 'done') ? { ...a, status: 'blocked' } : a))
+}
+
 /** 前回の一覧と比べて、初めて見つけたものと状態が変わったものの起点を now にする（R52） */
 export function nextPeers(prev: readonly Peer[], found: readonly HerdrAgent[], now: number): Peer[] {
   const before = new Map(prev.map(p => [p.id, p]))

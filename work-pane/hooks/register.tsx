@@ -8,7 +8,7 @@ import type { EngineInterface, Register, RenderElement, Timer } from 'claude-cod
 import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, Now, PaneTab, PaneView, PatchState, Peer, Task, Touch, UsageNow } from '../types'
 import { argOf, descOf, doingOf, EMPTY_NOW, firstSentence } from './doing'
 import type { NodeState } from './doing'
-import { herdrResult, nextPeers, sameTab } from './herdr'
+import { herdrResult, nextPeers, sameTab, withAsking } from './herdr'
 import type { HerdrResult } from './herdr'
 import {
   activeTask,
@@ -45,7 +45,7 @@ import type { Look, PeerRow } from './model'
 import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, TRUNK_MS } from './map'
 import type { MapNode, Part } from './map'
 import { buildScene } from './scene'
-import { bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
+import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
 const PANE = 'work-pane'
 /** グラフの操作のヒント（R121）。キーは図をクリックしてから届き、Esc で入力欄に戻る（R116） */
@@ -102,6 +102,8 @@ let logRoot: string | null = null
 const peerLogs = new Map<string, Transcript | number>()
 /** サブセッションの作業場所（herdr の cwd）。ログを探す近道に使う */
 const peerCwd = new Map<string, string>()
+/** ログで答えの無い AskUserQuestion が見えているサブセッションの ID（R131） */
+const peerAsking = new Set<string>()
 /** ログを探す根。このセッションの根と、ほかの設定フォルダ（~/.claude*）の projects。初めて探すときに決める */
 let logRoots: string[] | null = null
 /** 人が依頼を送ってから、まだ main のターンが始まっていない（R65・R77） */
@@ -856,13 +858,21 @@ async function pollPeers($: EngineInterface) {
   for (const a of found ?? []) peerCwd.set(a.sessionId, a.cwd)
   const prev = await read($, peers)
   const now = await $.clock.now()
-  const next = found === null ? [] : nextPeers(prev, found, now) // R54
+  const next = found === null ? [] : nextPeers(prev, withAsking(found, peerAsking), now) // R54・R131
   if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, peers, () => next)
+  let isAskingChanged = false
   for (const peer of next) {
     const log = await peerLog($, peer.id, now)
     if (log === null) continue
     const got = await readWords($, peer.id, log).catch(() => null) // R56: 読めなければ状態と経過だけ
     if (got !== null) {
+      // R131: 答えの無い AskUserQuestion を、ログを読み進めながら追う
+      const wasAsking = peerAsking.has(peer.id)
+      if (askingAfter(got.body, wasAsking) !== wasAsking) {
+        if (wasAsking) peerAsking.delete(peer.id)
+        else peerAsking.add(peer.id)
+        isAskingChanged = true
+      }
       await takeTouches($, peer.id, got.body, got.isFirst)
       const last = lastToolOf(got.body) // R101
       if (last !== null) {
@@ -889,6 +899,11 @@ async function pollPeers($: EngineInterface) {
           return task === null ? rest : { ...rest, [peer.id]: task }
         })
     }
+  }
+  // R131: ログで返事待ちが分かった・解けたら、次の一覧を待たずに状態を直す
+  if (isAskingChanged && found !== null) {
+    const fixed = nextPeers(next, withAsking(found, peerAsking), now)
+    if (JSON.stringify(fixed) !== JSON.stringify(next)) await update($, peers, () => fixed)
   }
 }
 

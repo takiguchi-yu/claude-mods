@@ -949,6 +949,28 @@ describe('状況', () => {
     expect(await texts($)).toContain(' · 前の一文')
   })
 
+  test('R131: herdr が入力待ちと言っていても、ログに答えの無い AskUserQuestion があれば返事待ちとして出し、答えたら戻す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    withPeer(world, 'idle')
+    const ask = JSON.stringify({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: {} }] } })
+    world.files[PEER_LOG] = `${ask}\n`
+    await start($)
+    await clock.settle()
+    await clock.advance(2000)
+    const said = async () => {
+      const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+      const has = (await ui.find({ type: 'Text', text: '◆ サブ 1 件 返事待ち' })) !== undefined
+      await ui.unmount()
+      return has
+    }
+    expect(await said()).toBe(true)
+    const answer = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '続ける' }] } })
+    world.files[PEER_LOG] = `${ask}\n${answer}\n`
+    await clock.advance(2000)
+    expect(await said()).toBe(false)
+  })
+
   test('R43: 返事待ちのサブセッションがあれば、状況の欄に ◆ と数を permission の色で出す', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })

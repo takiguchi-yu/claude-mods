@@ -5,7 +5,8 @@ import { argOf, descOf, doingOf, EMPTY_NOW, fileDoing, firstSentence, fromTool }
 import { cellsOf } from '../hooks/model'
 import { inspector } from '../hooks/raster'
 import type { SceneNode } from '../hooks/scene'
-import { lastStepOf } from '../hooks/transcript'
+import { askingAfter, lastStepOf } from '../hooks/transcript'
+import { withAsking } from '../hooks/herdr'
 
 const line = (value: object) => JSON.stringify(value)
 const node = (over: Partial<SceneNode>): SceneNode => ({
@@ -101,6 +102,29 @@ describe('一文の材料', () => {
     expect(fileDoing([{ tag: 'S1', kind: 'write', isLive: false }, { tag: 'E1', kind: 'read', isLive: true }])).toBe('S1 が編集・E1 が参照中')
     expect(fileDoing([{ tag: 'S1', kind: 'write', isLive: true }])).toBe('S1 が編集中')
     expect(fileDoing([{ tag: 'main', kind: 'read', isLive: false }, { tag: 'E1', kind: 'write', isLive: false }])).toBe('main が参照・E1 が編集')
+  })
+
+  test('R131: ログを読み進めて、答えの無い AskUserQuestion があるかを追う', () => {
+    const ask = line({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: {} }] } })
+    const answer = line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: '続ける' }] } })
+    const text = line({ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: '続けます' }] } })
+    const side = line({ type: 'assistant', isSidechain: true, message: { id: 'm3', content: [{ type: 'text', text: '横' }] } })
+    const human = line({ type: 'user', message: { content: [{ type: 'text', text: '次へ' }] } })
+    expect(askingAfter(ask, false)).toBe(true)
+    expect(askingAfter(`${ask}\n${answer}`, false)).toBe(false) // 答えた・取り消した
+    expect(askingAfter(answer, true)).toBe(false) // 前の断片で聞き、この断片で答えた
+    expect(askingAfter(text, true)).toBe(false) // 本流がほかのことを始めた
+    expect(askingAfter(`${side}\n${human}\n{"type":"assis`, true)).toBe(true) // サブエージェントの行・tool_result の無い行・書きかけの行では変えない
+    expect(askingAfter('', true)).toBe(true)
+  })
+
+  test('R131: ログで返事待ちと分かったサブセッションは、herdr が入力待ちと言っても返事待ちにする', () => {
+    const a = (status: string) => ({ sessionId: 's1', tabId: 't', status, title: '', cwd: '' })
+    const asking = new Set(['s1'])
+    expect(withAsking([a('idle')], asking)[0]?.status).toBe('blocked')
+    expect(withAsking([a('done')], asking)[0]?.status).toBe('blocked')
+    expect(withAsking([a('working')], asking)[0]?.status).toBe('working') // 動いていれば herdr を信じる
+    expect(withAsking([a('idle')], new Set())[0]?.status).toBe('idle')
   })
 
   test('R124〜R126: サブセッションのログは、最後の assistant のメッセージ（同じ id の行）の発話とツールを取る', () => {

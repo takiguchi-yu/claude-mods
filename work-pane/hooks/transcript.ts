@@ -194,6 +194,33 @@ export function lastStepOf(chunk: string): { text: string; tool: { name: string;
 }
 
 /**
+ * ログの断片を読み進めて、答えの無い AskUserQuestion があるか（R131）。prev は前の断片を読み終えたときの値。
+ * 本流の assistant が AskUserQuestion を呼んだら true、本流の user の行に tool_result が来たら（答えた・取り消した）false、
+ * 本流の assistant がほかのことを始めたら false にする。書きかけの行とサブエージェントの行は飛ばす
+ */
+export function askingAfter(chunk: string, prev: boolean): boolean {
+  let asking = prev
+  for (const raw of chunk.split('\n')) {
+    if (!raw.includes('"assistant"') && !raw.includes('"user"')) continue
+    let row: unknown
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    const o = row as { type?: unknown; isSidechain?: unknown; message?: { content?: unknown } }
+    if (o.isSidechain === true || !Array.isArray(o.message?.content)) continue
+    const blocks = o.message.content as { type?: unknown; name?: unknown }[]
+    if (o.type === 'assistant') {
+      if (blocks.some(b => b.type === 'tool_use' && b.name === 'AskUserQuestion')) asking = true
+      else if (blocks.some(b => b.type === 'tool_use' || (b.type === 'text'))) asking = false
+    }
+    if (o.type === 'user' && blocks.some(b => b.type === 'tool_result')) asking = false
+  }
+  return asking
+}
+
+/**
  * 作業場所から、ログを置くフォルダの名前を推す（英数字以外を - にする）。
  * 外れても総当たりで探すので、近道に使うだけ
  */
