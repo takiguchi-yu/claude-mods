@@ -1,11 +1,13 @@
 // 地図の純粋な関数のテスト。名前の R 番号は .scratch/work-pane/spec.md を指す。値はすべて架空のもの。
 import { describe, expect, test } from 'claude-code/testing'
 
-import { addTouch, assignSlots, drawMap, GLOW_MS, isHumanAsk, liveOf, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf, TRUNK_GAP } from '../hooks/map'
-import { dotAt, liveDotAt } from '../hooks/glow'
-import { isDotAt } from '../hooks/trunk'
-import type { MapNode, Part } from '../hooks/map'
+import { addTouch, assignSlots, drawList, GLOW_MS, isHumanAsk, liveOf, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf } from '../hooks/map'
+import type { MapNode } from '../hooks/map'
 import { cellsOf } from '../hooks/model'
+import { hitAt, inspector, legend, neighbors, paint, stepFrom } from '../hooks/raster'
+import type { Painted, View } from '../hooks/raster'
+import { buildScene, tagLetter } from '../hooks/scene'
+import type { Scene, SceneNode } from '../hooks/scene'
 import { scanTouches } from '../hooks/transcript'
 import type { Touch } from '../types'
 
@@ -13,9 +15,6 @@ const T = 1_000_000
 const touch = (path: string, kind: Touch['kind'] = 'read', at = T - 5000): Touch => ({ path, kind, at })
 const node = (id: string, label: string, touches: Touch[], mark: MapNode['mark'] = { kind: 'spin' }): MapNode => ({ id, mark, label, touches })
 const MAIN_NODE = (touches: Touch[]) => node('main', 'main', touches, { kind: 'text', text: '●', color: 'claude' })
-/** 部品を文字に戻す（スピナーは ⠋ で表す） */
-const textOf = (rows: Part[][]) => rows.map(r => r.map(p => (p.kind === 'spin' ? '⠋' : p.text)).join(''))
-const edges = (rows: Part[][]) => rows.flat().filter((p): p is Extract<Part, { kind: 'edge' }> => p.kind === 'edge')
 const line = (id: string, value: object) => JSON.stringify({ ...value, uuid: id })
 
 describe('触ったファイルの記録', () => {
@@ -44,243 +43,127 @@ describe('触ったファイルの記録', () => {
   })
 })
 
-/** 同じ線の部品を行の順につなげた文字（斜めの部分は別の行にある） */
-const edgeText = (rows: Part[][], key: string) =>
-  edges(rows)
-    .filter(p => p.key === key || p.key.startsWith(`${key}~`))
-    .map(p => p.text)
-    .join('')
-const edgeKeys = (rows: Part[][]) => [...new Set(edges(rows).map(e => e.key.split('~')[0]))]
-/** 文字の図で、その文字列が何行目・何桁目にあるか（全角は 2 桁） */
-function where(rows: string[], text: string): { row: number; col: number } {
-  const row = rows.findIndex(r => r.includes(text))
-  const line = rows[row] ?? ''
-  return { row, col: cellsOf(line.slice(0, line.indexOf(text))) }
-}
+/** 描いた図の行を文字に戻す */
+const textOfPaint = (p: Painted) => p.rows.map(r => r.map(x => x.text).join(''))
+const view = (over: Partial<View> = {}): View => ({ focus: null, frame: 0, flashes: {}, isMotionReduced: false, ...over })
+/** 描いた図で、その色の桁の数 */
+const cellsIn = (p: Painted, color: string) => p.rows.flat().filter(r => r.color === color && /[\u2801-\u28ff]/.test(r.text)).reduce((n, r) => n + [...r.text].length, 0)
 
-describe('地図の並べ方', () => {
+describe('地図の場面', () => {
   const main = MAIN_NODE([touch('/r/.scratch/spec.md'), touch('/r/hooks/model.ts'), touch('/r/hooks/register.tsx', 'write')])
-  const explore = node('a1', 'Explore 調査', [touch('/r/hooks/herdr.ts', 'write'), touch('/r/types/index.d.ts')])
-  const peer = node('peer:s', 'セッション 下調べ役', [touch('/r/README.md')], { kind: 'text', text: '◆', color: 'permission' })
-  const done = { ...node('a2', 'Plan 設計', [], { kind: 'text', text: '✓', color: 'success' }), isDim: true }
+  const explore = { ...node('a1', 'Explore 調査', [touch('/r/hooks/herdr.ts', 'write'), touch('/r/types/index.d.ts')]), kind: 'agent' as const, type: 'Explore' }
+  const peer = { ...node('peer:s', 'セッション 下調べ役', [touch('/r/README.md')], { kind: 'text', text: '◆', color: 'permission' }), kind: 'session' as const, word: '返事待ち' }
+  const done = { ...node('a2', 'Plan 設計', [], { kind: 'text', text: '✓', color: 'success' }), isDim: true, kind: 'agent' as const, type: 'Plan' }
+  const scene = (m: MapNode, others: MapNode[], width = 60, slots = new Map<string, number>()) =>
+    buildScene(m, others, width, T, assignSlots(slots, others.slice(0, MAX_MAP_AGENTS).map(n => n.id)), null, 0)
+  const at = (sc: Scene, id: string) => sc.nodes.find(n => n.id === id) as SceneNode
 
-  test('R68・R80・R81: main を中央に、エージェントを斜め上下に置き、ファイルを各ノードの外側に扇の形で並べる', () => {
-    expect(textOf(drawMap(main, [explore, peer, done], 86, T))).toEqual([
-      '                                                             ╱────○ index.d.ts',
-      '                              ✓ Plan 設計     ⠋ Explore 調査 ━━━━━○ herdr.ts',
-      '                                        │     │',
-      '                                         ╲   ╱',
-      '                    register.tsx ○━━━━╲   ╲ ╱',
-      '                         spec.md ○───── ● main ───○ model.ts',
-      '                                          ╱',
-      '                                         ╱',
-      '                                        │',
-      '     README.md ○─── ◆ セッション 下調べ役',
+  test('R68・R80・R81: main を中央に、置き場 0〜5 を右上・左下・左上・右下・真上・真下に置き、ファイルを外側に並べる', () => {
+    const kids = Array.from({ length: 6 }, (_, i) => ({ ...node(`a${i}`, `A${i}`, [touch(`/r/k${i}.ts`)]), kind: 'agent' as const, type: 'A' }))
+    const sc = scene(MAIN_NODE([touch('/r/m1.ts'), touch('/r/m2.ts')]), kids)
+    const m = at(sc, 'main')
+    const rel = (id: string) => ({ h: Math.sign(at(sc, id).col - m.col), v: Math.sign(at(sc, id).row - m.row) })
+    expect(['a0', 'a1', 'a2', 'a3', 'a4', 'a5'].map(rel)).toEqual([
+      { h: 1, v: -1 },
+      { h: -1, v: 1 },
+      { h: -1, v: -1 },
+      { h: 1, v: 1 },
+      { h: 0, v: -1 },
+      { h: 0, v: 1 },
     ])
+    // 真上・真下は斜めの置き場より外（R81）
+    expect(at(sc, 'a4').row).toBeLessThan(at(sc, 'a0').row - 2)
+    expect(at(sc, 'a5').row).toBeGreaterThan(at(sc, 'a3').row + 2)
+    // ファイルは外側（R80）: 右上のエージェントのファイルはさらに右、main のファイルは左右に交互
+    expect(at(sc, 'f:a0:/r/k0.ts').col).toBeGreaterThan(at(sc, 'a0').col)
+    expect(at(sc, 'f:a1:/r/k1.ts').col).toBeLessThan(at(sc, 'a1').col)
+    expect(Math.sign(at(sc, 'f:main:/r/m1.ts').col - m.col)).toBe(-1)
+    expect(Math.sign(at(sc, 'f:main:/r/m2.ts').col - m.col)).toBe(1)
+    // どの円も欄の中にあり、行は 0 から始まる
+    expect(sc.nodes.every(n => n.col >= 1 && n.col <= 58 && n.row >= 0 && n.row < sc.rows)).toBe(true)
   })
 
-  test('R80: エージェントがいなければ、main とそのファイルだけを出す。ファイルは左右に交互に分け、上下に広げる', () => {
-    expect(textOf(drawMap(main, [], 86, T))).toEqual([
-      '                    register.tsx ○━━━━╲',
-      '                         spec.md ○───── ● main ───○ model.ts',
+  test('R69・R113: 種類と、円の大きさ。止まったものは小さく dim、いま扱っているファイルは大きく', () => {
+    const sc = scene({ ...main, isRunning: true }, [explore, peer, done])
+    expect(sc.nodes.filter(n => n.kind !== 'file').map(n => [n.id, n.kind, n.radius, n.isDim])).toEqual([
+      ['main', 'main', 3.2, false],
+      ['a1', 'agent', 2.2, false],
+      ['peer:s', 'session', 2.2, false],
+      ['a2', 'agent', 1.6, true],
     ])
-    const many = MAIN_NODE(Array.from({ length: 12 }, (_, i) => touch(`/r/file-${i}.ts`)))
-    expect(textOf(drawMap(many, [], 86, T))).toEqual([
-      '                  file-10.ts ○──────╲            ╱──────○ file-11.ts',
-      '                   file-6.ts ○─────╲ ╲          ╱ ╱─────○ file-7.ts',
-      '                   file-2.ts ○────╲ ╲ ╲        ╱ ╱ ╱────○ file-3.ts',
-      '                   file-0.ts ○───────── ● main ─────────○ file-1.ts',
-      '                   file-4.ts ○──────╱ ╱        ╲ ╲──────○ file-5.ts',
-      '                   file-8.ts ○───────╱          ╲───────○ file-9.ts',
-    ])
+    // main がいま扱っているのは時刻がいちばん新しい（同じなら後ろの）register.tsx
+    expect(at(sc, 'f:main:/r/hooks/register.tsx').radius).toBe(1.6)
+    expect(at(sc, 'f:main:/r/hooks/model.ts').radius).toBe(1)
   })
 
-  test('R68・R81: 6 か所の置き場は、右上・左下・左上・右下・真上・真下の順。真上・真下は斜めの段の外に積む', () => {
-    const kids = Array.from({ length: 6 }, (_, i) => node(`a${i}`, `A${i}`, []))
-    const rows = textOf(drawMap(MAIN_NODE([]), kids, 60, T))
-    const m = where(rows, '● main')
-    const at = (i: number) => {
-      const w = where(rows, `⠋ A${i}`)
-      return [Math.sign(w.row - m.row), Math.sign(w.col - (m.col + 3))]
-    }
-    expect([0, 1, 2, 3, 4, 5].map(at)).toEqual([
-      [-1, 1],
-      [1, -1],
-      [-1, -1],
-      [1, 1],
-      [-1, 0],
-      [1, 0],
-    ])
-    expect(rows.slice(4, 9)).toEqual(['                            ╲ │ ╱', '                             ╲│╱', '                           ● main', '                             ╱│╲', '                            ╱ │ ╲'])
-  })
-
-  test('R69: 書いた線は diffAdded で横を ━、読んだだけの線は subtle で横を ─、斜めは ╱╲ で同じ色。main とエージェントの線は subtle', () => {
-    const rows = drawMap(main, [explore], 86, T)
-    expect(edgeText(rows, 'edge:main:/r/hooks/register.tsx')).toBe('○━━━━╲')
-    expect(edges(rows).filter(e => e.key === 'edge:main:/r/hooks/register.tsx').every(e => e.color === 'diffAdded')).toBe(true)
-    expect(edgeText(rows, 'edge:main:/r/hooks/model.ts')).toBe('───○')
-    expect(edges(rows).find(e => e.key === 'edge:main:/r/hooks/model.ts')?.color).toBe('subtle')
-    expect(edgeText(rows, 'edge:a1:/r/types/index.d.ts')).toBe('╱────○')
-    // 終わったエージェントへの線は subtle の文字（動いているものへの線は R104 の幹）
-    const still = drawMap(main, [done], 86, T)
-    const spokes = still.flat().filter(p => p.kind === 'text' && /[╱╲│]/.test(p.text))
-    expect(spokes.length).toBeGreaterThan(0)
-    expect(spokes.every(p => p.kind === 'text' && p.color === 'subtle')).toBe(true)
-  })
-
-  test('R70: エージェントは印と件名、動いているものはスピナー、終わったものは薄く出す', () => {
-    const rows = drawMap(main, [explore, done], 86, T).flat()
-    expect(rows).toContainEqual({ kind: 'spin', key: 'map-spin:a1' })
-    expect(rows).toContainEqual({ kind: 'text', text: '✓', color: 'success' })
-    expect(rows.some(p => p.kind === 'text' && p.text.startsWith('Plan 設計') && p.isDim === true)).toBe(true)
-  })
-
-  test('R70: 同じ名前のファイルが 2 つ以上あれば、親フォルダを付ける', () => {
-    const a = MAIN_NODE([touch('/r/hooks/index.ts'), touch('/r/types/index.ts'), touch('/r/README.md')])
-    const shown = textOf(drawMap(a, [], 86, T)).join('\n')
-    expect(shown).toContain('hooks/index.ts')
-    expect(shown).toContain('types/index.ts')
-    expect(shown).toContain(' README.md')
+  test('R70: タグは main・S と番号・種類の頭文字と番号・ファイル名。同じ名前のファイルには親フォルダを付ける', () => {
+    const custom = { ...node('a3', 'my:ct-researcher 調査', []), kind: 'agent' as const, type: 'my:ct-researcher' }
+    const plan2 = { ...node('a4', 'Plan 2', []), kind: 'agent' as const, type: 'Plan' }
+    const sc = scene(MAIN_NODE([touch('/r/a/index.ts'), touch('/r/b/index.ts'), touch('/r/c.ts')]), [explore, peer, done, custom, plan2])
+    expect(sc.nodes.filter(n => n.kind !== 'file').map(n => n.tag)).toEqual(['main', 'E1', 'S1', 'P1', 'C1', 'P2'])
+    expect(sc.nodes.filter(n => n.id.startsWith('f:main:')).map(n => n.tag)).toEqual(['a/index.ts', 'b/index.ts', 'c.ts'])
+    expect(tagLetter('general-purpose')).toBe('G')
+    expect(tagLetter('my:123')).toBe('A')
   })
 
   test('R71: ノードが 1 つなら、ファイルは新しい順に 12 個、エージェントは 6 体まで出し、残りを数でまとめる', () => {
     const files = Array.from({ length: MAX_MAP_FILES + 2 }, (_, i) => touch(`/r/f${String(i).padStart(2, '0')}.ts`, 'read', T - 100_000 + i))
     const kids = Array.from({ length: MAX_MAP_AGENTS + 1 }, (_, i) => node(`a${i}`, `A${i}`, []))
-    const rows = drawMap(MAIN_NODE(files), kids, 86, T)
-    const shown = textOf(rows)
-    expect(edgeKeys(rows)).toHaveLength(MAX_MAP_FILES)
-    expect(shown.join('\n')).not.toContain('f00.ts') // いちばん古い 2 つは出ない
-    expect(shown.join('\n')).not.toContain('f01.ts')
-    expect(shown.join('\n')).not.toContain(' A6')
-    expect(shown.at(-1)).toBe('… 他 2 ファイル・1 体')
+    const sc = scene(MAIN_NODE(files), kids)
+    expect(sc.nodes.filter(n => n.kind === 'file')).toHaveLength(MAX_MAP_FILES)
+    expect(sc.nodes.some(n => n.tag === 'f00.ts' || n.tag === 'f01.ts')).toBe(false) // いちばん古い 2 つは出ない
+    expect(sc.nodes.some(n => n.id === 'a6')).toBe(false)
+    expect(sc.notes).toEqual(['… 他 2 ファイル・1 体'])
   })
 
-  test('R71: ファイルは各ノードから新しい順に 1 個ずつ巡回して選び、忙しいノードがほかの扇を押し出さない', () => {
-    // a0 が新しいファイルを 20 個、a1 が古いファイルを 3 個、a2 が 2 個、main が 1 個触った（デモで見た形）
+  test('R71: ファイルは各ノードから新しい順に 1 個ずつ巡回して選び、忙しいノードがほかの並びを押し出さない', () => {
     const busy = Array.from({ length: 20 }, (_, i) => touch(`/r/busy${String(i).padStart(2, '0')}.ts`, 'read', T - 1000 + i))
     const kids = [
       node('a0', 'A0', busy),
       node('a1', 'A1', [touch('/r/x1.ts', 'read', T - 9000), touch('/r/x2.ts', 'read', T - 8000), touch('/r/x3.ts', 'read', T - 7000)]),
       node('a2', 'A2', [touch('/r/y1.ts', 'read', T - 9500), touch('/r/y2.ts', 'read', T - 6000)]),
     ]
-    const rows = drawMap(MAIN_NODE([touch('/r/m.ts', 'read', T - 20_000)]), kids, 86, T, new Map())
-    const count = (id: string) => edgeKeys(rows).filter(k => (k ?? '').startsWith(`edge:${id}:`)).length
+    const sc = scene(MAIN_NODE([touch('/r/m.ts', 'read', T - 20_000)]), kids)
+    const count = (id: string) => sc.nodes.filter(n => n.id.startsWith(`f:${id}:`)).length
     // 1 巡目で 4、2 巡目で 3（main は 1 個しかない）、3 巡目で 2（a2 は 2 個）、残り 3 は a0 だけ
     expect([count('main'), count('a0'), count('a1'), count('a2')]).toEqual([1, 6, 3, 2])
-    expect(edgeKeys(rows)).toHaveLength(MAX_MAP_FILES)
-    expect(textOf(rows).join('\n')).toContain('busy19.ts') // a0 は新しい方から出す
-    expect(textOf(rows).join('\n')).not.toContain('busy13.ts')
-    expect(textOf(rows).at(-1)).toBe('… 他 14 ファイル')
+    expect(sc.nodes.some(n => n.tag === 'busy19.ts')).toBe(true)
+    expect(sc.nodes.some(n => n.tag === 'busy13.ts')).toBe(false)
+    expect(sc.notes).toEqual(['… 他 14 ファイル'])
   })
 
   test('R71: 1 巡で全部は取れないときは、時刻の新しいものから取る', () => {
     const kids = Array.from({ length: 6 }, (_, i) => node(`a${i}`, `A${i}`, [touch(`/r/k${i}a.ts`, 'read', T - 100 + i), touch(`/r/k${i}b.ts`, 'read', T - 200 + i), touch(`/r/k${i}c.ts`, 'read', T - 300 + i)]))
-    const rows = drawMap(MAIN_NODE([touch('/r/m.ts', 'read', T - 50)]), kids, 86, T, new Map())
-    // 1 巡目 7 個、2 巡目は 6 個のうち 5 個まで。2 巡目でいちばん古い a0 の 2 個目（k0b.ts）が落ちる
-    expect(edgeKeys(rows)).toHaveLength(MAX_MAP_FILES)
-    expect(textOf(rows).join('\n')).not.toContain('k0b.ts')
-    expect(textOf(rows).join('\n')).toContain('k1b.ts')
+    const sc = scene(MAIN_NODE([touch('/r/m.ts', 'read', T - 50)]), kids)
+    expect(sc.nodes.filter(n => n.kind === 'file')).toHaveLength(MAX_MAP_FILES)
+    expect(sc.nodes.some(n => n.tag === 'k0b.ts')).toBe(false)
+    expect(sc.nodes.some(n => n.tag === 'k1b.ts')).toBe(true)
   })
 
-  test('R72: 記録から 1 秒以内だけ光らせる対象にし、時刻 0 は光らせない', () => {
-    const a = MAIN_NODE([touch('/r/new.ts', 'write', T - (GLOW_MS - 1)), touch('/r/old.ts', 'read', T - GLOW_MS), touch('/r/zero.ts', 'read', 0)])
-    const fresh = Object.fromEntries(edges(drawMap(a, [], 86, T)).map(e => [e.key, e.isFresh]))
-    expect(fresh).toEqual({ 'edge:main:/r/new.ts': true, 'edge:main:/r/old.ts': false, 'edge:main:/r/zero.ts': false })
+  test('R72・R73: 記録から 1 秒以内だけ光らせる対象にし、時刻 0 は光らせない。ファイルが無ければ断り書き', () => {
+    const sc = scene(MAIN_NODE([touch('/r/new.ts', 'write', T - (GLOW_MS - 1)), touch('/r/old.ts', 'read', T - GLOW_MS), touch('/r/zero.ts', 'read', 0)]), [])
+    expect(Object.fromEntries(sc.edges.map(e => [e.id, e.isFresh]))).toEqual({ 'e:main:/r/new.ts': true, 'e:main:/r/old.ts': false, 'e:main:/r/zero.ts': false })
+    expect(scene(MAIN_NODE([]), [node('a1', 'A1', [])]).notes).toEqual(['このターンに触ったファイルはまだありません'])
   })
 
-  test('R73: 出すファイルが無ければ、ノードの下に断り書きを出す', () => {
-    expect(textOf(drawMap(MAIN_NODE([]), [node('a1', 'Explore 調査', [])], 86, T))).toEqual([
-      '                                              ⠋ Explore 調査',
-      '                                              │',
-      '                                             ╱',
-      '                                            ╱',
-      '                                        ● main',
-      'このターンに触ったファイルはまだありません',
+  test('R104・R106: 動いているエージェントへの線だけ流し続け、いま扱っているファイルの線は isLive。読んだら in、書いたら out', () => {
+    const sc = scene({ ...main, isRunning: true }, [explore, done])
+    expect(sc.edges.filter(e => e.kind === 'trunk').map(e => [e.to, e.isFlowing])).toEqual([
+      ['a1', true],
+      ['a2', false],
     ])
+    expect(sc.edges.filter(e => e.isLive).map(e => e.id)).toEqual(['e:main:/r/hooks/register.tsx', 'e:a1:/r/types/index.d.ts'])
+    expect(sc.edges.find(e => e.id === 'e:a1:/r/hooks/herdr.ts')?.flow).toBe('out')
+    expect(sc.edges.find(e => e.id === 'e:a1:/r/types/index.d.ts')?.flow).toBe('in')
   })
 
-  test('R74: 内側が 50 桁に満たなければ、ファイルごとに 1 行で出す', () => {
-    expect(textOf(drawMap(main, [explore], 49, T)).map(s => s.trimEnd())).toEqual([
-      'spec.md      ── ● main',
-      'model.ts     ── ● main',
-      'register.tsx ━━ ● main',
-      'herdr.ts     ━━ ⠋ Explore 調査',
-      'index.d.ts   ── ⠋ Explore 調査',
-    ])
-  })
-
-  test('R75: 収まらない名前は全角を 2 桁として切り、どの行も幅を超えない', () => {
-    const long = node('a1', 'とても長い説明の付いたサブエージェントの件名', [touch('/r/とても長い名前のファイル名がここに.md')])
-    for (const width of [50, 60, 86]) {
-      const rows = textOf(drawMap(main, [long, peer], width, T))
-      expect(rows.every(r => cellsOf(r) <= width)).toBe(true)
-      expect(rows.some(r => r.includes('…'))).toBe(true)
-    }
-    // エージェント 6 体とファイル 12 個でも、どの行も幅を超えない
-    const kids = Array.from({ length: 6 }, (_, i) => node(`a${i}`, `Explore とても長い調査の説明 ${i}`, [touch(`/r/x${i}-long-name.ts`), touch(`/r/y${i}.ts`, 'write')]))
-    for (const width of [50, 60, 86]) {
-      const rows = textOf(drawMap(main, kids, width, T))
-      expect(rows.every(r => cellsOf(r) <= width)).toBe(true)
-    }
-    // 全角の途中で切った件名でも、線との間は 1 桁（どの幅でも）
-    // 6 か所すべてで、ファイルを左右（真上・真下は両側）に置く
-    const wide = Array.from({ length: 6 }, (_, i) => node(`a${i}`, '調査調査調査調査調査調査調査調査', [touch(`/r/x${i}.ts`), touch(`/r/y${i}.ts`)]))
-    for (let width = 50; width <= 70; width += 1) expect(textOf(drawMap(MAIN_NODE([]), wide, width, T)).filter(r => /… {2,}[─━]/.test(r))).toEqual([])
-  })
-
-  test('R72: 線と印の部品の key は、地図全体で重ならない（画面は同じ key の Client を 2 度描けない）', () => {
-    // main の左右に 5 つずつ置くと、上下 2 段目の斜めが 2 行にまたがる
-    const many = MAIN_NODE(Array.from({ length: 10 }, (_, i) => touch(`/r/m${i}.ts`)))
-    const kids = [node('a0', 'A0', [touch('/r/x.ts'), touch('/r/y.ts', 'write')]), node('a1', 'A1', [])]
-    const keys = drawMap(many, kids, 86, T, new Map())
-      .flat()
-      .flatMap(p => (p.kind === 'text' ? [] : [p.key]))
-    expect(keys.some(k => k.includes('~'))).toBe(true)
-    expect(keys.filter(k => k.startsWith('trunk:')).length).toBeGreaterThan(0) // R104 の幹も含めて
-    expect(new Set(keys).size).toBe(keys.length)
-  })
-
-  test('R103: ファイルへの線の各升目に、ノードの側を 0 とする番号を 1 つずつ振り、○ が最後。書いたら out、読んだら in', () => {
-    const rows = drawMap(MAIN_NODE(Array.from({ length: 10 }, (_, i) => touch(`/r/m${i}.ts`, i % 2 === 0 ? 'write' : 'read'))), [explore], 86, T, new Map())
-    const byLine = new Map<string, { ch: string; idx: number; length: number; flow: string }[]>()
-    for (const e of edges(rows)) {
-      const base = e.key.split('~')[0] as string
-      const cells = byLine.get(base) ?? []
-      Array.from(e.text).forEach((ch, i) => cells.push({ ch, idx: e.idx[i] as number, length: e.length, flow: e.flow }))
-      byLine.set(base, cells)
-    }
-    expect(byLine.size).toBe(12)
-    for (const [key, cells] of byLine) {
-      const length = cells[0]?.length as number
-      expect(cells.every(c => c.length === length)).toBe(true)
-      expect(cells.map(c => c.idx).sort((a, b) => a - b)).toEqual(Array.from({ length }, (_, i) => i))
-      expect(cells.find(c => c.idx === length - 1)?.ch).toBe('○')
-      expect(cells.every(c => c.flow === (/[━]/.test(cells.map(x => x.ch).join('')) ? 'out' : 'in'))).toBe(true)
-      expect(key.startsWith('edge:')).toBe(true)
-    }
-    // 狭いときの形（R74）は、ファイル側が 1、ノード側が 0 の 2 マス
-    expect(edges(drawMap(main, [], 49, T)).map(e => [e.idx, e.length])).toEqual([
-      [[1, 0], 2],
-      [[1, 0], 2],
-      [[1, 0], 2],
-    ])
-  })
-
-  test('R103: 点は GLOW_MS の間に、書いたらノードから ○ へ、読んだら ○ からノードへ 1 回進む', () => {
-    const ticks = Array.from({ length: GLOW_MS / 50 }, (_, t) => t)
-    expect(ticks.map(t => dotAt(t, 4, 'out'))).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3])
-    expect(dotAt(0, 4, 'in')).toBe(3)
-    expect(dotAt(19, 4, 'in')).toBe(0)
-    expect(dotAt(25, 4, 'out')).toBe(3) // 時間を過ぎても線の外に出ない
-  })
-
-  test('R104: 動いているノードへの線だけを、main の側を 0 とする番号付きの 1 マスずつの幹にする', () => {
-    const rows = drawMap(main, [explore, done], 86, T, new Map())
-    const trunks = rows.flat().filter((p): p is Extract<Part, { kind: 'trunk' }> => p.kind === 'trunk')
-    expect(trunks.length).toBeGreaterThan(0)
-    expect(trunks.every(p => p.key === `trunk:a1~${p.idx}` && p.text.length === 1)).toBe(true)
-    expect(trunks.map(p => p.idx).sort((a, b) => a - b)).toEqual(Array.from({ length: trunks.length }, (_, i) => i))
-    expect(trunks.some(p => p.key.startsWith('trunk:a2'))).toBe(false)
+  test('R115: インスペクタの文。ファイルは根からの相対パスと差分の行数、ほかは Write と Read に分けた触ったファイル', () => {
+    const diff = { root: '/r', files: [{ path: 'hooks/herdr.ts', added: 14, removed: 21, isUntracked: false, isBinary: false }] }
+    const sc = buildScene(MAIN_NODE([]), [{ ...explore, word: '稼働中', detail: 'Read index.d.ts' }], 60, T, new Map([['a1', 0]]), diff, 0)
+    expect(at(sc, 'a1')).toMatchObject({ title: 'Explore 調査', word: '稼働中', info: 'Write herdr.ts · Read index.d.ts', detail: 'Read index.d.ts' })
+    expect(at(sc, 'f:a1:/r/hooks/herdr.ts')).toMatchObject({ title: 'herdr.ts', word: 'Write', info: 'hooks/herdr.ts', detail: 'Write · E1 · +14 −21' })
+    expect(at(sc, 'f:a1:/r/types/index.d.ts')).toMatchObject({ info: 'types/index.d.ts', detail: 'Read · E1' })
+    expect(at(sc, 'main').info).toBe('ファイルはまだありません')
   })
 
   test('R106: 動いているノードの、時刻がいちばん新しいファイルを流し続ける線にする。時刻 0 は除き、同じ時刻なら記録の後ろのもの', () => {
@@ -302,45 +185,12 @@ describe('地図の並べ方', () => {
     expect(liveOf({ ...MAIN_NODE(files), isRunning: true, since: T - 100 })).toBe('/r/b.ts') // 動き出した時刻ちょうどは含む
   })
 
-  test('R106・R107: 流し続ける線の升目だけが isLive になり、別のファイルに触ると移る', () => {
-    const before = [touch('/r/a.ts', 'read', T - 3000), touch('/r/b.ts', 'read', T - 2000)]
-    const liveKeys = (rows: Part[][]) => [...new Set(edges(rows).filter(e => e.isLive).map(e => e.key.split('~')[0]))]
-    let rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', before)], 86, T)
-    expect(liveKeys(rows)).toEqual(['edge:a1:/r/b.ts'])
-    expect(edges(rows).filter(e => e.key.startsWith('edge:a1:/r/a.ts')).every(e => !e.isLive)).toBe(true)
-    rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', addTouch(before, touch('/r/a.ts', 'read', T - 500)))], 86, T)
-    expect(liveKeys(rows)).toEqual(['edge:a1:/r/a.ts'])
-    // 止まったら、どの線も流し続けない
-    rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', before, { kind: 'text', text: '✓', color: 'success' })], 86, T)
-    expect(liveKeys(rows)).toEqual([])
-    // 狭い形（R74）でも同じ
-    rows = drawMap(MAIN_NODE([]), [node('a1', 'A1', before)], 40, T)
-    expect(liveKeys(rows)).toEqual(['edge:a1:/r/b.ts'])
-  })
-
-  test('R106: 流し続ける点は 4 マスおき。書いた線はノードから ○ へ、読んだ線は ○ からノードへ、コマごとに 1 マス進む', () => {
-    const cells = [0, 1, 2, 3, 4, 5, 6]
-    expect(cells.filter(i => liveDotAt(i, 7, 'out', 0))).toEqual([0, 4])
-    expect(cells.filter(i => liveDotAt(i, 7, 'out', 1))).toEqual([1, 5])
-    // 読んだ線は ○（番号 6）の側から数える
-    expect(cells.filter(i => liveDotAt(i, 7, 'in', 0))).toEqual([2, 6])
-    expect(cells.filter(i => liveDotAt(i, 7, 'in', 1))).toEqual([1, 5])
-  })
-
-  test('R104: 点は 4 マスおきに置き、コマが進むと main からノードへ 1 マス進む', () => {
-    expect(TRUNK_GAP).toBe(4)
-    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 0))).toEqual([0, 4, 8])
-    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 1))).toEqual([1, 5])
-    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 7))).toEqual([3, 7])
-  })
-
   test('R79: 置き場は前に当てたものを保ち、新しいエージェントには空いている一番若い番号を当てる', () => {
     expect([...assignSlots(new Map(), ['a', 'b', 'c'])]).toEqual([
       ['a', 0],
       ['b', 1],
       ['c', 2],
     ])
-    // a が消え、b・c は前の置き場のまま、新しい d は空いた 0 に入る
     expect([...assignSlots(new Map([['a', 0], ['b', 1], ['c', 2]]), ['c', 'd', 'b'])].sort()).toEqual([
       ['b', 1],
       ['c', 2],
@@ -349,19 +199,124 @@ describe('地図の並べ方', () => {
   })
 
   test('R79: 木の並び（R51）が入れ替わっても、置き場を渡せば地図は動かない', () => {
-    const first = assignSlots(new Map(), [explore.id, done.id])
-    const before = textOf(drawMap(main, [explore, done], 86, T, first))
-    // 返事待ちのサブセッションが現れて先頭に来ても、前からいる 2 体の置き場は変わらない
-    const slots = assignSlots(first, [peer.id, explore.id, done.id])
-    const after = textOf(drawMap(main, [peer, explore, done], 86, T, slots))
-    const side = (rows: string[], text: string) => {
-      const m = where(rows, '● main')
-      const w = where(rows, text)
-      return [Math.sign(w.row - m.row), Math.sign(w.col - (m.col + 3))]
-    }
-    expect(side(after, 'Explore 調査')).toEqual(side(before, 'Explore 調査'))
-    expect(side(after, 'Plan 設計')).toEqual(side(before, 'Plan 設計'))
-    expect(side(after, 'セッション')).toEqual([-1, -1]) // 空いていた 2（左上）に入る
+    const first = assignSlots(new Map(), ['a1', 'a2'])
+    const before = scene(main, [explore, done], 60, first)
+    const after = scene(main, [peer, explore, done], 60, first)
+    expect(at(after, 'a1')).toMatchObject({ col: at(before, 'a1').col })
+    expect(at(after, 'a2')).toMatchObject({ col: at(before, 'a2').col })
+  })
+
+  test('R74: Client の無い画面では、ファイルごとに 1 行で出す', () => {
+    const rows = drawList(main, [explore], 49).map(r => r.map(p => (p.kind === 'spin' ? '⠋' : p.text)).join(''))
+    expect(rows).toEqual([
+      'spec.md      ── ● main',
+      'model.ts     ── ● main',
+      'register.tsx ━━ ● main',
+      'herdr.ts     ━━ ⠋ Explore 調査',
+      'index.d.ts   ── ⠋ Explore 調査',
+    ])
+  })
+})
+
+describe('地図の点字', () => {
+  const main = { ...MAIN_NODE([touch('/r/model.ts'), touch('/r/register.tsx', 'write')]), isRunning: true }
+  const explore = { ...node('a1', 'Explore 調査', [touch('/r/herdr.ts', 'write', T - 100), touch('/r/index.d.ts', 'read', T - 50)]), kind: 'agent' as const, type: 'Explore' }
+  const sc = buildScene(main, [explore], 50, T, new Map([['a1', 0]]), null, 0)
+
+  test('R68・R69・R113: 点字で描き、どの行も欄の幅。円は種類の色、書いた線は warning、読んだ線は inactive', () => {
+    const p = paint(sc, 50, view())
+    const rows = textOfPaint(p)
+    expect(rows).toHaveLength(sc.rows)
+    expect(rows.every(r => cellsOf(r) === 50)).toBe(true)
+    expect(rows.join('')).toMatch(/[\u2801-\u28ff]/)
+    expect(cellsIn(p, 'claude')).toBeGreaterThan(cellsIn(p, 'merged')) // main の円は Agent より大きい
+    expect(cellsIn(p, 'merged')).toBeGreaterThan(0)
+    expect(cellsIn(p, 'suggestion')).toBeGreaterThan(0)
+    expect(cellsIn(p, 'warning')).toBeGreaterThan(0)
+    expect(cellsIn(p, 'inactive')).toBeGreaterThan(0)
+  })
+
+  test('R70・R114: タグを円の横に出し、円とタグに重ねない。入りきらないファイルのタグは 5 桁まで縮める', () => {
+    const rows = textOfPaint(paint(sc, 50, view()))
+    const all = rows.join('\n')
+    expect(all).toContain('main')
+    expect(all).toContain('E1')
+    expect(all).toContain('model.ts')
+    // 狭い欄では、外側のファイルのタグを … で縮めるか出さない
+    const narrow = textOfPaint(paint(buildScene(main, [explore], 30, T, new Map([['a1', 0]]), null, 0), 30, view())).join('\n')
+    expect(narrow).toContain('main')
+    expect(narrow).toMatch(/inde…|index\.d\.ts|regi…/)
+  })
+
+  test('R114: タグは円に重ねない。外側に入りきらなければ反対側に置く', () => {
+    const file = (id: string, col: number, tag: string): SceneNode => ({ id, kind: 'file', col, row: 1, radius: 1, tag, side: 1, isDim: false, title: tag, word: '', info: '', detail: '' })
+    // a の外側（右）は 2 桁先に b の円があり、5 桁に足りないので左に置く
+    const tight: Scene = { columns: 30, rows: 3, nodes: [file('a', 12, 'abcdefg'), file('b', 15, 'b')], edges: [], notes: [], frame: 0 }
+    const rows = textOfPaint(paint(tight, 30, view()))
+    expect(rows[1]?.[15]).toMatch(/[\u2801-\u28ff]/) // b の円が残る
+    expect(rows[1]).toContain('abcdefg')
+    expect(rows[1]?.indexOf('abcdefg')).toBeLessThan(12)
+  })
+
+  test('R118: 強調したノードにつながる線と隣のノードだけを元の色で、ほかを dim にする', () => {
+    const p = paint(sc, 50, view({ focus: 'a1' }))
+    const dimColors = new Set(p.rows.flat().filter(r => r.isDim === true && r.text.trim() !== '').map(r => r.color))
+    const brightColors = new Set(p.rows.flat().filter(r => r.isDim !== true && r.text.trim() !== '').map(r => r.color))
+    expect(brightColors.has('merged')).toBe(true) // a1 自身
+    expect(dimColors.has('warning')).toBe(true) // main が書いた register.tsx への線
+    expect(p.rows.flat().some(r => r.isBold === true && r.text === 'E1')).toBe(true)
+    expect(neighbors(sc, 'a1')?.nodes).toEqual(new Set(['a1', 'main', 'f:a1:/r/herdr.ts', 'f:a1:/r/index.d.ts']))
+  })
+
+  test('R72・R103: 光らせている線は claude の色になり、点は経過に合わせて端から端へ進む', () => {
+    const still = paint(sc, 50, view({ isMotionReduced: true }))
+    const start = paint(sc, 50, view({ flashes: { 'e:a1:/r/herdr.ts': 0 }, isMotionReduced: true }))
+    expect(cellsIn(start, 'claude')).toBe(cellsIn(still, 'claude')) // R105: 動きを減らす設定では光らない
+    const a = paint(sc, 50, view({ flashes: { 'e:a1:/r/herdr.ts': 0 } }))
+    const b = paint(sc, 50, view({ flashes: { 'e:a1:/r/herdr.ts': 0.99 } }))
+    expect(cellsIn(a, 'claude')).toBeGreaterThan(cellsIn(paint(sc, 50, view()), 'claude'))
+    expect(cellsIn(a, 'warning')).toBeLessThan(cellsIn(paint(sc, 50, view()), 'warning')) // 書いた線が claude の色になる
+    expect(textOfPaint(a)).not.toEqual(textOfPaint(b))
+  })
+
+  test('R104・R106・R105: 流し続ける線の点は 4 桁おきで、コマごとに進む。動きを減らす設定では流さない', () => {
+    const f0 = textOfPaint(paint(sc, 50, view({ frame: 0 })))
+    const f1 = textOfPaint(paint(sc, 50, view({ frame: 1 })))
+    const f4 = textOfPaint(paint(sc, 50, view({ frame: 4 })))
+    expect(f0).not.toEqual(f1)
+    expect(f0).toEqual(f4) // 4 桁おきなので 4 コマで元の形
+    const still = paint(sc, 50, view({ frame: 0, isMotionReduced: true }))
+    expect(textOfPaint(paint(sc, 50, view({ frame: 1, isMotionReduced: true })))).toEqual(textOfPaint(still))
+  })
+
+  test('R116: n・p は場面の並び順で巡り、方向はその向きにいちばん近いノード。選んでいなければ main から', () => {
+    const ids = sc.nodes.map(n => n.id)
+    expect(stepFrom(sc, null, 'next')).toBe('main')
+    expect(stepFrom(sc, 'main', 'next')).toBe(ids[1])
+    expect(stepFrom(sc, 'main', 'prev')).toBe(ids.at(-1))
+    expect(stepFrom(sc, 'main', 'up')).toBe('a1') // a1 は右上
+    expect(stepFrom(sc, 'a1', 'down')).not.toBe('a1')
+    const right = stepFrom(sc, 'a1', 'right')
+    expect(sc.nodes.find(n => n.id === right)?.col).toBeGreaterThan(sc.nodes.find(n => n.id === 'a1')!.col)
+  })
+
+  test('R117: 円とタグの桁はそのノード、何も無い桁は null', () => {
+    const p = paint(sc, 50, view())
+    const m = sc.nodes.find(n => n.id === 'main')!
+    expect(hitAt(p, m.col, m.row)).toBe('main')
+    const rows = textOfPaint(p)
+    const r = rows.findIndex(x => x.includes('E1'))
+    expect(hitAt(p, cellsOf((rows[r] ?? '').slice(0, (rows[r] ?? '').indexOf('E1'))), r)).toBe('a1')
+    expect(hitAt(p, 0, 0)).toBeNull()
+  })
+
+  test('R112・R115・R75: 凡例と、インスペクタの 3 行。収まらない件名は … で切り、状態は右端', () => {
+    expect(legend().map(r => r.text).join('')).toBe('● main  ● Session  ● Agent  ● File')
+    const node = { ...sc.nodes.find(n => n.id === 'a1')!, title: 'Explore とても長い説明のサブエージェント', word: '稼働中' }
+    const lines = inspector(node, 30).map(l => l.map(r => r.text).join(''))
+    expect(cellsOf(lines[0] ?? '')).toBe(30)
+    expect(lines[0]).toMatch(/^E1 {2}Agent {2}Explore .*… +稼働中$/)
+    expect(lines[1]).toBe('Write herdr.ts · Read index.d…')
   })
 })
 

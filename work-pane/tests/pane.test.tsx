@@ -4,6 +4,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import { cellsOf } from '../hooks/model'
+import type { Scene, SceneEdge, SceneNode } from '../hooks/scene'
 
 const PANE = {
   plugin: 'work-pane',
@@ -288,7 +289,7 @@ describe('エージェントの表示', () => {
     expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
     await ui.unmount()
     ui = await mapView($, 90)
-    expect(await ui.find({ type: 'Client', key: 'edge:a1:/repo/herdr.ts' })).toBeDefined()
+    expect(await edgeOn(ui, 'e:a1:/repo/herdr.ts')).toBeDefined()
     await ui.unmount()
   })
 
@@ -1258,6 +1259,27 @@ async function mapView($: Engine, bodyColumns: number = PANE.props.bodyColumns) 
   if ((await ui.find({ type: 'Button', key: 'view:map' }))?.props.variant !== 'primary') await ui.press({ key: 'view:map' })
   return ui
 }
+type MapUi = Awaited<ReturnType<typeof mapView>>
+
+/** 地図の場面（graph.tsx に渡した props） */
+async function sceneOf(ui: MapUi): Promise<Scene> {
+  return (await ui.find({ type: 'Client', key: 'graph' }))?.props.props as Scene
+}
+
+/** 地図の線（id は e:<ノード>:<パス>、main からの線は t:<ノード>）。無ければ undefined */
+async function edgeOn(ui: MapUi, id: string): Promise<SceneEdge | undefined> {
+  return (await sceneOf(ui))?.edges.find(e => e.id === id)
+}
+
+/** 地図の Client の中で、その色で描いた桁の数 */
+async function colorCells(ui: MapUi, color: string): Promise<number> {
+  return (await ui.findAll({ type: 'Text', in: 'graph' })).filter(t => t.props.color === color).reduce((n, t) => n + [...t.text].length, 0)
+}
+
+/** 地図の Client の文字（点の位置の見比べに使う） */
+async function graphText(ui: MapUi): Promise<string> {
+  return (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).join('\n')
+}
 
 describe('地図', () => {
   test('R60・R61・R62: 既定はツリー。ツリーとグラフのボタンを並べて出している方を強調し、m で入れ替え、選んだ方を覚える', async ($, on) => {
@@ -1281,7 +1303,7 @@ describe('地図', () => {
       ['ツリー', null, 'm'],
       ['グラフ', 'primary', null],
     ])
-    expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません', in: 'graph' })).toBeDefined()
     await ui.press({ key: 'view:map' }) // 出している方を押しても変わらない
     expect((await look())[1]?.[1]).toBe('primary')
     await ui.unmount()
@@ -1292,7 +1314,7 @@ describe('地図', () => {
     await ui.unmount()
   })
 
-  test('R63・R64・R69・R70: 成功した呼び出しのファイルを、読んだ線と書いた線でエージェントにつなぐ', async ($, on) => {
+  test('R63・R64・R69・R70・R113: 成功した呼び出しのファイルを、読んだ線と書いた線でエージェントにつなぐ', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on)
     on('tool.call', (_, e) => {
@@ -1310,17 +1332,21 @@ describe('地図', () => {
     await $.tool.call({ tool: 'Edit', file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b', agentId: 'a1' })
     await clock.advance(2000)
     const ui = await mapView($, 90)
-    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/model.ts' }))?.props.props).toMatchObject({ text: '○───', color: 'subtle' })
-    expect((await ui.find({ type: 'Client', key: 'edge:a1:/repo/herdr.ts' }))?.props.props).toMatchObject({ text: '━━━○', color: 'diffAdded' })
-    expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/denied.ts' })).toBeUndefined()
-    expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/broken.ts' })).toBeUndefined()
-    expect((await ui.findAll({ type: 'Client' })).filter(c => c.key?.startsWith('edge:'))).toHaveLength(2)
-    expect(await ui.find({ type: 'Client', key: 'map-spin:a1' })).toBeDefined() // R70: 動いているエージェントはスピナー
-    expect(await ui.find({ type: 'Text', text: /^ Explore 調査/ })).toBeDefined()
+    const sc = await sceneOf(ui)
+    expect(await edgeOn(ui, 'e:main:/repo/model.ts')).toMatchObject({ kind: 'read', flow: 'in' })
+    expect(await edgeOn(ui, 'e:a1:/repo/herdr.ts')).toMatchObject({ kind: 'write', flow: 'out' })
+    expect(await edgeOn(ui, 'e:main:/repo/denied.ts')).toBeUndefined()
+    expect(await edgeOn(ui, 'e:main:/repo/broken.ts')).toBeUndefined()
+    expect(sc.edges.filter(e => e.kind !== 'trunk')).toHaveLength(2)
+    // R70・R113: 動いているエージェントは中くらいの円とタグ
+    expect(sc.nodes.find(n => n.id === 'a1')).toMatchObject({ kind: 'agent', tag: 'E1', radius: 2.2, title: 'Explore 調査', word: '稼働中' })
+    expect(await graphText(ui)).toContain('E1')
+    expect(await colorCells(ui, 'merged')).toBeGreaterThan(0) // R69: サブエージェントの色
+    expect(await ui.find({ type: 'Text', text: '● main  ● Session  ● Agent  ● File', in: 'graph' })).toBeDefined() // R112
     await ui.unmount()
   })
 
-  test('R72: 記録した直後の線は 1 秒だけ claude の色で光り、そのあと元の色に戻る。動きを減らす設定では光らない', async ($, on) => {
+  test('R72・R103・R105・R74: 記録した直後の線は 1 秒だけ claude の色で光って点が進み、そのあと戻る。動きを減らす設定では光らない', async ($, on) => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })
     on('tool.call', () => ({ result: {} }))
@@ -1328,92 +1354,50 @@ describe('地図', () => {
     await clock.settle()
     await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
     let ui = await mapView($)
-    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('claude')
-    await ui.advance(1000)
-    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('diffAdded')
+    expect(await edgeOn(ui, 'e:main:/repo/a.ts')).toMatchObject({ isFresh: true })
+    const lit = await colorCells(ui, 'claude')
+    expect(await colorCells(ui, 'warning')).toBe(0) // 書いた線が丸ごと光っている
+    const early = await graphText(ui)
+    await ui.advance(500)
+    expect(await graphText(ui)).not.toBe(early) // R103: 点が進む
+    await ui.advance(600)
+    expect(await colorCells(ui, 'claude')).toBeLessThan(lit)
+    expect(await colorCells(ui, 'warning')).toBeGreaterThan(0)
     await ui.unmount()
     await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'b', new_string: 'c' })
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await ui.setMotionReduced(true)
-    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('diffAdded')
+    expect(await colorCells(ui, 'warning')).toBeGreaterThan(0)
     await ui.unmount()
-    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' }) // Client の無い画面では光らせずに線だけ出す
+    // R74: Client の無い画面では光らせず、ファイルごとの 1 行で出す
+    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
     expect(await plain.find({ type: 'Client' })).toBeUndefined()
-    expect((await plain.find({ type: 'Text', text: '━━' }))?.props.color).toBe('diffAdded')
+    expect((await plain.find({ type: 'Box', key: 'map:0' }))?.text).toBe('a.ts ━━ ● main')
+    expect((await plain.find({ type: 'Text', text: '━━' }))?.props.color).toBe('warning')
     await plain.unmount()
   })
 
-  test('R103: 光っている 1 秒の間に、書いた線はノードから ○ へ、読んだ線は ○ からノードへ点が 1 回進む', async ($, on) => {
-    engine(on)
-    const clock = mock.clock(on, { now: T0 })
-    on('tool.call', () => ({ result: {} }))
-    await start($)
-    await clock.settle()
-    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
-    await $.tool.call({ tool: 'Read', file_path: '/repo/b.ts' })
-    const ui = await mapView($)
-    const dot = async (key: string) => (await ui.find({ type: 'Text', text: /^[•●]$/, in: key }))?.text
-    expect(await dot('edge:main:/repo/a.ts')).toBe('•') // 書いた: ノードの側から
-    expect(await dot('edge:main:/repo/b.ts')).toBe('●') // 読んだ: ○ の上から
-    await ui.advance(950)
-    expect(await dot('edge:main:/repo/a.ts')).toBe('●')
-    expect(await dot('edge:main:/repo/b.ts')).toBe('•')
-    await ui.advance(100)
-    expect(await dot('edge:main:/repo/a.ts')).toBeUndefined()
-    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('diffAdded')
-    await ui.unmount()
-  })
-
-  test('R104・R105: 動いているエージェントへの線に、4 マスおきの点を 0.25 秒に 1 マス流す。動きを減らす設定と Client の無い画面では流さない', async ($, on) => {
+  test('R104・R105: 動いているエージェントへの線に点を流し続け、0.25 秒ごとに進める。動きを減らす設定では流さない', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     world.agents = [agentInfo('running')]
     await start($)
     await clock.settle()
     const ui = await mapView($)
-    const cells = (await ui.findAll({ type: 'Client' })).filter(c => c.key?.startsWith('trunk:a1~'))
-    expect(cells.length).toBeGreaterThan(1)
-    const dots = async () => {
-      const out: number[] = []
-      for (const c of cells) if ((await ui.find({ type: 'Text', in: c.key }))?.text === '•') out.push(Number(c.key?.split('~')[1]))
-      return out.sort((a, b) => a - b)
-    }
-    const frame = Math.floor(T0 / 250)
-    const expected = (f: number) => cells.map(c => Number(c.key?.split('~')[1])).filter(i => (((i - f) % 4) + 4) % 4 === 0).sort((a, b) => a - b)
-    expect(await dots()).toEqual(expected(frame))
+    expect(await edgeOn(ui, 't:a1')).toMatchObject({ isFlowing: true })
+    const a = await graphText(ui)
     await ui.advance(250)
-    expect(await dots()).toEqual(expected(frame + 1))
+    expect(await graphText(ui)).not.toBe(a)
+    await ui.advance(750)
+    expect(await graphText(ui)).toBe(a) // 4 桁おきなので、4 コマで元の形
     await ui.setMotionReduced(true)
-    expect(await dots()).toEqual([])
+    const still = await graphText(ui)
+    await ui.advance(250)
+    expect(await graphText(ui)).toBe(still)
     await ui.unmount()
-    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
-    if ((await plain.find({ type: 'Button', key: 'view:map' }))?.props.variant !== 'primary') await plain.press({ key: 'view:map' })
-    expect(await plain.find({ type: 'Client' })).toBeUndefined()
-    expect(await plain.find({ type: 'Text', text: '•' })).toBeUndefined()
-    await plain.unmount()
   })
 
-  /** key で始まる線の Client（行ごとに分かれる）に出ている点の数 */
-  async function dotsOn(ui: Awaited<ReturnType<typeof mapView>>, key: string): Promise<number> {
-    let n = 0
-    for (const c of await ui.findAll({ type: 'Client' })) {
-      if (c.key !== key && !c.key?.startsWith(`${key}~`)) continue
-      n += (await ui.findAll({ type: 'Text', text: /^[•●]$/, in: c.key })).length
-    }
-    return n
-  }
-
-  /** key で始まる線の Client ごとの文字（点の位置の見比べに使う） */
-  async function lineOn(ui: Awaited<ReturnType<typeof mapView>>, key: string): Promise<string[]> {
-    const out: string[] = []
-    for (const c of await ui.findAll({ type: 'Client' })) {
-      if (c.key !== key && !c.key?.startsWith(`${key}~`)) continue
-      out.push((await ui.findAll({ type: 'Text', in: c.key })).map(t => t.text).join('|'))
-    }
-    return out
-  }
-
-  test('R106・R107・R110・R105: main はターンの途中だけ、最後に触ったファイルの線に点を流し続け、ターンが終わったら止める', async ($, on) => {
+  test('R106・R107・R110・R105・R113: main はターンの途中だけ、最後に触ったファイルの線に点を流し続け、ターンが終わったら止める', async ($, on) => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })
     on('tool.call', () => ({ result: {} }))
@@ -1427,31 +1411,30 @@ describe('地図', () => {
     await $.tool.call({ tool: 'Read', file_path: '/repo/b.ts' })
     await clock.advance(3000) // 1 回だけ流す 1 秒（R103）を過ぎても
     const ui = await mapView($)
-    const props = async (key: string) => (await ui.find({ type: 'Client', key }))?.props.props
-    expect(await props('edge:main:/repo/b.ts')).toMatchObject({ isLive: true })
-    expect(await props('edge:main:/repo/a.ts')).toMatchObject({ isLive: false })
-    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBeGreaterThan(0)
-    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(0) // R110: 最後でない線は流し続けない
-    const before = await dotsOn(ui, 'edge:main:/repo/b.ts')
+    expect(await edgeOn(ui, 'e:main:/repo/b.ts')).toMatchObject({ isLive: true })
+    expect(await edgeOn(ui, 'e:main:/repo/a.ts')).toMatchObject({ isLive: false }) // R110
+    expect((await sceneOf(ui)).nodes.find(n => n.id === 'f:main:/repo/b.ts')?.radius).toBe(1.6) // R113
     await ui.advance(5000)
-    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBe(before) // 5 秒後も流れている
-    const shown = await lineOn(ui, 'edge:main:/repo/b.ts')
+    const later = await graphText(ui)
     await ui.advance(250)
-    expect(await lineOn(ui, 'edge:main:/repo/b.ts')).not.toEqual(shown) // 0.25 秒ごとに点が進む
+    expect(await graphText(ui)).not.toBe(later) // 5 秒後も 0.25 秒ごとに点が進む
     // R105: 動きを減らす設定では流さない
     await ui.setMotionReduced(true)
-    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBe(0)
+    const still = await graphText(ui)
+    await ui.advance(250)
+    expect(await graphText(ui)).toBe(still)
     await ui.setMotionReduced(false)
-    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBeGreaterThan(0)
     // R107: ターンが終わったら止める
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
     await ui.advance(300)
-    expect(await props('edge:main:/repo/b.ts')).toMatchObject({ isLive: false })
-    expect(await dotsOn(ui, 'edge:main:/repo/b.ts')).toBe(0)
+    expect(await edgeOn(ui, 'e:main:/repo/b.ts')).toMatchObject({ isLive: false })
+    const stopped = await graphText(ui)
+    await ui.advance(250)
+    expect(await graphText(ui)).toBe(stopped)
     await ui.unmount()
   })
 
-  test('R110: 流し続けていない線は、同じファイルにまた触れるたびに 1 回流す', async ($, on) => {
+  test('R110: 流し続けていない線は、同じファイルにまた触れるたびに 1 回光らせる', async ($, on) => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })
     on('tool.call', () => ({ result: {} }))
@@ -1459,14 +1442,64 @@ describe('地図', () => {
     await clock.settle()
     await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
     const ui = await mapView($)
-    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(1)
+    const lit = await colorCells(ui, 'claude')
     await ui.advance(1100)
-    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(0)
+    const base = await colorCells(ui, 'claude')
+    expect(lit).toBeGreaterThan(base)
     await clock.advance(2000)
     await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
-    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(1)
+    expect(await colorCells(ui, 'claude')).toBeGreaterThan(base)
     await ui.advance(1100)
-    expect(await dotsOn(ui, 'edge:main:/repo/a.ts')).toBe(0)
+    expect(await colorCells(ui, 'claude')).toBe(base)
+    await ui.unmount()
+  })
+
+  test('R115・R116・R117・R118・R119: クリックとキーで選んだノードの詳細をインスペクタに出し、つながらないものを dim にする', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b', agentId: 'a1' })
+    await clock.advance(2000)
+    const ui = await mapView($, 90)
+    const head = async () => (await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).find(t => /稼働中$|入力待ち$|Read$|Write$/.test(t))
+    expect(await head()).toMatch(/^main {2}このセッション +入力待ち$/) // 選んでいなければ main
+    // R116: n で次（main のファイル）、もう一度で E1
+    await ui.key({ key: 'n', in: 'graph' })
+    expect(await head()).toMatch(/^model\.ts {2}File {2}model\.ts +Read$/)
+    expect((await ui.findAll({ type: 'Text', in: 'graph' })).map(t => t.text).slice(-2)).toEqual(['Read · main', 'Read · main']) // R115: 3 行目は読んだか書いたかと、触ったノード
+    await ui.key({ key: 'p', in: 'graph' })
+    expect(await head()).toMatch(/^main /)
+    // R117: 円をクリックすると選ぶ
+    const sc = await sceneOf(ui)
+    const a1 = sc.nodes.find(n => n.id === 'a1')!
+    await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
+    expect(await head()).toMatch(/^E1 {2}Agent {2}Explore 調査 +稼働中$/)
+    // R118: a1 につながらない main のファイルは dim、a1 自身は元の色
+    const texts = await ui.findAll({ type: 'Text', in: 'graph' })
+    expect(texts.some(t => t.props.color === 'suggestion' && t.props.dimColor === true)).toBe(true)
+    expect(texts.some(t => t.props.color === 'merged' && t.props.dimColor !== true)).toBe(true)
+    // R118: マウスが乗っている間はそのノード、離れたら選んだノード
+    const m = sc.nodes.find(n => n.id === 'main')!
+    await ui.pointer({ type: 'move', x: m.col, y: m.row + 1, in: 'graph' })
+    expect(await head()).toMatch(/^main /)
+    await ui.pointer({ type: 'leave', x: m.col, y: m.row + 1, in: 'graph' })
+    expect(await head()).toMatch(/^E1 /)
+    // R117: 何も無い所をクリックすると選択を解く
+    await ui.pointer({ type: 'down', x: 0, y: 1, button: 'left', in: 'graph' })
+    expect(await head()).toMatch(/^main /)
+    // R119: 選んでいたノードが地図から消えたら、選択を解く
+    await ui.pointer({ type: 'down', x: a1.col, y: a1.row + 1, button: 'left', in: 'graph' })
+    world.agents = []
+    await clock.advance(2000)
+    expect(await head()).toMatch(/^main /)
+    world.agents = [agentInfo('running')] // 同じノードがまた現れても、選び直さない
+    await clock.advance(2000)
+    expect((await sceneOf(ui)).nodes.some(n => n.id === 'a1')).toBe(true)
+    expect(await head()).toMatch(/^main /)
     await ui.unmount()
   })
 
@@ -1489,10 +1522,10 @@ describe('地図', () => {
     await start($)
     await clock.settle()
     let ui = await mapView($, 90)
-    const props = async (key: string) => (await ui.find({ type: 'Client', key }))?.props.props
+    const props = async (id: string) => edgeOn(ui, id)
     // R66: 読み込む前の呼び出しは光らせない。R111: 稼働中になったのを見つけた時刻より前なので、流し続けもしない
-    expect(await props('edge:peer:s-0003:/repo/old.ts')).toMatchObject({ isFresh: false, isLive: false })
-    expect(await props('edge:peer:s-0003:/repo/older.ts')).toMatchObject({ isFresh: false, isLive: false })
+    expect(await props('e:peer:s-0003:/repo/old.ts')).toMatchObject({ isFresh: false, isLive: false })
+    expect(await props('e:peer:s-0003:/repo/older.ts')).toMatchObject({ isFresh: false, isLive: false })
     await ui.unmount()
 
     // R109: ログが現れたら、30 秒を待たずに次の読み取り（2 秒後）で見つける
@@ -1505,16 +1538,16 @@ describe('地図', () => {
     await clock.advance(1000)
     ui = await mapView($, 90)
     // R66: 見つけた最初の読み取りでも、読み込んだ後の呼び出しは光らせる。R108: 1 回の読み取りで拾った 2 件は、後ろの b.ts が最後
-    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isFresh: true, isLive: false })
-    expect(await props('edge:peer:s-0002:/repo/b.ts')).toMatchObject({ isFresh: true, isLive: true })
+    expect(await props('e:peer:s-0002:/repo/a.ts')).toMatchObject({ isFresh: true, isLive: false })
+    expect(await props('e:peer:s-0002:/repo/b.ts')).toMatchObject({ isFresh: true, isLive: true })
     await ui.unmount()
 
     // R108: 記録の並び（初めて触った順）と、触った順が違っても、ログで後ろに現れた方を最後とする
     world.files[`${ROOT}/-repo/s-0002.jsonl`] += [useAt('n3', 'Read', { file_path: '/repo/c.ts' }, T0 + 2500), useAt('n4', 'Read', { file_path: '/repo/a.ts' }, T0 + 2600), ''].join('\n')
     await clock.advance(2000)
     ui = await mapView($, 90)
-    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: true })
-    expect(await props('edge:peer:s-0002:/repo/c.ts')).toMatchObject({ isLive: false })
+    expect(await props('e:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: true })
+    expect(await props('e:peer:s-0002:/repo/c.ts')).toMatchObject({ isLive: false })
     await ui.unmount()
 
     // R107: 入力待ちになったら止める
@@ -1525,7 +1558,7 @@ describe('地図', () => {
     ])
     await clock.advance(2000)
     ui = await mapView($, 90)
-    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: false })
+    expect(await props('e:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: false })
     await ui.unmount()
 
     // R111: また稼働中になっても、そのあとで触るまでは、前の稼働で最後に読んだ a.ts を流さない
@@ -1536,12 +1569,12 @@ describe('地図', () => {
     ])
     await clock.advance(2000)
     ui = await mapView($, 90)
-    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: false })
+    expect(await props('e:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: false })
     await ui.unmount()
     world.files[`${ROOT}/-repo/s-0002.jsonl`] += [useAt('n5', 'Read', { file_path: '/repo/c.ts' }, T0 + 8500), ''].join('\n')
     await clock.advance(2000)
     ui = await mapView($, 90)
-    expect(await props('edge:peer:s-0002:/repo/c.ts')).toMatchObject({ isLive: true })
+    expect(await props('e:peer:s-0002:/repo/c.ts')).toMatchObject({ isLive: true })
     await ui.unmount()
   })
 
@@ -1558,9 +1591,9 @@ describe('地図', () => {
     await start($)
     await clock.settle()
     const ui = await mapView($, 90)
-    expect(await ui.find({ type: 'Client', key: `edge:peer:s-0003:${name(13)}` })).toBeDefined()
-    expect(await ui.find({ type: 'Client', key: `edge:peer:s-0003:${name(0)}` })).toBeUndefined()
-    expect(await ui.find({ type: 'Client', key: `edge:peer:s-0003:${name(1)}` })).toBeUndefined()
+    expect(await edgeOn(ui, `e:peer:s-0003:${name(13)}`)).toBeDefined()
+    expect(await edgeOn(ui, `e:peer:s-0003:${name(0)}`)).toBeUndefined()
+    expect(await edgeOn(ui, `e:peer:s-0003:${name(1)}`)).toBeUndefined()
     await ui.unmount()
   })
 
@@ -1579,12 +1612,12 @@ describe('地図', () => {
     // 人の依頼でないもので次のターンが始まる。記録は残る（R77）が、前のターンの a.ts は流さない
     await $.turn.start({ text: '', turnId: 't2' })
     let ui = await mapView($)
-    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/a.ts' }))?.props.props).toMatchObject({ isLive: false })
+    expect((await edgeOn(ui, 'e:main:/repo/a.ts'))).toMatchObject({ isLive: false })
     await ui.unmount()
     await clock.advance(10)
     await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
     ui = await mapView($)
-    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/a.ts' }))?.props.props).toMatchObject({ isLive: true })
+    expect((await edgeOn(ui, 'e:main:/repo/a.ts'))).toMatchObject({ isLive: true })
     await ui.unmount()
   })
 
@@ -1605,25 +1638,25 @@ describe('地図', () => {
     await start($)
     await clock.settle()
     await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
-    const peerEdge = 'edge:peer:s-0002:/repo/README.md'
+    const peerEdge = 'e:peer:s-0002:/repo/README.md'
     let ui = await mapView($, 90)
     // R66: 読み込み直後の 1 回目に見つけたものは光らせない
-    expect((await ui.find({ type: 'Client', key: peerEdge }))?.props.props).toMatchObject({ isFresh: false })
-    expect(await ui.find({ type: 'Text', text: /^ セッション 下調べ役/ })).toBeDefined()
+    expect((await edgeOn(ui, peerEdge))).toMatchObject({ isFresh: false })
+    expect((await sceneOf(ui)).nodes.find(n => n.id === 'peer:s-0002')).toMatchObject({ kind: 'session', tag: 'S1', title: '下調べ役' })
     await ui.unmount()
 
     // 2 回目以降に見つけたものは見つけた時刻で記録し、同じ id は数え直さない
     world.files[peerLog] += `${use('tu2', 'Edit', { file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b' })}\n`
     await clock.advance(2000)
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/herdr.ts' }))?.props.props).toMatchObject({ color: 'diffAdded', isFresh: true })
-    expect((await ui.find({ type: 'Client', key: peerEdge }))?.props.props).toMatchObject({ isFresh: false })
+    expect((await edgeOn(ui, 'e:peer:s-0002:/repo/herdr.ts'))).toMatchObject({ kind: 'write', isFresh: true })
+    expect((await edgeOn(ui, peerEdge))).toMatchObject({ isFresh: false })
     await ui.unmount()
 
     // R77: 人の依頼でないもの（サブエージェントの報告など）で始まったターンでは、記録を残す
     await $.turn.start({ text: '', turnId: 't2' })
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/model.ts' })).toBeDefined()
+    expect(await edgeOn(ui, 'e:main:/repo/model.ts')).toBeDefined()
     await ui.unmount()
 
     // R67: サブセッションに人の依頼が来たら、それより前の記録を消す
@@ -1631,7 +1664,7 @@ describe('地図', () => {
     await clock.advance(2000)
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: peerEdge })).toBeUndefined()
-    expect(await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/spec.md' })).toBeDefined()
+    expect(await edgeOn(ui, 'e:peer:s-0002:/repo/spec.md')).toBeDefined()
     await ui.unmount()
 
     // R66・R67: ログを重ねて読み直しても、一度区切った依頼で区切り直さず、記録済みの線を光らせ直さない
@@ -1639,24 +1672,8 @@ describe('地図', () => {
     world.files[peerLog] += `${use('tu4', 'Read', { file_path: '/repo/types.ts' })}\n`
     await clock.advance(2000)
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/spec.md' }))?.props.props).toMatchObject({ isFresh: false })
-    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/types.ts' }))?.props.props).toMatchObject({ isFresh: true })
-    await ui.unmount()
-  })
-
-  test('R74: 欄の内側が 50 桁に満たなければ、ファイルごとの 1 行で出す', async ($, on) => {
-    engine(on)
-    const clock = mock.clock(on)
-    on('tool.call', () => ({ result: {} }))
-    await start($)
-    await clock.settle()
-    await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
-    // 線の Client は文字を持たないので、行の文字は「名前 印 件名」が左端から始まるか、main を中央に寄せた位置から始まるかで見分ける
-    let ui = await mapView($, 53) // 内側 49
-    expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('model.ts  ● main')
-    await ui.unmount()
-    ui = await mapView($, 54) // 内側 50
-    expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('        model.ts  ● main')
+    expect((await edgeOn(ui, 'e:peer:s-0002:/repo/spec.md'))).toMatchObject({ isFresh: false })
+    expect((await edgeOn(ui, 'e:peer:s-0002:/repo/types.ts'))).toMatchObject({ isFresh: true })
     await ui.unmount()
   })
 
@@ -1668,29 +1685,20 @@ describe('地図', () => {
     await start($)
     await clock.settle()
     /** main から見た、そのノードの上下と左右（-1・0・1） */
-    const side = async (text: string) => {
+    const side = async (pick: (n: SceneNode) => boolean) => {
       const ui = await mapView($, 90)
-      const rows: string[] = []
-      for (let i = 0; ; i += 1) {
-        const box = await ui.find({ type: 'Box', key: `map:${i}` })
-        if (box === undefined) break
-        rows.push(box.text)
-      }
+      const sc = await sceneOf(ui)
       await ui.unmount()
-      const at = (t: string) => {
-        const row = rows.findIndex(r => r.includes(t))
-        return { row, col: cellsOf((rows[row] ?? '').slice(0, (rows[row] ?? '').indexOf(t))) }
-      }
-      const m = at('● main')
-      const w = at(text)
-      return [Math.sign(w.row - m.row), Math.sign(w.col - (m.col + 3))]
+      const m = sc.nodes.find(n => n.id === 'main') as SceneNode
+      const w = sc.nodes.find(pick) as SceneNode
+      return [Math.sign(w.row - m.row), Math.sign(w.col - m.col)]
     }
-    const before = await side('Explore 調査')
+    const before = await side(n => n.id === 'a1')
     expect(before).toEqual([-1, 1]) // 先に見えた方が 0（右上）
     withPeer(world, 'blocked') // R51 で、返事待ちのサブセッションが木の先頭に来る
     await clock.advance(2000)
-    expect(await side('Explore 調査')).toEqual(before)
-    expect(await side('セッション')).toEqual([1, -1])
+    expect(await side(n => n.id === 'a1')).toEqual(before)
+    expect(await side(n => n.kind === 'session')).toEqual([1, -1])
   })
 
   test('R76: 地図を出している間も、エージェントの一覧と直近のツールは取り続ける', async ($, on) => {
@@ -1707,7 +1715,7 @@ describe('地図', () => {
     await clock.advance(2000)
     expect(world.agentLists).toBe(before + 1)
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Client', key: 'map-spin:a1' })).toBeDefined()
+    expect((await ui.find({ type: 'Client', key: 'graph' }))?.props.props).toMatchObject({ nodes: expect.arrayContaining([expect.objectContaining({ id: 'a1', radius: 2.2 })]) })
     await ui.press({ key: 'view:tree' })
     expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('Bash  ls'))).toBe(true)
     await ui.unmount()

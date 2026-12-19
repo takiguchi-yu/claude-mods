@@ -40,8 +40,9 @@ import {
   hms,
 } from './model'
 import type { Look, PeerRow } from './model'
-import { addTouch, assignSlots, drawMap, isHumanAsk, MAX_MAP_AGENTS, touchOf, TRUNK_MS } from './map'
+import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, TRUNK_MS } from './map'
 import type { MapNode, Part } from './map'
+import { buildScene } from './scene'
 import { bodyOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
 const PANE = 'work-pane'
@@ -547,6 +548,10 @@ export const register: Register = on => {
       id: MAIN,
       mark: { kind: 'text', text: '●', color: 'claude' },
       label: 'main',
+      kind: 'main',
+      title: 'このセッション',
+      word: startedTurn !== null ? '稼働中' : '入力待ち',
+      detail: rows[0]?.tool ?? '',
       isRunning: startedTurn !== null,
       ...(startedTurn === null ? {} : { since: startedTurn }),
       touches: allTouches[MAIN] ?? [],
@@ -560,6 +565,13 @@ export const register: Register = on => {
             id: key,
             mark: pl.isSpinning ? { kind: 'spin' } : { kind: 'text', text: pl.mark, color: pl.color },
             label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
+            kind: 'session',
+            title: r.peer.title === '' ? r.peer.id : r.peer.title,
+            word: pl.word,
+            detail: Object.values(peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[key] ?? null) ?? {})
+              .filter(x => x !== null)
+              .join(' · '),
+            isDim: !pl.isSpinning && r.peer.status !== 'blocked', // R113: 止まったものは dim
             since: r.peer.since, // R106: 稼働中になったのを見つけた時刻（R52 の経過の起点）
             touches: allTouches[key] ?? [],
           },
@@ -572,6 +584,10 @@ export const register: Register = on => {
           id: r.id,
           mark: mark === '' ? { kind: 'spin' } : { kind: 'text', text: mark, color: mark === '✓' ? 'success' : 'error' },
           label: r.label,
+          kind: 'agent',
+          type: r.label.split(' ')[0] ?? '',
+          word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
+          detail: r.tool ?? '',
           isDim: mark !== '',
           touches: allTouches[r.id] ?? [],
         },
@@ -582,46 +598,40 @@ export const register: Register = on => {
       mapSlots,
       otherNodes.slice(0, MAX_MAP_AGENTS).map(n => n.id),
     )
-    // R104: 幹の点は、描いた時刻のコマから始めて、あとから描き始めた線とも位置をそろえる
-    const trunkFrame = Math.floor(now / TRUNK_MS)
-    const partOf = (p: Part, j: number) => {
-      if (p.kind === 'spin') return spinner(p.key)
-      if (p.kind === 'edge')
-        return Client !== null ? (
-          <Client
-            key={p.key}
-            module="./glow.tsx"
-            props={{ text: p.text, color: p.color, at: p.at, isFresh: p.isFresh, isLive: p.isLive, frame: trunkFrame, idx: p.idx, length: p.length, flow: p.flow }}
-          />
-        ) : (
-          <Text key={`e${j}`} color={p.color}>
-            {p.text}
-          </Text>
-        )
-      // R105: Client の無い画面では点を流さず線だけ
-      if (p.kind === 'trunk')
-        return Client !== null ? (
-          <Client key={p.key} module="./trunk.tsx" props={{ text: p.text, idx: p.idx, frame: trunkFrame }} />
-        ) : (
-          <Text key={`k${j}`} color="subtle">
-            {p.text}
-          </Text>
-        )
-      return (
+    // R68〜R73・R103〜R119: 点字の図は Client 1 つが描き、選択とマウスを受ける。Client の無い画面はファイルごとの 1 行（R74）
+    const partOf = (p: Part, j: number) =>
+      p.kind === 'spin' ? (
+        spinner(p.key)
+      ) : (
         <Text key={`t${j}`} color={p.color} dimColor={p.isDim}>
           {p.text}
         </Text>
       )
-    }
-    const mapBody = (
-      <Box flexDirection="column">
-        {drawMap(mainNode, otherNodes, inner, now, mapSlots).map((parts, i) => (
-          <Box flexDirection="row" key={`map:${i}`}>
-            {parts.map(partOf)}
-          </Box>
-        ))}
-      </Box>
-    )
+    const mapBody =
+      Client !== null ? (
+        <Client
+          key="graph"
+          module="./graph.tsx"
+          props={buildScene(
+            mainNode,
+            otherNodes,
+            inner,
+            now,
+            mapSlots,
+            state.kind === 'files' ? { root: state.root, files: state.files } : null,
+            // R104: 流し続ける点のコマは、描いた時刻のコマから数える
+            Math.floor(now / TRUNK_MS),
+          )}
+        />
+      ) : (
+        <Box flexDirection="column">
+          {drawList(mainNode, otherNodes, inner).map((parts, i) => (
+            <Box flexDirection="row" key={`map:${i}`}>
+              {parts.map(partOf)}
+            </Box>
+          ))}
+        </Box>
+      )
 
     const others = rows.length - 1 + subs.length
     // ---- 欄の切り替え（R85〜R87・R90）: 選んだ欄のボタンを強調し、ほかは控えめにする ----
