@@ -119,7 +119,7 @@ export function tree(
   return rows
 }
 
-/** main の新しいターンで外す id（R14）: いま終わっているものを足す */
+/** 人の次の依頼で始まる main のターンで外す id（R14）: いま終わっているものを足す */
 export function hideFinished(hidden: readonly string[], agents: readonly AgentSnap[]): string[] {
   const more = agents.filter(a => isFinished(a.status) && !hidden.includes(a.id)).map(a => a.id)
   return [...hidden, ...more]

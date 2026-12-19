@@ -232,7 +232,8 @@ describe('エージェントの表示', () => {
     expect(shown.some(t => t.includes('⚒1  Read  vcs.ts'))).toBe(true)
   })
 
-  test('R13・R14: 終わったものに ✓ を付け、main の次のターンで外す', async ($, on) => {
+  // R14 の「人の依頼のあとのターンで外す」流れはテスト不能（R65 と同じ理由）。外す対象の計算は model.test.ts の R14 で確かめる
+  test('R13・R78: 終わったものに ✓ を付け、人の依頼でないもので始まった main のターンでは外さない', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on)
     on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -242,9 +243,9 @@ describe('エージェントの表示', () => {
     let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
     await ui.unmount()
-    await $.turn.start({ text: 'next', turnId: 't2' })
+    await $.turn.start({ text: '', turnId: 't2' }) // サブエージェントの報告などで始まったターン
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Client', key: 'done:a1' })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
     await ui.unmount()
   })
 

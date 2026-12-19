@@ -163,23 +163,21 @@ export const register: Register = on => {
     return ran
   }).catch(($, e, next) => next(e)) // 見ているだけなので、記録に失敗しても呼び出しはそのまま通す
 
-  // R14: main の新しいターンで、終わったエージェントを木から外す
-  // R65: 人が送った依頼を覚えておき、それで始まる main のターンで地図の記録を区切る
+  // R14・R65: 人が送った依頼を覚えておき、それで始まる main のターンで、終わったエージェントを外し地図の記録を区切る
   on('prompt.submit', async ($, e, next) => {
     if (isHumanAsk(e.origin.kind)) asked = true
     return next(e)
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) {
+    // R14・R65・R77・R78: 人の依頼で始まった main のターンだけ、終わったエージェントを外し、main とサブエージェントの記録を消す。
+    // サブエージェントの報告や通知で始まったターンでは残す（報告は main のターンを新しく始めるため、ここで外すと
+    // 報告が届いた瞬間に、そのエージェントが触ったファイルごと見えなくなる）。サブセッションの記録は、そのログの依頼で区切る（R67）
+    if (e.agentId === undefined && asked) {
+      asked = false
       const now = await read($, agents)
       await update($, hidden, list => hideFinished(list, now))
-      // R65・R77: 人の依頼で始まったターンだけ、main とサブエージェントの記録を消す（報告・通知で始まったターンでは残す）。
-      // サブセッションの記録は、そのログの依頼で区切る（R67）
-      if (asked) {
-        asked = false
-        await update($, touches, all => Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('peer:'))))
-      }
+      await update($, touches, all => Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('peer:'))))
     }
     return next(e)
   })
