@@ -16,6 +16,11 @@
       "name": "colorful-body",
       "source": "./colorful-body",
       "description": "Draws assistant replies in glow's style: colored headings, inline code, bullets and tables."
+    },
+    {
+      "name": "work-pane",
+      "source": "./work-pane",
+      "description": "A pane beside the chat with this session's tasks (now, next, done), its agent tree and a summary of the diff."
     }
   ]
 }

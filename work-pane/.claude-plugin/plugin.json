@@ -1,0 +1,6 @@
+{
+  "name": "work-pane",
+  "version": "0.1.0",
+  "description": "A pane beside the chat with this session's tasks (now, next, done), its agent tree and a summary of the diff.",
+  "types": "./types/index.d.ts"
+}
