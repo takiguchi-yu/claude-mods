@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { AgentRow } from '../hooks/model'
-import { ago, hms, isAtRest, peerLook, tokens, usageText, withPeers } from '../hooks/model'
+import { ago, costText, hms, isAtRest, peerLook, tokens, withPeers } from '../hooks/model'
 import { herdrResult, nextPeers, parseAgents, sameTab } from '../hooks/herdr'
 import { cleanLine, FIRST_READ, lastToolOf, linesOf, OVERLAP, projectDirOf, scan, Transcript } from '../hooks/transcript'
 import type { Peer } from '../types'
@@ -56,9 +56,9 @@ describe('サブセッションと状況の見せ方', () => {
     expect([tokens(999), tokens(31_400), tokens(2_340_000)]).toEqual(['999', '31k', '2.3M'])
   })
 
-  test('R38・R39: 費用は $ と小数 2 桁、使用率は整数の %、取れなければ —', () => {
-    expect(usageText(4.125, 37.6)).toBe('$4.13 · 文脈 38%')
-    expect(usageText(null, null)).toBe('— · 文脈 —')
+  test('R38・R39: 費用は $ と小数 2 桁、取れなければ —', () => {
+    expect(costText(4.125)).toBe('$4.13')
+    expect(costText(null)).toBe('—')
   })
 
   test('R51: main の子を、返事待ちのサブセッション → サブエージェント → それ以外の順に並べる', () => {

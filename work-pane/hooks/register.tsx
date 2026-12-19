@@ -34,7 +34,7 @@ import {
   tokens,
   tree,
   updated,
-  usageText,
+  costText,
   withPeers,
   ago,
   hms,
@@ -512,15 +512,26 @@ export const register: Register = on => {
           refreshDiff($)
         }}
       >
-        {which === 'head' ? 'HEAD 比' : 'mainline 比'}
+        {which === 'head' ? 'vs HEAD' : 'vs main'}
       </Button>
     )
 
     // ---- 地図（R60〜R75） ----
-    const viewToggle = (
-      <Button key="view" hotkey="m" onPress={async () => void (await update($, paneView, v => (v === 'tree' ? 'map' : 'tree')))}>
-        {shownView === 'tree' ? '地図' : '木'}
+    // R60: 木（ツリー）と地図（グラフ）のボタンを並べ、出している方を強調する。キー m はもう一方に付け、押すたびに入れ替わるようにする
+    const viewButton = (id: PaneView, label: string) => (
+      <Button
+        key={`view:${id}`}
+        {...(id === shownView ? { variant: 'primary' as const } : { dimColor: true, hotkey: 'm' })}
+        onPress={async () => void (await update($, paneView, () => id))}
+      >
+        {label}
       </Button>
+    )
+    const viewToggle = (
+      <Box flexDirection="row" gap={1}>
+        {viewButton('tree', 'ツリー')}
+        {viewButton('map', 'グラフ')}
+      </Box>
     )
     const mainNode: MapNode = { id: MAIN, mark: { kind: 'text', text: '●', color: 'claude' }, label: 'main', touches: allTouches[MAIN] ?? [] }
     const otherNodes: MapNode[] = withPeers(rows, subs).flatMap((r): MapNode[] => {
@@ -632,7 +643,7 @@ export const register: Register = on => {
             )
     return (
       <Box flexDirection="column">
-        {card('状況', <Text dimColor>{usageText(used.usd, used.percent)}</Text>, statusBody)}
+        {card('状況', <Text dimColor>{costText(used.usd)}</Text>, statusBody)}
         {tabs}
         {selected}
       </Box>

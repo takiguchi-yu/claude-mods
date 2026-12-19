@@ -354,7 +354,7 @@ describe('差分の表示', () => {
     expect(world.diffs.length).toBe(before + 2)
   })
 
-  test('R17: ボタンで HEAD 比と mainline 比を切り替える', async ($, on) => {
+  test('R17: ボタンで vs HEAD と vs main（既定のブランチ）を切り替える', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on)
     await start($)
@@ -364,7 +364,7 @@ describe('差分の表示', () => {
     await ui.press({ key: 'base' })
     await clock.settle()
     expect(world.diffs.at(-1)?.base).toBe('default')
-    expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('mainline 比')
+    expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('vs main')
     await ui.unmount()
   })
 
@@ -437,7 +437,7 @@ describe('再読み込み', () => {
     await ui.press({ key: 'tab:tasks' })
     expect(await ui.find({ type: 'Client', key: 'task:1' })).toBeDefined()
     await ui.press({ key: 'tab:diff' })
-    expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('mainline 比')
+    expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('vs main')
     await ui.unmount()
   })
 })
@@ -469,11 +469,11 @@ describe('見た目と動き', () => {
     expect(cards).toHaveLength(2)
     expect(cards.every(b => b.props.borderColor === 'subtle')).toBe(true)
     expect(await ui.find({ type: 'Text', text: /^ 1 体$/ })).toBeDefined()
-    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('地図') // R60
+    expect((await ui.find({ type: 'Button', key: 'view:map' }))?.text).toBe('グラフ') // R60
     await ui.press({ key: 'tab:tasks' })
     expect((await ui.find({ type: 'Text', text: /^0\/2$/ }))?.props.dimColor).toBe(true)
     await ui.press({ key: 'tab:diff' })
-    expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('HEAD 比')
+    expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('vs HEAD')
     await ui.unmount()
   })
 
@@ -716,9 +716,9 @@ describe('欄の切り替え', () => {
     await start($)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect([await ui.find({ type: 'Button', key: 'view' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual(['m', undefined])
+    expect([await ui.find({ type: 'Button', key: 'view:map' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual(['m', undefined])
     await ui.press({ key: 'tab:diff' })
-    expect([await ui.find({ type: 'Button', key: 'view' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual([undefined, 'b'])
+    expect([await ui.find({ type: 'Button', key: 'view:map' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual([undefined, 'b'])
     await ui.unmount()
   })
 })
@@ -875,13 +875,15 @@ describe('状況', () => {
     expect(shown.some(t => t.includes('返事待ち'))).toBe(false)
   })
 
-  test('R38: 見出しの右に費用とコンテキストの使用率を出す', async ($, on) => {
+  test('R33・R38: 見出しの右に費用だけを出し、コンテキストの使用率は出さない', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     world.usage = { cost: { usd: 4.125 }, context: { window: 200000, percent: 37.6 } }
     await start($)
     await clock.settle()
-    expect(await texts($)).toContain('$4.13 · 文脈 38%')
+    const shown = await texts($)
+    expect(shown).toContain('$4.13')
+    expect(shown.some(t => t.includes('38%'))).toBe(false)
   })
 
   test('R39: 使用量が取れなければ — で出す', async ($, on) => {
@@ -890,7 +892,7 @@ describe('状況', () => {
     world.usage = new Error('取れない')
     await start($)
     await clock.settle()
-    expect(await texts($)).toContain('— · 文脈 —')
+    expect(await texts($)).toContain('—')
   })
 
   test('R40: サブセッションのログの末尾 1 MiB の始まりが文字の途中に当たっても、ずらして読み直す', async ($, on) => {
@@ -1251,29 +1253,40 @@ const asked = (id: string, text: string) => JSON.stringify({ type: 'user', uuid:
 /** 欄を地図に切り替えた画面を開く */
 async function mapView($: Engine, bodyColumns: number = PANE.props.bodyColumns) {
   const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface: 'terminal' })
-  if ((await ui.find({ type: 'Button', key: 'view' }))?.text === '地図') await ui.press({ key: 'view' })
+  if ((await ui.find({ type: 'Button', key: 'view:map' }))?.props.variant !== 'primary') await ui.press({ key: 'view:map' })
   return ui
 }
 
 describe('地図', () => {
-  test('R60・R61・R62: 既定は木。m のボタンで地図と木を切り替え、選んだ方を覚える', async ($, on) => {
+  test('R60・R61・R62: 既定はツリー。ツリーとグラフのボタンを並べて出している方を強調し、m で入れ替え、選んだ方を覚える', async ($, on) => {
     engine(on)
     const clock = mock.clock(on)
     await start($)
     await clock.settle()
     let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const button = await ui.find({ type: 'Button', key: 'view' })
-    expect(button?.text).toBe('地図')
-    expect(button?.props.hotkey).toBe('m')
+    const look = async () =>
+      Promise.all(['view:tree', 'view:map'].map(async key => {
+        const b = await ui.find({ type: 'Button', key })
+        return [b?.text, b?.props.variant ?? null, b?.props.hotkey ?? null]
+      }))
+    expect(await look()).toEqual([
+      ['ツリー', 'primary', null],
+      ['グラフ', null, 'm'], // キー m は出していない方に付く
+    ])
     expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません' })).toBeUndefined()
-    await ui.press({ key: 'view' })
-    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('木')
+    await ui.press({ key: 'view:map' })
+    expect(await look()).toEqual([
+      ['ツリー', null, 'm'],
+      ['グラフ', 'primary', null],
+    ])
     expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません' })).toBeDefined()
+    await ui.press({ key: 'view:map' }) // 出している方を押しても変わらない
+    expect((await look())[1]?.[1]).toBe('primary')
     await ui.unmount()
-    ui = await $.ui.mount({ ...PANE, surface: 'terminal' }) // R61: 開き直しても地図のまま
-    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('木')
-    await ui.press({ key: 'view' })
-    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('地図')
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' }) // R61: 開き直してもグラフのまま
+    expect((await look())[1]?.[1]).toBe('primary')
+    await ui.press({ key: 'view:tree' })
+    expect((await look())[0]?.[1]).toBe('primary')
     await ui.unmount()
   })
 
@@ -1372,7 +1385,7 @@ describe('地図', () => {
     expect(await dots()).toEqual([])
     await ui.unmount()
     const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
-    if ((await plain.find({ type: 'Button', key: 'view' }))?.text === '地図') await plain.press({ key: 'view' })
+    if ((await plain.find({ type: 'Button', key: 'view:map' }))?.props.variant !== 'primary') await plain.press({ key: 'view:map' })
     expect(await plain.find({ type: 'Client' })).toBeUndefined()
     expect(await plain.find({ type: 'Text', text: '•' })).toBeUndefined()
     await plain.unmount()
@@ -1498,7 +1511,7 @@ describe('地図', () => {
     expect(world.agentLists).toBe(before + 1)
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: 'map-spin:a1' })).toBeDefined()
-    await ui.press({ key: 'view' })
+    await ui.press({ key: 'view:tree' })
     expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('Bash  ls'))).toBe(true)
     await ui.unmount()
   })

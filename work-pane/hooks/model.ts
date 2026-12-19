@@ -346,11 +346,9 @@ export function tokens(n: number): string {
   return String(n)
 }
 
-/** 費用とコンテキストの使用率（R38・R39）。取れなければ — */
-export function usageText(usd: number | null, percent: number | null): string {
-  const cost = usd === null ? '—' : `$${usd.toFixed(2)}`
-  const ctx = percent === null ? '—' : `${Math.round(percent)}%`
-  return `${cost} · 文脈 ${ctx}`
+/** 費用（R38・R39）。取れなければ —。コンテキストの使用率は状態行に出ているので出さない（R33） */
+export function costText(usd: number | null): string {
+  return usd === null ? '—' : `$${usd.toFixed(2)}`
 }
 
 /** サブセッションの行。main の子として木に入る（R49） */
