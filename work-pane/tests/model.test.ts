@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { AgentSnap, DiffFile, Task } from '../types'
-import { approach, brief, cellsOf, created, fillBar, fit, FLASH_MS, GROW_MS, hideFinished, isFresh, newlyFinished, ratioBar, SPINNER, summarize, taskView, tree, updated } from '../hooks/model'
+import { approach, brief, cellsOf, created, fillBar, fit, FLASH_MS, GROW_MS, hideFinished, isFresh, keepDropped, newlyFinished, ratioBar, SPINNER, summarize, taskView, tree, updated } from '../hooks/model'
 
 const task = (id: string, status: Task['status'] = 'pending', subject = `t${id}`): Task => ({ id, subject, status })
 const agent = (id: string, status = 'running', parentId?: string): AgentSnap => ({
@@ -86,6 +86,19 @@ describe('エージェントの木', () => {
     expect(tree([agent('b', 'running', 'gone')], {}, []).map(r => [r.id, r.depth])).toEqual([
       ['main', 0],
       ['b', 1],
+    ])
+  })
+
+  test('R82・R83: 一覧から消えたもののうち、前回終わっていて外していないものだけを前回の位置に残し、新しいものは後ろに足す', () => {
+    const prev = [agent('run', 'running'), agent('done', 'completed'), agent('stay', 'running'), agent('gone', 'failed'), agent('cut', 'killed')]
+    const next = [agent('new', 'running'), agent('stay', 'completed')]
+    const merged = keepDropped(prev, next, ['gone'])
+    // run は動いていたまま消えたので外す（R83）。gone は外し済み。done・cut は前回の記録のまま残す（R82）
+    expect(merged.map(a => [a.id, a.status])).toEqual([
+      ['done', 'completed'],
+      ['stay', 'completed'],
+      ['cut', 'killed'],
+      ['new', 'running'],
     ])
   })
 

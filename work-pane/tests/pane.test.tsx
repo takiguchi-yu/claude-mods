@@ -249,6 +249,56 @@ describe('エージェントの表示', () => {
     await ui.unmount()
   })
 
+  test('R82: 終わったサブエージェントが一覧から消えても、木と地図に ✓ とそのファイルを出し続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', () => ({ result: {} }))
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/herdr.ts', agentId: 'a1' })
+    world.agents = [agentInfo('completed')]
+    await clock.advance(2000)
+    world.agents = [] // エンジンがバックグラウンドのサブエージェントを一覧から外した
+    await clock.advance(4000)
+    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
+    await ui.unmount()
+    ui = await mapView($, 90)
+    expect(await ui.find({ type: 'Client', key: 'edge:a1:/repo/herdr.ts' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('R82: 一覧から消えて残しているものは、mod を読み直しても出し続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    world.agents = []
+    const kept = { id: 'a1', type: 'Explore', description: '調査', status: 'completed', startTime: 0, tokenCount: 0 }
+    // 前の読み込みで置いた記録は、最初の 1 回だけ返す。それ以後は、この読み込みで書いた値を読む
+    let isFirst = true
+    on('state.get', (_, e, next) => {
+      if (e.key !== 'agents' || !isFirst) return next(e)
+      isFirst = false
+      return { value: { value: { shape: 'agents-2', value: [kept] }, version: 1 } }
+    })
+    await start($)
+    await clock.advance(2000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^✓ Explore 調査$/, in: 'done:a1' }))?.text).toBe('✓ Explore 調査')
+    await ui.unmount()
+  })
+
+  test('R83: 動いていたサブエージェントが一覧から消えたら、木から外す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    world.agents = []
+    await clock.advance(2000)
+    expect((await texts($)).some(t => t.includes('Explore 調査'))).toBe(false)
+  })
+
   test('R15: 一覧が読めなければ前回の木を出し続ける', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on)
@@ -549,49 +599,29 @@ const herdrList = (agents: [string, string, string, string?, string?][]) => ({
   }),
 })
 
+/** サブセッション s-0002 のログの置き場（ROOT の -repo の下） */
+const PEER_LOG = `${ROOT}/-repo/s-0002.jsonl`
+/** このセッションと、同じタブのサブセッション s-0002 を herdr の一覧に置く */
+function withPeer(world: ReturnType<typeof engine>, status = 'working') {
+  world.dirs[ROOT] = [{ name: '-repo', kind: 'dir' }]
+  world.herdr = herdrList([
+    ['self-0001', 'tA', 'working'],
+    ['s-0002', 'tA', status],
+  ])
+}
+
 describe('状況', () => {
-  test('R33・R35・R36: 始まったときの状態で初期化し、稼働中は印と変わってからの経過を出す', async ($, on) => {
+  test('R33: このセッションの状態と直近の一文は出さず、返事待ちのサブセッションが無ければ見出しだけにする', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     world.info = { transcriptPath: LOG, state: { status: 'busy' } }
+    world.files[LOG] = `${said('m1', 'テストを流します', T0)}\n`
     await start($)
     await clock.settle()
-    await clock.advance(65_000)
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Client', key: 'status' })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: / 稼働中 /, in: undefined }))?.props.color).toBe('claude')
-    expect((await ui.find({ type: 'Text', in: 'status-clock' }))?.text).toBe('1:05')
-    await ui.unmount()
-  })
-
-  test('R34・R36: 質問待ち・許可待ち・ほかの返事待ちを ◆ と permission の色で出し、入力待ちは ○', async ($, on) => {
-    engine(on)
-    const clock = mock.clock(on, { now: T0 })
-    on('session.state', (_, e) => ({ status: e.status }))
-    await start($)
-    const word = async () => {
-      await clock.settle()
-      const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-      const w = await ui.find({ type: 'Text', text: /待ち/ })
-      const mark = await ui.find({ type: 'Text', text: /^[◆○]$/ })
-      await ui.unmount()
-      return [w?.text.trim(), w?.props.color, mark?.text, mark?.props.color]
-    }
-    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
-    expect(await word()).toEqual(['質問待ち', 'permission', '◆', 'permission'])
-    await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-    expect(await word()).toEqual(['許可待ち', 'permission', '◆', 'permission'])
-    await $.session.state({ status: 'waiting', waitingFor: 'dialog open' })
-    expect(await word()).toEqual(['返事待ち', 'permission', '◆', 'permission'])
-    await $.session.state({ status: 'idle' })
-    expect(await word()).toEqual(['入力待ち', undefined, '○', 'subtle'])
-  })
-
-  test('R37: 状態をまだ受け取っていなければ「—」', async ($, on) => {
-    engine(on)
-    mock.clock(on, { now: T0 })
-    await start($)
-    expect((await texts($)).some(t => t.includes('—'))).toBe(true)
+    const shown = await texts($)
+    expect(shown.some(t => /稼働中|入力待ち|質問待ち/.test(t))).toBe(false)
+    expect(shown).not.toContain('テストを流します')
+    expect(shown.some(t => t.includes('返事待ち'))).toBe(false)
   })
 
   test('R38: 見出しの右に費用とコンテキストの使用率を出す', async ($, on) => {
@@ -612,30 +642,11 @@ describe('状況', () => {
     expect(await texts($)).toContain('— · 文脈 —')
   })
 
-  test('R40・R41: 作業中は最後の text の最後の行、入力待ちは最後のメッセージの最初の行を、経過付きで出す', async ($, on) => {
-    const world = engine(on)
-    const clock = mock.clock(on, { now: T0 })
-    on('session.state', (_, e) => ({ status: e.status }))
-    world.info = { transcriptPath: LOG, state: { status: 'busy' } }
-    world.files[LOG] = [said('m1', '# 結論を先に書きます\n- 補足', T0 - 12_000), said('m1', 'テストを流します', T0 - 12_000)].join('\n') + '\n'
-    await start($)
-    await clock.settle()
-    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: 'テストを流します' })).toBeDefined()
-    expect((await ui.find({ type: 'Text', in: 'said-clock' }))?.text).toBe(' · 12 秒前')
-    await ui.unmount()
-    await $.session.state({ status: 'idle' })
-    await clock.settle()
-    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: '結論を先に書きます' })).toBeDefined()
-    await ui.unmount()
-  })
-
-  test('R40: 末尾 1 MiB の始まりが文字の途中に当たっても、ずらして読み直す', async ($, on) => {
+  test('R40: サブセッションのログの末尾 1 MiB の始まりが文字の途中に当たっても、ずらして読み直す', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     world.isStrict = true
-    world.info = { transcriptPath: LOG, state: { status: 'busy' } }
+    withPeer(world)
     const tail = `${said('m1', '長いログの最後', T0)}\n`
     // 読み始め（大きさ - 1 MiB）が「あ」の 2 バイト目に当たるよう、先頭の詰め物を選ぶ
     const body = (pad: number) => `${' '.repeat(pad)}{"x":"${'あ'.repeat(400_000)}"}\n${tail}`
@@ -644,42 +655,33 @@ describe('状況', () => {
       return (start - (pad + 6)) % 3 === 1
     }
     const all = bytes(body([0, 1, 2].find(lands) ?? 0))
-    world.files[LOG] = decode(all, true)
+    world.files[PEER_LOG] = decode(all, true)
     expect(() => decode(all.subarray(all.length - (1 << 20)), true)).toThrow() // 前提: ずらさずに読むと失敗する
     await start($)
     await clock.settle()
-    expect(await texts($)).toContain('長いログの最後')
+    expect((await texts($)).some(t => t.endsWith('長いログの最後'))).toBe(true)
   })
 
-  test('R42: ログが読めなくなっても前の一文を出し続け、一度も無ければ 2 行目を出さない', async ($, on) => {
+  test('R42: サブセッションのログが読めなくなっても、前の一文を出し続ける', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
-    world.info = { transcriptPath: LOG, state: { status: 'busy' } }
+    withPeer(world)
+    world.files[PEER_LOG] = `${said('m1', '前の一文', T0)}\n`
     await start($)
     await clock.settle()
-    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Client', key: 'said-clock' })).toBeUndefined()
-    await ui.unmount()
-    world.files[LOG] = `${said('m1', '前の一文', T0)}\n`
+    delete world.files[PEER_LOG]
     await clock.advance(2000)
-    delete world.files[LOG]
-    await clock.advance(2000)
-    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: '前の一文' })).toBeDefined()
-    await ui.unmount()
+    expect(await texts($)).toContain(' · 前の一文')
   })
 
-  test('R43: 返事待ちのサブセッションがあれば、状況の 1 行目に数を permission の色で添える', async ($, on) => {
+  test('R43: 返事待ちのサブセッションがあれば、状況の欄に ◆ と数を permission の色で出す', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
-    world.herdr = herdrList([
-      ['self-0001', 'tA', 'working'],
-      ['s-0002', 'tA', 'blocked'],
-    ])
+    withPeer(world, 'blocked')
     await start($)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await ui.find({ type: 'Text', text: '  サブ 1 件 返事待ち' }))?.props.color).toBe('permission')
+    expect((await ui.find({ type: 'Text', text: '◆ サブ 1 件 返事待ち' }))?.props.color).toBe('permission')
     await ui.unmount()
   })
 })
@@ -861,13 +863,13 @@ describe('時計と引き継ぎ', () => {
   test('R57: 経過は描画の時計で 1 秒ごとに進む', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
-    world.info = { transcriptPath: LOG, state: { status: 'busy' } }
+    withPeer(world)
     await start($)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await ui.find({ type: 'Text', in: 'status-clock' }))?.text).toBe('0:00')
+    expect((await ui.find({ type: 'Text', in: 'peer-clock:s-0002' }))?.text).toBe('0:00')
     await ui.advance(3000)
-    expect((await ui.find({ type: 'Text', in: 'status-clock' }))?.text).toBe('0:03')
+    expect((await ui.find({ type: 'Text', in: 'peer-clock:s-0002' }))?.text).toBe('0:03')
     await ui.unmount()
   })
 
@@ -875,18 +877,18 @@ describe('時計と引き継ぎ', () => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     on('tool.call', () => ({ result: {} }))
-    on('session.state', (_, e) => ({ status: e.status }))
-    world.info = { transcriptPath: LOG, state: { status: 'busy' } }
+    withPeer(world)
     await start($)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const shown = async () => (await ui.find({ type: 'Text', in: 'status-clock' }))?.text
+    const shown = async () => (await ui.find({ type: 'Text', in: 'peer-clock:s-0002' }))?.text
     await ui.advance(3000) // 描画の時計だけが 3 秒進んだ
     expect(await shown()).toBe('0:03')
     await clock.advance(1000) // エンジンの時計は 1 秒
     await $.tool.call({ tool: 'Bash', command: 'ls' }) // 描き直させる（経過は 0:01 で届く）
     expect(await shown()).toBe('0:03')
-    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+    withPeer(world, 'blocked')
+    await clock.advance(1000) // 次の読み取りで状態が変わり、起点が今になる
     expect(await shown()).toBe('0:00')
     await ui.unmount()
   })
@@ -894,7 +896,7 @@ describe('時計と引き継ぎ', () => {
   test('R57: Client の無い画面では、描いた時点の値で出す', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
-    world.info = { transcriptPath: LOG, state: { status: 'busy' } }
+    withPeer(world)
     await start($)
     await clock.settle()
     await clock.advance(7000)
@@ -915,18 +917,19 @@ describe('時計と引き継ぎ', () => {
     expect([world.usageReads, world.herdrRuns]).toEqual([usage, herdr])
   })
 
-  test('R59: 前の読み込みで置いた状態と一文を引き継ぐ', async ($, on) => {
+  test('R59: 前の読み込みで置いた、サブセッションとその一文を引き継ぐ', async ($, on) => {
     engine(on)
     mock.clock(on, { now: T0 })
+    const peer = { id: 's-0002', title: '下調べ役', status: 'blocked', since: T0 }
     on('state.get', (_, e) => {
-      if (e.key === 'session') return { value: { value: { shape: 'session-1', value: { status: 'waiting', waitingFor: 'input needed', since: T0 } }, version: 1 } }
+      if (e.key === 'peers') return { value: { value: { shape: 'peers-1', value: [peer] }, version: 1 } }
       if (e.key === 'words')
-        return { value: { value: { shape: 'words-1', value: { main: { messageId: 'm1', first: '結論', last: 'どちらにしますか', at: T0 } } }, version: 1 } }
+        return { value: { value: { shape: 'words-1', value: { 's-0002': { messageId: 'm1', first: '結論', last: 'どちらにしますか', at: T0 } } }, version: 1 } }
       return { value: { value: undefined, version: 0 } }
     })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: / 質問待ち / })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: 'どちらにしますか' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: '◆ サブ 1 件 返事待ち' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: ' · どちらにしますか' })).toBeDefined()
     await ui.unmount()
   })
 })
@@ -984,8 +987,8 @@ describe('地図', () => {
     await $.tool.call({ tool: 'Edit', file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b', agentId: 'a1' })
     await clock.advance(2000)
     const ui = await mapView($, 90)
-    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/model.ts' }))?.props.props).toMatchObject({ text: '──', color: 'subtle' })
-    expect((await ui.find({ type: 'Client', key: 'edge:a1:/repo/herdr.ts' }))?.props.props).toMatchObject({ text: '━━', color: 'diffAdded' })
+    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/model.ts' }))?.props.props).toMatchObject({ text: '○───', color: 'subtle' })
+    expect((await ui.find({ type: 'Client', key: 'edge:a1:/repo/herdr.ts' }))?.props.props).toMatchObject({ text: '━━━○', color: 'diffAdded' })
     expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/denied.ts' })).toBeUndefined()
     expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/broken.ts' })).toBeUndefined()
     expect((await ui.findAll({ type: 'Client' })).filter(c => c.key?.startsWith('edge:'))).toHaveLength(2)
@@ -1045,7 +1048,7 @@ describe('地図', () => {
     world.files[peerLog] += `${use('tu2', 'Edit', { file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b' })}\n`
     await clock.advance(2000)
     ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/herdr.ts' }))?.props.props).toMatchObject({ text: '━━', isFresh: true })
+    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/herdr.ts' }))?.props.props).toMatchObject({ color: 'diffAdded', isFresh: true })
     expect((await ui.find({ type: 'Client', key: peerEdge }))?.props.props).toMatchObject({ isFresh: false })
     await ui.unmount()
 
@@ -1080,13 +1083,46 @@ describe('地図', () => {
     await start($)
     await clock.settle()
     await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
-    // 線の Client は文字を持たないので、行の文字は「名前 印 件名」と「名前 つなぎ 印 件名」で見分ける
+    // 線の Client は文字を持たないので、行の文字は「名前 印 件名」が左端から始まるか、main を中央に寄せた位置から始まるかで見分ける
     let ui = await mapView($, 53) // 内側 49
     expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('model.ts  ● main')
     await ui.unmount()
     ui = await mapView($, 54) // 内側 50
-    expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('model.ts ─── ● main')
+    expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('        model.ts  ● main')
     await ui.unmount()
+  })
+
+  test('R79: サブセッションが返事待ちになって木の並びが入れ替わっても、地図のエージェントは同じ置き場に残る', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.agents = [agentInfo('running')]
+    withPeer(world)
+    await start($)
+    await clock.settle()
+    /** main から見た、そのノードの上下と左右（-1・0・1） */
+    const side = async (text: string) => {
+      const ui = await mapView($, 90)
+      const rows: string[] = []
+      for (let i = 0; ; i += 1) {
+        const box = await ui.find({ type: 'Box', key: `map:${i}` })
+        if (box === undefined) break
+        rows.push(box.text)
+      }
+      await ui.unmount()
+      const at = (t: string) => {
+        const row = rows.findIndex(r => r.includes(t))
+        return { row, col: cellsOf((rows[row] ?? '').slice(0, (rows[row] ?? '').indexOf(t))) }
+      }
+      const m = at('● main')
+      const w = at(text)
+      return [Math.sign(w.row - m.row), Math.sign(w.col - (m.col + 3))]
+    }
+    const before = await side('Explore 調査')
+    expect(before).toEqual([-1, 1]) // 先に見えた方が 0（右上）
+    withPeer(world, 'blocked') // R51 で、返事待ちのサブセッションが木の先頭に来る
+    await clock.advance(2000)
+    expect(await side('Explore 調査')).toEqual(before)
+    expect(await side('セッション')).toEqual([1, -1])
   })
 
   test('R76: 地図を出している間も、エージェントの一覧と直近のツールは取り続ける', async ($, on) => {

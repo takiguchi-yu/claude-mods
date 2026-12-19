@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, PaneView, Peer, SessionNow, Task, Touch, UsageNow } from '../types'
+import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, PaneView, Peer, Task, Touch, UsageNow } from '../types'
 import { herdrResult, nextPeers, sameTab } from './herdr'
 import type { HerdrResult } from './herdr'
 import {
@@ -14,6 +14,7 @@ import {
   created,
   fit,
   hideFinished,
+  keepDropped,
   isAsking,
   isAtRest,
   isFresh,
@@ -21,7 +22,6 @@ import {
   newlyFinished,
   peerLook,
   ratioBar,
-  sessionLook,
   STILL,
   summarize,
   taskView,
@@ -34,7 +34,7 @@ import {
   hms,
 } from './model'
 import type { Look, PeerRow } from './model'
-import { addTouch, drawMap, isHumanAsk, touchOf } from './map'
+import { addTouch, assignSlots, drawMap, isHumanAsk, MAX_MAP_AGENTS, touchOf } from './map'
 import type { MapNode, Part } from './map'
 import { bodyOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
@@ -55,7 +55,6 @@ const base = atom({ plugin: 'work-pane', key: 'base' } as const, 'head' as DiffB
 const diff = atom({ plugin: 'work-pane', key: 'diff' } as const, { kind: 'pending' } as DiffState, { shape: 'diff-1' })
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
 const doneAt = atom({ plugin: 'work-pane', key: 'doneAt' } as const, {} as Record<string, number>, { shape: 'done-1' })
-const session = atom({ plugin: 'work-pane', key: 'session' } as const, { status: 'unknown', since: 0 } as SessionNow, { shape: 'session-1' })
 const usage = atom({ plugin: 'work-pane', key: 'usage' } as const, { usd: null, percent: null } as UsageNow, { shape: 'usage-1' })
 const words = atom({ plugin: 'work-pane', key: 'words' } as const, {} as Record<string, LastWords>, { shape: 'words-1' })
 const counts = atom({ plugin: 'work-pane', key: 'counts' } as const, {} as Record<string, Counts>, { shape: 'counts-1' })
@@ -76,7 +75,6 @@ let diffAgain = false
 /** このセッションの ID と、ログの置き場（projects の根）。session.start で埋める */
 let selfId: string | null = null
 let logRoot: string | null = null
-let mainLog: Transcript | null = null
 /** サブセッションのログ。見つからなかったものは探した時刻（R56） */
 const peerLogs = new Map<string, Transcript | number>()
 /** サブセッションの作業場所（herdr の cwd）。ログを探す近道に使う */
@@ -89,6 +87,8 @@ let asked = false
 const peerSeen = new Map<string, Set<string>>()
 /** サブセッションごとに、区切りに使った依頼の id（R67: ログを重ねて読み直しても区切り直さない） */
 const peerPrompts = new Map<string, Set<string>>()
+/** 地図のエージェントの置き場（R79）。描くたびに、いなくなったものを外し、新しいものに空きを当てる */
+let mapSlots: ReadonlyMap<string, number> = new Map()
 /** herdr を起動できなかった。再読み込みまで呼ばない（R55） */
 let herdrGone = false
 /** 読み取りが前の周期から続いているもの。重ねて走らせない */
@@ -98,17 +98,10 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: COMMAND, description: '作業のいま（状況・タスク・エージェント・差分）のペインを開閉する' })
-    await learnSession($).catch(() => undefined) // R35。取れなくてもペインは開く
+    await learnSession($).catch(() => undefined) // 取れなくてもペインは開く（サブセッションが見えなくなるだけ）
     await openPane($) // R1
     return started
   })
-
-  // R34: 状態が変わったら、状態・待っている種類・変わった時刻を記録する
-  on('session.state', async ($, e, next) => {
-    const result = await next(e)
-    await setSession($, e.status, e.waitingFor)
-    return result
-  }).catch(($, e, next) => next(e)) // 見ているだけなので、記録に失敗しても状態の通知は止めない
 
   // R45: ステップの始まりを、エージェントごとに数える。流れ（text）には触らない
   on('turn.step', async function* ($, e, next) {
@@ -202,7 +195,6 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const which = await read($, base)
     const state = await read($, diff)
-    const me = await read($, session)
     const used = await read($, usage)
     const said = await read($, words)
     const tally = await read($, counts)
@@ -238,7 +230,7 @@ export const register: Register = on => {
     const markOf = (key: string, look: Look) => (look.isSpinning ? spinner(key) : <Text color={look.color}>{look.mark}</Text>)
 
     // R22: 角丸の枠と、見出しの右端の添え書き
-    const card = (title: string, aside: RenderElement | null, body: RenderElement) => (
+    const card = (title: string, aside: RenderElement | null, body: RenderElement | null) => (
       <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
         <Box flexDirection="row" justifyContent="space-between">
           <Text bold>{title}</Text>
@@ -248,30 +240,14 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ---- 状況（R33〜R43） ----
-    const look = sessionLook(me)
+    // ---- 状況（R33・R38・R43）: このセッションの状態と一文はセッションの画面に出ているので、ここでは出さない ----
     const asking = subs.filter(isAsking).length
-    const mine = said[MAIN]
-    const sentence = mine === undefined ? null : me.status === 'idle' ? mine.first : mine.last // R41
-    const statusBody = (
-      <Box flexDirection="column">
-        <Box flexDirection="row" key="state">
-          {markOf('status', look)}
-          <Text color={look.color === 'subtle' ? undefined : look.color} bold={me.status === 'waiting'}>
-            {' '}
-            {look.word}{' '}
-          </Text>
-          {look.clock === 'none' ? null : clock('status-clock', me.since, look.clock, { isDim: true })}
-          {asking > 0 ? <Text color="permission">{`  サブ ${asking} 件 返事待ち`}</Text> : null}
+    const statusBody =
+      asking > 0 ? (
+        <Box flexDirection="row" key="asking">
+          <Text color="permission">{`◆ サブ ${asking} 件 返事待ち`}</Text>
         </Box>
-        {sentence !== null && mine !== undefined ? (
-          <Box flexDirection="row" key="said">
-            <Text dimColor>{fit(sentence, Math.max(4, inner - 12))}</Text>
-            {clock('said-clock', mine.at, 'ago', { isDim: true, before: ' · ' })}
-          </Box>
-        ) : null}
-      </Box>
-    )
+      ) : null
 
     // ---- タスク（R9・R10・R23・R25・R29） ----
     let taskBody: RenderElement
@@ -476,6 +452,11 @@ export const register: Register = on => {
         },
       ]
     })
+    // R79: 置き場は初めて見えた順で当て、木の並びが入れ替わっても動かさない
+    mapSlots = assignSlots(
+      mapSlots,
+      otherNodes.slice(0, MAX_MAP_AGENTS).map(n => n.id),
+    )
     const partOf = (p: Part, j: number) => {
       if (p.kind === 'spin') return spinner(p.key)
       if (p.kind === 'edge')
@@ -494,7 +475,7 @@ export const register: Register = on => {
     }
     const mapBody = (
       <Box flexDirection="column">
-        {drawMap(mainNode, otherNodes, inner, now).map((parts, i) => (
+        {drawMap(mainNode, otherNodes, inner, now, mapSlots).map((parts, i) => (
           <Box flexDirection="row" key={`map:${i}`}>
             {parts.map(partOf)}
           </Box>
@@ -534,14 +515,13 @@ async function closed($: EngineInterface) {
   polling = null
 }
 
-// R12・R38・R40・R48: 開いている間だけ、2 秒ごとに読み直す（R58）
+// R12・R38・R48: 開いている間だけ、2 秒ごとに読み直す（R58）
 function startPolling($: EngineInterface) {
   polling?.cancel()
   primed = false
   const poll = () => {
     once('agents', () => pollAgents($))
     once('usage', () => pollUsage($))
-    once('words', () => pollWords($))
     once('peers', () => pollPeers($))
   }
   poll()
@@ -573,14 +553,17 @@ async function pollAgents($: EngineInterface) {
     startTime: typeof a.startTime === 'number' ? a.startTime : 0,
     tokenCount: typeof a.tokenCount === 'number' ? a.tokenCount : 0,
   }))
+  // R82・R83: 前回終わっていて一覧から消えたものは、外すまで残す
+  const prev = await read($, agents)
+  const merged = keepDropped(prev, snap, await read($, hidden))
   // R27: 強調の判定に使う時刻を、木を書き換える前に置く（先に木が変わると、強調なしで描かれてしまう）
-  const fresh = primed ? newlyFinished(await read($, agents), snap) : []
+  const fresh = primed ? newlyFinished(prev, merged) : []
   primed = true
   if (fresh.length > 0) {
     const at = await $.clock.now()
     await update($, doneAt, m => ({ ...m, ...Object.fromEntries(fresh.map(id => [id, at])) }))
   }
-  await update($, agents, () => snap)
+  await update($, agents, () => merged)
 }
 
 // R38・R39: 費用とコンテキストの使用率。取れない値は null（— で出す）
@@ -589,12 +572,6 @@ async function pollUsage($: EngineInterface) {
   const next: UsageNow = { usd: u.cost?.usd ?? null, percent: u.context.percent ?? null }
   const now = await read($, usage)
   if (now.usd !== next.usd || now.percent !== next.percent) await update($, usage, () => next)
-}
-
-// R40〜R42: このセッションのログの増えた分から、最後の言葉を取る
-async function pollWords($: EngineInterface) {
-  if (mainLog === null) return
-  await readWords($, MAIN, mainLog)
 }
 
 /** ログの増えた分を読み、最後の言葉を更新する。読んだ本文と、読み込み直後の 1 回目だったかを返す */
@@ -731,23 +708,13 @@ async function peerLog($: EngineInterface, id: string, now: number): Promise<Tra
   return found instanceof Transcript ? found : null
 }
 
-// R35: このセッションの ID・ログの置き場・いまの状態を覚える
+// R48・R53: このセッションの ID と、ログを置くフォルダ（サブセッションのログを探す起点）を覚える
 async function learnSession($: EngineInterface) {
   selfId = await $.session.id()
   const info = await $.session.info()
   const path = info.transcriptPath
   const cut = path.lastIndexOf('/')
   logRoot = cut > 0 ? path.slice(0, path.lastIndexOf('/', cut - 1)) : null
-  mainLog = new Transcript(path)
-  if (info.state !== undefined) await setSession($, info.state.status, info.state.waitingFor)
-}
-
-/** 状態と待っている種類が変わったときだけ、変わった時刻を書き換える（R34） */
-async function setSession($: EngineInterface, status: SessionNow['status'], waitingFor: string | undefined) {
-  const now = await read($, session)
-  if (now.status === status && now.waitingFor === waitingFor) return
-  const at = await $.clock.now()
-  await update($, session, () => (waitingFor === undefined ? { status, since: at } : { status, waitingFor, since: at }))
 }
 
 /** エージェントごとのステップ数・呼び出し数を 1 増やす（R45・R46）。数え損ねても本体の処理は止めない */

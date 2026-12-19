@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { AgentRow } from '../hooks/model'
-import { ago, hms, isAtRest, peerLook, sessionLook, tokens, usageText, withPeers } from '../hooks/model'
+import { ago, hms, isAtRest, peerLook, tokens, usageText, withPeers } from '../hooks/model'
 import { herdrResult, nextPeers, parseAgents, sameTab } from '../hooks/herdr'
 import { cleanLine, FIRST_READ, linesOf, OVERLAP, projectDirOf, scan, Transcript } from '../hooks/transcript'
 import type { Peer } from '../types'
@@ -21,24 +21,7 @@ const agentEntry = (session: string, tab: string, status = 'idle', title = `題 
 })
 const peer = (id: string, status: string, since = 0): Peer => ({ id, title: id, status, since })
 
-describe('状況の見せ方', () => {
-  test('R36: 状態と待っている種類から、印・言葉・経過の出し方を決める（T1〜T5）', () => {
-    const pick = (status: 'busy' | 'waiting' | 'idle', waitingFor?: string) => {
-      const l = sessionLook({ status, since: 0, ...(waitingFor === undefined ? {} : { waitingFor }) })
-      return [l.isSpinning ? 'spin' : l.mark, l.color, l.word, l.clock]
-    }
-    expect(pick('busy')).toEqual(['spin', 'claude', '稼働中', 'elapsed'])
-    expect(pick('waiting', 'input needed')).toEqual(['◆', 'permission', '質問待ち', 'elapsed'])
-    expect(pick('waiting', 'permission prompt')).toEqual(['◆', 'permission', '許可待ち', 'elapsed'])
-    expect(pick('waiting', 'dialog open')).toEqual(['◆', 'permission', '返事待ち', 'elapsed'])
-    expect(pick('idle')).toEqual(['○', 'subtle', '入力待ち', 'ago'])
-  })
-
-  test('R37: 状態をまだ受け取っていなければ「—」', () => {
-    const l = sessionLook({ status: 'unknown', since: 0 })
-    expect([l.word, l.clock]).toEqual(['—', 'none'])
-  })
-
+describe('サブセッションと状況の見せ方', () => {
   test('R50: サブセッションの状態ごとの印・言葉・経過', () => {
     const pick = (s: string) => {
       const l = peerLook(s)
@@ -51,15 +34,15 @@ describe('状況の見せ方', () => {
     expect(pick('unknown')).toEqual(['?', 'subtle', '不明', 'ago'])
   })
 
-  test('R41: main の idle、サブセッションの idle・done を入力待ちとみなす', () => {
-    expect(['idle', 'done', 'busy', 'working', 'waiting', 'blocked'].map(isAtRest)).toEqual([true, true, false, false, false, false])
+  test('R41: サブセッションの idle・done を入力待ちとみなす', () => {
+    expect(['idle', 'done', 'working', 'blocked', 'unknown'].map(isAtRest)).toEqual([true, true, false, false, false])
   })
 
-  test('R36・R44: 経過は m:ss、1 時間を超えたら h:mm:ss', () => {
+  test('R44・R50: 経過は m:ss、1 時間を超えたら h:mm:ss', () => {
     expect([hms(0), hms(65_000), hms(3_599_000), hms(3_661_000)]).toEqual(['0:00', '1:05', '59:59', '1:01:01'])
   })
 
-  test('R33・R36: どれだけ前かは ai-floor と同じ刻み', () => {
+  test('R50: どれだけ前かは ai-floor と同じ刻み', () => {
     expect([ago(9_000), ago(12_000), ago(125_000), ago(7_200_000), ago(172_800_000)]).toEqual([
       'たった今',
       '12 秒前',

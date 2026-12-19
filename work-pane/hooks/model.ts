@@ -1,7 +1,7 @@
 // ペインに出す中身を組み立てる純粋な関数。Claude Code の API は知らない。
 // 仕様は .scratch/work-pane/spec.md（R 番号はそこを指す）。
 
-import type { AgentSnap, DiffFile, Peer, SessionNow, Task, TaskStatus } from '../types'
+import type { AgentSnap, DiffFile, Peer, Task, TaskStatus } from '../types'
 
 export const MAIN = 'main'
 /** 差分の欄に出すファイルの上限（R18） */
@@ -119,6 +119,22 @@ export function tree(
   return rows
 }
 
+/**
+ * 一覧を読み直したときの、木の材料（R82・R83）。前回終わっていて今回の一覧から消えたものは、外す（hidden）まで前回の記録のまま残す。
+ * エンジンはバックグラウンドのサブエージェントを、人の依頼を待たずに一覧から外すため。動いていたまま消えたものは、終わり方が分からないので残さない。
+ * 並びは前回のまま保ち、新しく現れたものを後ろに足す
+ */
+export function keepDropped(prev: readonly AgentSnap[], next: readonly AgentSnap[], hidden: readonly string[]): AgentSnap[] {
+  const latest = new Map(next.map(a => [a.id, a]))
+  const kept = prev.flatMap(a => {
+    const now = latest.get(a.id)
+    if (now !== undefined) return [now]
+    return isFinished(a.status) && !hidden.includes(a.id) ? [a] : []
+  })
+  const known = new Set(prev.map(a => a.id))
+  return [...kept, ...next.filter(a => !known.has(a.id))]
+}
+
 /** 人の次の依頼で始まる main のターンで外す id（R14）: いま終わっているものを足す */
 export function hideFinished(hidden: readonly string[], agents: readonly AgentSnap[]): string[] {
   const more = agents.filter(a => isFinished(a.status) && !hidden.includes(a.id)).map(a => a.id)
@@ -183,26 +199,13 @@ export function isFresh(doneAt: number | undefined, now: number): boolean {
 
 // ---- 状況（R33〜R43・R50・R57） ----
 
-/** 状態の見せ方。clock は経過の出し方（変わってからの m:ss か「N 分前」か、出さないか） */
+/** サブセッションの状態の見せ方。clock は経過の出し方（変わってからの m:ss か「N 分前」か、出さないか） */
 export type Look = {
   mark: string
   color: string
   word: string
   isSpinning: boolean
   clock: 'elapsed' | 'ago' | 'none'
-}
-
-const WAITING_WORD: Readonly<Record<string, string>> = { 'input needed': '質問待ち', 'permission prompt': '許可待ち' }
-
-/** このセッションの状態の見せ方（R36・R37） */
-export function sessionLook(now: SessionNow): Look {
-  if (now.status === 'busy') return { mark: '', color: 'claude', word: '稼働中', isSpinning: true, clock: 'elapsed' }
-  if (now.status === 'waiting') {
-    const word = WAITING_WORD[now.waitingFor ?? ''] ?? '返事待ち'
-    return { mark: '◆', color: 'permission', word, isSpinning: false, clock: 'elapsed' }
-  }
-  if (now.status === 'idle') return { mark: '○', color: 'subtle', word: '入力待ち', isSpinning: false, clock: 'ago' }
-  return { mark: '·', color: 'subtle', word: '—', isSpinning: false, clock: 'none' }
 }
 
 /** サブセッションの状態の見せ方（R50）。status は herdr の agent_status */
@@ -219,12 +222,12 @@ export function isAsking(peer: Peer): boolean {
   return peer.status === 'blocked'
 }
 
-/** 入力待ちなら最初の行、それ以外は最後の行を出す（R41）。main は idle、サブセッションは idle・done が入力待ち */
+/** 入力待ちなら最初の行、それ以外は最後の行を出す（R41）。サブセッションは idle・done が入力待ち */
 export function isAtRest(status: string): boolean {
   return status === 'idle' || status === 'done'
 }
 
-/** 経過を m:ss（1 時間を超えたら h:mm:ss）で（R36・R44） */
+/** 経過を m:ss（1 時間を超えたら h:mm:ss）で（R44・R50） */
 export function hms(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000))
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -232,7 +235,7 @@ export function hms(ms: number): string {
   return `${Math.floor(sec / 3600)}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`
 }
 
-/** どれだけ前か（R36・R33）。ai-floor の ago() と同じ刻み */
+/** どれだけ前か（R50）。ai-floor の ago() と同じ刻み */
 export function ago(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000))
   if (sec < 10) return 'たった今'
