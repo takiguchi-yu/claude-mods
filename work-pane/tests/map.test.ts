@@ -143,7 +143,7 @@ describe('地図の並べ方', () => {
     expect(shown).toContain(' README.md')
   })
 
-  test('R71: ファイルは新しい順に全体で 12 個、エージェントは 6 体まで出し、残りを数でまとめる', () => {
+  test('R71: ノードが 1 つなら、ファイルは新しい順に 12 個、エージェントは 6 体まで出し、残りを数でまとめる', () => {
     const files = Array.from({ length: MAX_MAP_FILES + 2 }, (_, i) => touch(`/r/f${String(i).padStart(2, '0')}.ts`, 'read', T - 100_000 + i))
     const kids = Array.from({ length: MAX_MAP_AGENTS + 1 }, (_, i) => node(`a${i}`, `A${i}`, []))
     const rows = drawMap(MAIN_NODE(files), kids, 86, T)
@@ -152,7 +152,34 @@ describe('地図の並べ方', () => {
     expect(shown.join('\n')).not.toContain('f00.ts') // いちばん古い 2 つは出ない
     expect(shown.join('\n')).not.toContain('f01.ts')
     expect(shown.join('\n')).not.toContain(' A6')
-    expect(shown.at(-1)).toBe('… 他 ファイル 2・エージェント 1')
+    expect(shown.at(-1)).toBe('… 他 2 ファイル・1 体')
+  })
+
+  test('R71: ファイルは各ノードから新しい順に 1 個ずつ巡回して選び、忙しいノードがほかの扇を押し出さない', () => {
+    // a0 が新しいファイルを 20 個、a1 が古いファイルを 3 個、a2 が 2 個、main が 1 個触った（デモで見た形）
+    const busy = Array.from({ length: 20 }, (_, i) => touch(`/r/busy${String(i).padStart(2, '0')}.ts`, 'read', T - 1000 + i))
+    const kids = [
+      node('a0', 'A0', busy),
+      node('a1', 'A1', [touch('/r/x1.ts', 'read', T - 9000), touch('/r/x2.ts', 'read', T - 8000), touch('/r/x3.ts', 'read', T - 7000)]),
+      node('a2', 'A2', [touch('/r/y1.ts', 'read', T - 9500), touch('/r/y2.ts', 'read', T - 6000)]),
+    ]
+    const rows = drawMap(MAIN_NODE([touch('/r/m.ts', 'read', T - 20_000)]), kids, 86, T, new Map())
+    const count = (id: string) => edgeKeys(rows).filter(k => (k ?? '').startsWith(`edge:${id}:`)).length
+    // 1 巡目で 4、2 巡目で 3（main は 1 個しかない）、3 巡目で 2（a2 は 2 個）、残り 3 は a0 だけ
+    expect([count('main'), count('a0'), count('a1'), count('a2')]).toEqual([1, 6, 3, 2])
+    expect(edgeKeys(rows)).toHaveLength(MAX_MAP_FILES)
+    expect(textOf(rows).join('\n')).toContain('busy19.ts') // a0 は新しい方から出す
+    expect(textOf(rows).join('\n')).not.toContain('busy13.ts')
+    expect(textOf(rows).at(-1)).toBe('… 他 14 ファイル')
+  })
+
+  test('R71: 1 巡で全部は取れないときは、時刻の新しいものから取る', () => {
+    const kids = Array.from({ length: 6 }, (_, i) => node(`a${i}`, `A${i}`, [touch(`/r/k${i}a.ts`, 'read', T - 100 + i), touch(`/r/k${i}b.ts`, 'read', T - 200 + i), touch(`/r/k${i}c.ts`, 'read', T - 300 + i)]))
+    const rows = drawMap(MAIN_NODE([touch('/r/m.ts', 'read', T - 50)]), kids, 86, T, new Map())
+    // 1 巡目 7 個、2 巡目は 6 個のうち 5 個まで。2 巡目でいちばん古い a0 の 2 個目（k0b.ts）が落ちる
+    expect(edgeKeys(rows)).toHaveLength(MAX_MAP_FILES)
+    expect(textOf(rows).join('\n')).not.toContain('k0b.ts')
+    expect(textOf(rows).join('\n')).toContain('k1b.ts')
   })
 
   test('R72: 記録から 1 秒以内だけ光らせる対象にし、時刻 0 は光らせない', () => {

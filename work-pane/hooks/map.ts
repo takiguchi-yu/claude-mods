@@ -72,18 +72,27 @@ export type Part =
 
 type Shown = { node: MapNode; files: Touch[] }
 
-/** 出すエージェントとファイルを選ぶ（R71）。ファイルは新しい順に全体で上限まで、各ノードの中では初めて触った順 */
+/**
+ * 出すエージェントとファイルを選ぶ（R71）。ファイルは各ノードから新しい順に 1 個ずつ取る巡回を、全体で上限になるまで繰り返す。
+ * 忙しい 1 つのノードに、ほかのノードの扇が押し出されないようにするため。並びは各ノードの中で初めて触った順のまま
+ */
 function choose(main: MapNode, others: readonly MapNode[]): { shown: Shown[]; restFiles: number; restAgents: number } {
   const nodes = [main, ...others.slice(0, MAX_MAP_AGENTS)]
-  const all = nodes.flatMap(n => n.touches.map(t => ({ id: n.id, t })))
-  const keep = new Set(
-    [...all]
-      .sort((a, b) => b.t.at - a.t.at)
-      .slice(0, MAX_MAP_FILES)
-      .map(x => `${x.id}\u0000${x.t.path}`),
-  )
-  const shown = nodes.map(node => ({ node, files: node.touches.filter(t => keep.has(`${node.id}\u0000${t.path}`)) }))
-  return { shown, restFiles: all.length - keep.size, restAgents: Math.max(0, others.length - MAX_MAP_AGENTS) }
+  const queues = nodes.map(n => [...n.touches].sort((a, b) => b.at - a.at))
+  const keyOf = (id: string, t: Touch) => `${id}\u0000${t.path}`
+  const keep = new Set<string>()
+  for (let round = 0; keep.size < MAX_MAP_FILES; round += 1) {
+    const picks = nodes.flatMap((n, i) => {
+      const t = queues[i]?.[round]
+      return t === undefined ? [] : [{ id: n.id, t }]
+    })
+    if (picks.length === 0) break
+    // 1 巡で全部は取れないときは、時刻の新しいものから取る
+    for (const p of picks.sort((a, b) => b.t.at - a.t.at).slice(0, MAX_MAP_FILES - keep.size)) keep.add(keyOf(p.id, p.t))
+  }
+  const total = nodes.reduce((n, node) => n + node.touches.length, 0)
+  const shown = nodes.map(node => ({ node, files: node.touches.filter(t => keep.has(keyOf(node.id, t))) }))
+  return { shown, restFiles: total - keep.size, restAgents: Math.max(0, others.length - MAX_MAP_AGENTS) }
 }
 
 /** 出すファイルの名前。同じ名前が 2 つ以上あれば親フォルダを付ける（R70） */
@@ -157,7 +166,7 @@ export function drawMap(
   const tail: Part[][] = []
   const fileCount = shown.reduce((n, s) => n + s.files.length, 0)
   if (fileCount === 0) tail.push([{ kind: 'text', text: 'このターンに触ったファイルはまだありません', isDim: true }]) // R73
-  const rest = [restFiles > 0 ? `ファイル ${restFiles}` : '', restAgents > 0 ? `エージェント ${restAgents}` : ''].filter(x => x !== '')
+  const rest = [restFiles > 0 ? `${restFiles} ファイル` : '', restAgents > 0 ? `${restAgents} 体` : ''].filter(x => x !== '')
   if (rest.length > 0) tail.push([{ kind: 'text', text: `… 他 ${rest.join('・')}`, isDim: true }]) // R71
 
   const body = width < MIN_MAP_CELLS ? null : radial(shown, names, width, now, assignSlots(slots, others.slice(0, MAX_MAP_AGENTS).map(n => n.id)))
