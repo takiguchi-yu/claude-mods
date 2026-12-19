@@ -1,30 +1,36 @@
-// work-pane: チャットの横のペインに、このセッションの状況・タスク・エージェントの木・差分の要約を出す。
+// work-pane: チャットの横のペインに、このセッションの状況と、切り替えて見るタスク・エージェントの木と地図・差分を出す。
 // 仕様は ~/git/dev/claude-mods/.scratch/work-pane/spec.md（コメントの R 番号はそこを指す）。
 // 中身の組み立ては model.ts、ここは Claude Code のイベントと $.state をつなぐだけ。
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, PaneView, Peer, Task, Touch, UsageNow } from '../types'
+import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, PaneTab, PaneView, PatchState, Peer, Task, Touch, UsageNow } from '../types'
 import { herdrResult, nextPeers, sameTab } from './herdr'
 import type { HerdrResult } from './herdr'
 import {
+  activeTask,
   brief,
   cellsOf,
   created,
+  diffRows,
   fit,
   hideFinished,
   keepDropped,
+  keptPin,
   isAsking,
   isAtRest,
   isFresh,
   MAIN,
   newlyFinished,
+  peerDoing,
   peerLook,
   ratioBar,
+  relativeTo,
+  shownFile,
   STILL,
-  summarize,
   taskView,
+  wholeHunks,
   tokens,
   tree,
   updated,
@@ -34,9 +40,9 @@ import {
   hms,
 } from './model'
 import type { Look, PeerRow } from './model'
-import { addTouch, assignSlots, drawMap, isHumanAsk, MAX_MAP_AGENTS, touchOf } from './map'
+import { addTouch, assignSlots, drawMap, isHumanAsk, MAX_MAP_AGENTS, touchOf, TRUNK_MS } from './map'
 import type { MapNode, Part } from './map'
-import { bodyOf, projectDirOf, scanTouches, Transcript } from './transcript'
+import { bodyOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
 const PANE = 'work-pane'
 const TITLE = '作業のいま'
@@ -52,7 +58,7 @@ const tools = atom({ plugin: 'work-pane', key: 'tools' } as const, {} as Record<
 const agents = atom({ plugin: 'work-pane', key: 'agents' } as const, [] as AgentSnap[], { shape: 'agents-2' })
 const hidden = atom({ plugin: 'work-pane', key: 'hidden' } as const, [] as string[], { shape: 'hidden-1' })
 const base = atom({ plugin: 'work-pane', key: 'base' } as const, 'head' as DiffBase, { shape: 'base-1' })
-const diff = atom({ plugin: 'work-pane', key: 'diff' } as const, { kind: 'pending' } as DiffState, { shape: 'diff-1' })
+const diff = atom({ plugin: 'work-pane', key: 'diff' } as const, { kind: 'pending' } as DiffState, { shape: 'diff-2' })
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
 const doneAt = atom({ plugin: 'work-pane', key: 'doneAt' } as const, {} as Record<string, number>, { shape: 'done-1' })
 const usage = atom({ plugin: 'work-pane', key: 'usage' } as const, { usd: null, percent: null } as UsageNow, { shape: 'usage-1' })
@@ -61,6 +67,11 @@ const counts = atom({ plugin: 'work-pane', key: 'counts' } as const, {} as Recor
 const peers = atom({ plugin: 'work-pane', key: 'peers' } as const, [] as Peer[], { shape: 'peers-1' })
 const touches = atom({ plugin: 'work-pane', key: 'touches' } as const, {} as Record<string, Touch[]>, { shape: 'touches-1' })
 const paneView = atom({ plugin: 'work-pane', key: 'view' } as const, 'tree' as PaneView, { shape: 'view-1' })
+const tab = atom({ plugin: 'work-pane', key: 'tab' } as const, 'agents' as PaneTab, { shape: 'tab-1' }) // R87
+const edited = atom({ plugin: 'work-pane', key: 'edited' } as const, null as string | null, { shape: 'edited-1' })
+const pinned = atom({ plugin: 'work-pane', key: 'pinned' } as const, null as string | null, { shape: 'pinned-1' })
+const patch = atom({ plugin: 'work-pane', key: 'patch' } as const, { kind: 'none' } as PatchState, { shape: 'patch-1' })
+const doing = atom({ plugin: 'work-pane', key: 'doing' } as const, {} as Record<string, string>, { shape: 'doing-1' })
 
 /** サブセッションのログが見つからなかったとき、探し直すまでの間（R56） */
 const RETRY_MS = 30_000
@@ -72,6 +83,9 @@ let primed = false
 /** 差分を取っている最中か、その間にもう一度頼まれたか */
 let diffing = false
 let diffAgain = false
+/** 差分の中身を取っている最中か、その間にもう一度頼まれたか（R92） */
+let patching = false
+let patchAgain = false
 /** このセッションの ID と、ログの置き場（projects の根）。session.start で埋める */
 let selfId: string | null = null
 let logRoot: string | null = null
@@ -138,6 +152,7 @@ export const register: Register = on => {
     if (touched !== null) {
       const at = await $.clock.now()
       await update($, touches, all => ({ ...all, [who]: addTouch(all[who] ?? [], { ...touched, at }) }))
+      if (touched.kind === 'write') await update($, edited, () => touched.path) // R93: 追従するファイル（S1）
     }
     if (!failed && e.tool === 'TaskCreate') {
       const task = (ran.result as { task?: { id?: unknown; subject?: unknown } } | undefined)?.task
@@ -171,6 +186,11 @@ export const register: Register = on => {
       const now = await read($, agents)
       await update($, hidden, list => hideFinished(list, now))
       await update($, touches, all => Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('peer:'))))
+      // R95: 固定したファイルを解いて追従に戻す（S3・S7）
+      if ((await read($, pinned)) !== null) {
+        await update($, pinned, () => null)
+        if (await read($, isOpen)) refreshPatch($)
+      }
     }
     return next(e)
   })
@@ -184,7 +204,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const ui = $.ui.resolve(e)
-    const { Box, Text, Button, Progress } = ui
+    const { Box, Text, Button, Progress, Code } = ui
     // R31: Client を描けるのは端末とデスクトップだけ。vscode・mobile では空の箱になるので、画面の種類で決める
     const Client = (e.surface === 'terminal' || e.surface === 'desktop') && 'Client' in ui ? ui.Client : null
     const view = taskView(await read($, tasks))
@@ -201,6 +221,11 @@ export const register: Register = on => {
     const subs = await read($, peers)
     const shownView = await read($, paneView)
     const allTouches = await read($, touches)
+    const shownTab = await read($, tab)
+    const pin = await read($, pinned)
+    const editedPath = await read($, edited)
+    const content = await read($, patch)
+    const peerTasks = await read($, doing)
     const width = Math.max(24, e.props.bodyColumns)
     /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
     const inner = width - 4
@@ -229,14 +254,19 @@ export const register: Register = on => {
     // 状態の印。スピナーか、止まった記号
     const markOf = (key: string, look: Look) => (look.isSpinning ? spinner(key) : <Text color={look.color}>{look.mark}</Text>)
 
-    // R22: 角丸の枠と、見出しの右端の添え書き
-    const card = (title: string, aside: RenderElement | null, body: RenderElement | null) => (
+    // R22: 角丸の枠と、見出しの右端の添え書き。R89: scroll はペインに収まらない分をスクロールさせる部分（描画全体で 1 つ）
+    const card = (title: string, aside: RenderElement | null, body: RenderElement | null, scroll: RenderElement | null = null) => (
       <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
         <Box flexDirection="row" justifyContent="space-between">
           <Text bold>{title}</Text>
           {aside ?? <Text> </Text>}
         </Box>
         {body}
+        {scroll === null ? null : (
+          <Box flexDirection="column" overflowY="scroll" key="scroll">
+            {scroll}
+          </Box>
+        )}
       </Box>
     )
 
@@ -249,31 +279,33 @@ export const register: Register = on => {
         </Box>
       ) : null
 
-    // ---- タスク（R9・R10・R23・R25・R29） ----
+    // ---- タスク（R9・R10・R23・R25・R29）: 進捗バーを上に置き、全件の一覧をスクロールさせる ----
     let taskBody: RenderElement
+    let taskList: RenderElement | null = null
     if (view.total === 0) taskBody = <Text dimColor>タスク一覧なし</Text>
     else {
       const ratio = view.done / view.total
-      const progress =
+      taskBody =
         Client !== null ? (
           <Client key="progress" module="./bar.tsx" props={{ ratio, cells: Math.max(4, inner - 5) }} />
         ) : (
           <Progress label="完了" value={view.done} max={view.total} valueText={`${view.done}/${view.total}`} color="success" />
         )
-      taskBody = (
+      taskList = (
         <Box flexDirection="column">
-          {view.now.map(t => (
-            <Box flexDirection="row" key={`now:${t.id}`}>
-              {spinner(`task:${t.id}`)}
-              <Text> {fit(t.subject, inner - 2)}</Text>
-            </Box>
-          ))}
-          {view.next !== null && (
-            <Text>
-              <Text color="subtle">○</Text> <Text dimColor>{fit(view.next.subject, inner - 2)}</Text>
-            </Text>
+          {view.list.map((t: Task) =>
+            t.status === 'in_progress' ? (
+              <Box flexDirection="row" key={`task-row:${t.id}`}>
+                {spinner(`task:${t.id}`)}
+                <Text> {fit(t.subject, inner - 2)}</Text>
+              </Box>
+            ) : (
+              <Text key={`task-row:${t.id}`}>
+                <Text color={t.status === 'completed' ? 'success' : 'subtle'}>{t.status === 'completed' ? '✓' : '○'}</Text>
+                <Text dimColor={t.status === 'completed'}> {fit(t.subject, inner - 2)}</Text>
+              </Text>
+            ),
           )}
-          {progress}
         </Box>
       )
     }
@@ -290,6 +322,33 @@ export const register: Register = on => {
       const head = `${pl.word} `
       const clockText = pl.clock === 'elapsed' ? hms(now - r.peer.since) : ago(now - r.peer.since)
       const left = room - cellsOf(head) - cellsOf(clockText) - 3
+      // R99: 稼働中で作業中のタスクか直近のツールが読めれば「タスク · ツール · 経過」（T1〜T3）、無ければ状態の言葉の形（T4・T5）
+      const now2 = peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[`peer:${r.peer.id}`] ?? null)
+      if (now2 !== null) {
+        const avail = room - cellsOf(clockText) - 3
+        const task = now2.task === null ? null : fit(now2.task, Math.max(4, avail))
+        const toolRoom = avail - (task === null ? 0 : cellsOf(task) + 3)
+        const tool = now2.tool === null || toolRoom < 4 ? null : fit(now2.tool, toolRoom)
+        return (
+          <Box flexDirection="column" key={`row:${r.id}`}>
+            <Box flexDirection="row">
+              <Text>{indent}</Text>
+              {markOf(`peer:${r.peer.id}`, pl)}
+              <Text>
+                {' '}
+                <Text dimColor>セッション</Text> {fit(r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title, Math.max(4, room - 6))}
+              </Text>
+            </Box>
+            <Box flexDirection="row">
+              <Text>{pad}</Text>
+              {task === null ? null : <Text>{task}</Text>}
+              {tool === null ? null : <Text dimColor>{`${task === null ? '' : ' · '}${tool}`}</Text>}
+              <Text dimColor> · </Text>
+              {clock(`peer-clock:${r.peer.id}`, r.peer.since, 'elapsed', { isDim: true })}
+            </Box>
+          </Box>
+        )
+      }
       return (
         <Box flexDirection="column" key={`row:${r.id}`}>
           <Box flexDirection="row">
@@ -375,36 +434,73 @@ export const register: Register = on => {
       </Box>
     )
 
-    // ---- 差分（R17〜R20・R24） ----
+    // ---- 差分（R17〜R20・R24・R92〜R98）: ファイル一覧はスクロールさせず、1 ファイルの中身をスクロールさせる ----
+    const shown = state.kind === 'files' ? shownFile(state.files, keptPin(pin, state.files), editedPath === null ? null : relativeTo(state.root, editedPath)) : null
+    const isPinned = shown !== null && shown === pin
     let diffBody: RenderElement
+    let diffScroll: RenderElement | null = null
     if (state.kind === 'pending') diffBody = <Text dimColor>差分を取得中…</Text>
     else if (state.kind === 'none') diffBody = <Text dimColor>差分なし（{state.reason}）</Text>
     else if (state.files.length === 0) diffBody = <Text dimColor>変更なし</Text>
     else {
-      const { shown, rest } = summarize(state.files)
+      const { shown: rowsShown, rest } = diffRows(state.files, shown)
       diffBody = (
         <Box flexDirection="column">
-          {shown.map(f => {
+          {rowsShown.map(f => {
             const bar = ratioBar(f.added, f.removed)
+            const isShown = f.path === shown
+            const tag = isShown && isPinned ? '（固定）' : ''
+            // ボタンの中に Box を置くと、端末は左に 1 桁を取る（焦点の印の場所）。
+            // カードのボタンは中身の幅に縮むので、行数を右端に寄せる空白は自分で数えて入れる
+            const name = fit(f.path, Math.max(4, inner - 25 - cellsOf(tag)))
+            const left = 2 + cellsOf(name) + cellsOf(tag) + (f.isUntracked ? 5 : 0) + (f.isBinary ? 9 : 0)
+            const right = cellsOf(`+${f.added} -${f.removed} ${bar.plus}${bar.minus}${bar.empty}`)
+            const gap = Math.max(1, inner - 1 - left - right)
             return (
-              <Box flexDirection="row" justifyContent="space-between" key={`file:${f.path}`}>
-                <Text>
-                  {fit(f.path, inner - 22)}
-                  {f.isUntracked ? <Text color="success"> 新規</Text> : ''}
-                  {f.isBinary ? <Text dimColor> バイナリ</Text> : ''}
-                </Text>
-                <Text>
-                  <Text color="diffAdded">+{f.added}</Text> <Text color="diffRemoved">-{f.removed}</Text>{' '}
-                  <Text color="diffAdded">{bar.plus}</Text>
-                  <Text color="diffRemoved">{bar.minus}</Text>
-                  <Text color="subtle">{bar.empty}</Text>
-                </Text>
-              </Box>
+              <Button
+                key={`file:${f.path}`}
+                label={f.path}
+                onPress={async () => {
+                  await update($, pinned, () => f.path) // R94（S2・S6）
+                  refreshPatch($)
+                }}
+              >
+                <Box flexDirection="row">
+                  <Text>
+                    <Text color="claude">{isShown ? '▸ ' : '  '}</Text>
+                    {name}
+                    {tag === '' ? '' : <Text dimColor>{tag}</Text>}
+                    {f.isUntracked ? <Text color="success"> 新規</Text> : ''}
+                    {f.isBinary ? <Text dimColor> バイナリ</Text> : ''}
+                  </Text>
+                  <Text>{' '.repeat(gap)}</Text>
+                  <Text>
+                    <Text color="diffAdded">+{f.added}</Text> <Text color="diffRemoved">-{f.removed}</Text>{' '}
+                    <Text color="diffAdded">{bar.plus}</Text>
+                    <Text color="diffRemoved">{bar.minus}</Text>
+                    <Text color="subtle">{bar.empty}</Text>
+                  </Text>
+                </Box>
+              </Button>
             )
           })}
           {rest > 0 && <Text dimColor>… 他 {rest} 件</Text>}
         </Box>
       )
+      if (shown !== null) {
+        const isCurrent = content.kind !== 'none' && content.path === shown && content.base === which
+        diffScroll =
+          isCurrent && content.kind === 'text' ? (
+            <Box flexDirection="column">
+              <Code key="patch" source={content.text} format="diff" path={shown} wrap="truncate-end" />
+              {content.isCut ? <Text dimColor>… 以降は省略</Text> : null}
+            </Box>
+          ) : isCurrent && content.kind === 'missing' ? (
+            <Text dimColor>中身を出せません（{content.reason}）</Text>
+          ) : (
+            <Text dimColor>中身を取得中…</Text>
+          )
+      }
     }
 
     const toggle = (
@@ -457,13 +553,28 @@ export const register: Register = on => {
       mapSlots,
       otherNodes.slice(0, MAX_MAP_AGENTS).map(n => n.id),
     )
+    // R104: 幹の点は、描いた時刻のコマから始めて、あとから描き始めた線とも位置をそろえる
+    const trunkFrame = Math.floor(now / TRUNK_MS)
     const partOf = (p: Part, j: number) => {
       if (p.kind === 'spin') return spinner(p.key)
       if (p.kind === 'edge')
         return Client !== null ? (
-          <Client key={p.key} module="./glow.tsx" props={{ text: p.text, color: p.color, at: p.at, isFresh: p.isFresh }} />
+          <Client
+            key={p.key}
+            module="./glow.tsx"
+            props={{ text: p.text, color: p.color, at: p.at, isFresh: p.isFresh, idx: p.idx, length: p.length, flow: p.flow }}
+          />
         ) : (
           <Text key={`e${j}`} color={p.color}>
+            {p.text}
+          </Text>
+        )
+      // R105: Client の無い画面では点を流さず線だけ
+      if (p.kind === 'trunk')
+        return Client !== null ? (
+          <Client key={p.key} module="./trunk.tsx" props={{ text: p.text, idx: p.idx, frame: trunkFrame }} />
+        ) : (
+          <Text key={`k${j}`} color="subtle">
             {p.text}
           </Text>
         )
@@ -484,19 +595,46 @@ export const register: Register = on => {
     )
 
     const others = rows.length - 1 + subs.length
+    // ---- 欄の切り替え（R85〜R87・R90）: 選んだ欄のボタンを強調し、ほかは控えめにする ----
+    const tabButton = (id: PaneTab, hotkey: string, label: string) => (
+      <Button
+        key={`tab:${id}`}
+        hotkey={hotkey}
+        {...(id === shownTab ? { variant: 'primary' as const } : { dimColor: true })}
+        onPress={async () => {
+          await update($, tab, () => id) // R86
+          if (id === 'diff') refreshPatch($) // R92: 中身は差分の欄を出している間だけ取る
+        }}
+      >
+        {label}
+      </Button>
+    )
+    const tabs = (
+      <Box flexDirection="row" gap={1} key="tabs">
+        {tabButton('tasks', 't', view.total === 0 ? 'タスク' : `タスク ${view.done}/${view.total}`)}
+        {tabButton('agents', 'a', `エージェント ${others} 体`)}
+        {tabButton('diff', 'd', state.kind === 'files' ? `差分 ${state.files.length} 件` : '差分')}
+      </Box>
+    )
+    const selected =
+      shownTab === 'tasks'
+        ? card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody, taskList)
+        : shownTab === 'diff'
+          ? card('差分', toggle, diffBody, diffScroll)
+          : card(
+              'エージェント',
+              <Box flexDirection="row">
+                {viewToggle}
+                <Text dimColor>{` ${others} 体`}</Text>
+              </Box>,
+              null,
+              shownView === 'map' ? mapBody : agentBody,
+            )
     return (
       <Box flexDirection="column">
         {card('状況', <Text dimColor>{usageText(used.usd, used.percent)}</Text>, statusBody)}
-        {card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody)}
-        {card(
-          'エージェント',
-          <Box flexDirection="row">
-            {viewToggle}
-            <Text dimColor>{` ${others} 体`}</Text>
-          </Box>,
-          shownView === 'map' ? mapBody : agentBody,
-        )}
-        {card('差分', toggle, diffBody)}
+        {tabs}
+        {selected}
       </Box>
     )
   })
@@ -644,7 +782,47 @@ async function pollPeers($: EngineInterface) {
     const log = await peerLog($, peer.id, now)
     if (log === null) continue
     const got = await readWords($, peer.id, log).catch(() => null) // R56: 読めなければ状態と経過だけ
-    if (got !== null) await takeTouches($, peer.id, got.body, got.isFirst)
+    if (got !== null) {
+      await takeTouches($, peer.id, got.body, got.isFirst)
+      const last = lastToolOf(got.body) // R101
+      if (last !== null) {
+        const line = brief(last.name, last.input)
+        if ((await read($, tools))[`peer:${peer.id}`] !== line) await update($, tools, all => ({ ...all, [`peer:${peer.id}`]: line }))
+      }
+    }
+    if (peer.status === 'working') {
+      const task = await peerTask($, log.path, peer.id) // R100・R102
+      const known = (await read($, doing))[peer.id] ?? null
+      if (task !== known)
+        await update($, doing, all => {
+          const { [peer.id]: _, ...rest } = all
+          return task === null ? rest : { ...rest, [peer.id]: task }
+        })
+    }
+  }
+}
+
+/**
+ * サブセッションの作業中のタスク（R100）。ログ（<設定フォルダ>/projects/<フォルダ>/<ID>.jsonl）と同じ設定フォルダの
+ * tasks/<ID>/*.json を読む。Claude Code の保存形式なので、読めなければ無いものとする（R102）
+ */
+async function peerTask($: EngineInterface, logPath: string, id: string): Promise<string | null> {
+  const cut = logPath.lastIndexOf('/projects/')
+  if (cut < 0) return null
+  const dir = `${logPath.slice(0, cut)}/tasks/${id}`
+  try {
+    const items: unknown[] = []
+    for (const entry of await $.fs.list(dir)) {
+      if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
+      try {
+        items.push(JSON.parse(String(await $.fs.read(`${dir}/${entry.name}`))))
+      } catch {
+        // 書きかけのファイル。次の読み取りで拾う
+      }
+    }
+    return activeTask(items)
+  } catch {
+    return null
   }
 }
 
@@ -734,7 +912,12 @@ function refreshDiff($: EngineInterface) {
   diffing = true
   takeDiff($)
     .then(
-      state => update($, diff, () => state),
+      async state => {
+        await update($, diff, () => state)
+        // R96: 固定したファイルが一覧から消えたら追従に戻す（S9）。R92: 一覧を取り直したら中身も取り直す
+        if (state.kind === 'files') await update($, pinned, p => keptPin(p, state.files))
+        refreshPatch($)
+      },
       (error: unknown) => update($, diff, () => ({ kind: 'none', reason: String(error) }) as DiffState),
     )
     .catch(() => undefined) // 書き込みに失敗しても次の呼び出しで取り直す
@@ -754,6 +937,8 @@ async function takeDiff($: EngineInterface): Promise<DiffState> {
   if (result.unknown !== undefined) return { kind: 'none', reason: result.unknown ?? '取得できない' }
   return {
     kind: 'files',
+    root: copy.root,
+    vcs: copy.vcs,
     files: result.files.map(f => ({
       path: f.path,
       added: f.added,
@@ -761,5 +946,48 @@ async function takeDiff($: EngineInterface): Promise<DiffState> {
       isUntracked: f.isUntracked,
       isBinary: f.isBinary,
     })),
+  }
+}
+
+// R92: 差分の欄を出している間だけ、中身を出すファイル（R93）の中身を取る。取っている間に頼まれたら、終わってからもう 1 回
+function refreshPatch($: EngineInterface) {
+  if (patching) {
+    patchAgain = true
+    return
+  }
+  patching = true
+  takePatch($)
+    .then(next => (next === null ? undefined : update($, patch, () => next)))
+    .catch(() => undefined) // 書き込みに失敗しても次の呼び出しで取り直す
+    .finally(() => {
+      patching = false
+      if (patchAgain) {
+        patchAgain = false
+        refreshPatch($)
+      }
+    })
+}
+
+/** 中身を取る。差分の欄を出していなければ null（取りに行かない。R88） */
+async function takePatch($: EngineInterface): Promise<PatchState | null> {
+  if ((await read($, tab)) !== 'diff' || !(await read($, isOpen))) return null
+  const state = await read($, diff)
+  if (state.kind !== 'files') return { kind: 'none' }
+  const which = await read($, base)
+  const editedPath = await read($, edited)
+  const path = shownFile(state.files, keptPin(await read($, pinned), state.files), editedPath === null ? null : relativeTo(state.root, editedPath))
+  if (path === null) return { kind: 'none' }
+  const missing = (reason: string): PatchState => ({ kind: 'missing', path, base: which, reason })
+  if (state.files.find(f => f.path === path)?.isBinary === true) return missing('バイナリ') // R97
+  try {
+    const result = await $.vcs.diff({ path: state.root, vcs: state.vcs, base: which, paths: [path], isStatOnly: false })
+    if (result.unknown !== undefined) return missing(result.unknown ?? '取得できない')
+    const raw = (result.files.find(f => f.path === path) ?? result.files[0])?.patch
+    if (raw === undefined || raw === '') return missing('中身が無い')
+    const { text, isCut } = wholeHunks(raw) // R98
+    if (text === '') return missing('読めるまとまりが無い')
+    return { kind: 'text', path, base: which, text, isCut }
+  } catch (error) {
+    return missing(String(error))
   }
 }

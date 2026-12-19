@@ -5,7 +5,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { AgentRow } from '../hooks/model'
 import { ago, hms, isAtRest, peerLook, tokens, usageText, withPeers } from '../hooks/model'
 import { herdrResult, nextPeers, parseAgents, sameTab } from '../hooks/herdr'
-import { cleanLine, FIRST_READ, linesOf, OVERLAP, projectDirOf, scan, Transcript } from '../hooks/transcript'
+import { cleanLine, FIRST_READ, lastToolOf, linesOf, OVERLAP, projectDirOf, scan, Transcript } from '../hooks/transcript'
 import type { Peer } from '../types'
 
 const said = (id: string, text: string, at = '2026-01-01T00:00:00.000Z', extra: object = {}) =>
@@ -120,6 +120,17 @@ describe('ログの読み方', () => {
     const text = `ext"}]}}\n${said('m9', '取れる行')}\n`
     expect(log.absorb(text, 10, 1000, null)?.last).toBe('取れる行')
     expect(log.absorb(said('m8', '先頭から'), 0, 1000, null)?.last).toBe('先頭から')
+  })
+})
+
+describe('サブセッションの直近のツール', () => {
+  const use = (name: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    JSON.stringify({ type: 'assistant', ...extra, message: { id: 'm', content: [{ type: 'tool_use', id: 't', name, input }] } })
+
+  test('R101: 断片の最後の tool_use を、サブエージェントの行と書きかけの行を飛ばして拾う', () => {
+    const chunk = [use('Read', { file_path: '/r/a.ts' }), use('Bash', { command: 'ls' }), use('Grep', { pattern: 'x' }, { isSidechain: true }), '{"type":"assistant","mess'].join('\n')
+    expect(lastToolOf(chunk)).toEqual({ name: 'Bash', input: { command: 'ls' } })
+    expect(lastToolOf('{"type":"user"}')).toBe(null)
   })
 })
 

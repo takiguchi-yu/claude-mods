@@ -42,6 +42,15 @@ export type Touch = { path: string; kind: 'read' | 'write'; at: number }
 /** エージェントの欄に出すもの（R60） */
 export type PaneView = 'tree' | 'map'
 
+/** 出している欄（R85〜R87） */
+export type PaneTab = 'tasks' | 'agents' | 'diff'
+
+/** 差分の中身（R92〜R98）。path はリポジトリの根からの相対パス、base は取ったときの比較の基準 */
+export type PatchState =
+  | { kind: 'none' }
+  | { kind: 'text'; path: string; base: DiffBase; text: string; isCut: boolean }
+  | { kind: 'missing'; path: string; base: DiffBase; reason: string }
+
 export type Peer = {
   /** Claude のセッション ID */
   id: string
@@ -64,7 +73,7 @@ export type DiffFile = {
 export type DiffState =
   | { kind: 'pending' }
   | { kind: 'none'; reason: string }
-  | { kind: 'files'; files: DiffFile[] }
+  | { kind: 'files'; root: string; vcs: string; files: DiffFile[] }
 
 export type DiffBase = 'head' | 'default'
 
@@ -72,7 +81,7 @@ declare module 'claude-code' {
   interface PluginState {
     'work-pane': {
       tasks: Shaped<Task[]>
-      /** エージェント id（main は 'main'）ごとの直近のツール */
+      /** エージェント id（main は 'main'、サブセッションは 'peer:<セッション ID>'）ごとの直近のツール。R11・R101 */
       tools: Shaped<Record<string, string>>
       agents: Shaped<AgentSnap[]>
       /** main の新しいターンで木から外した、終わったエージェントの id */
@@ -91,6 +100,14 @@ declare module 'claude-code' {
       /** 触ったファイル。キーはエージェント id（main は 'main'）か 'peer:<セッション ID>' */
       touches: Shaped<Record<string, Touch[]>>
       view: Shaped<PaneView>
+      tab: Shaped<PaneTab>
+      /** 直近に Edit・Write・NotebookEdit が成功したファイル（絶対パス）。R93 */
+      edited: Shaped<string | null>
+      /** 人が押して固定したファイル（リポジトリの根からの相対パス）。R94〜R96 */
+      pinned: Shaped<string | null>
+      patch: Shaped<PatchState>
+      /** サブセッションの ID ごとの作業中のタスク（activeForm か subject）。R100 */
+      doing: Shaped<Record<string, string>>
     }
   }
 }

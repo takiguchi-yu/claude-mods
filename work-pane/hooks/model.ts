@@ -11,8 +11,10 @@ export const ARG_CHARS = 30
 
 // ---- タスク（R4〜R10） ----
 
+/** R4・R84: すべて完了した一覧にタスクが足されたら、完了した分を外して始め直す（Claude Code の一覧に合わせる） */
 export function created(tasks: readonly Task[], id: string, subject: string): Task[] {
-  return [...tasks.filter(t => t.id !== id), { id, subject, status: 'pending' }]
+  const kept = tasks.length > 0 && tasks.every(t => t.status === 'completed') ? [] : tasks
+  return [...kept.filter(t => t.id !== id), { id, subject, status: 'pending' }]
 }
 
 export type TaskPatch = { taskId: string; subject?: string; status?: TaskStatus | 'deleted' }
@@ -39,16 +41,12 @@ function byId(a: Task, b: Task): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
-export type TaskView = { now: Task[]; next: Task | null; done: number; total: number }
+/** タスクの欄に出すもの（R9・R25）: 全件を ID の数の小さい順に、完了数と全数 */
+export type TaskView = { list: Task[]; done: number; total: number }
 
 export function taskView(tasks: readonly Task[]): TaskView {
   const sorted = [...tasks].sort(byId)
-  return {
-    now: sorted.filter(t => t.status === 'in_progress'),
-    next: sorted.find(t => t.status === 'pending') ?? null,
-    done: sorted.filter(t => t.status === 'completed').length,
-    total: sorted.length,
-  }
+  return { list: sorted, done: sorted.filter(t => t.status === 'completed').length, total: sorted.length }
 }
 
 // ---- 直近のツール（R11） ----
@@ -148,6 +146,102 @@ export type DiffSummary = { shown: DiffFile[]; rest: number }
 export function summarize(files: readonly DiffFile[], limit = MAX_FILES): DiffSummary {
   const sorted = [...files].sort((a, b) => b.added + b.removed - (a.added + a.removed) || (a.path < b.path ? -1 : 1))
   return { shown: sorted.slice(0, limit), rest: Math.max(0, sorted.length - limit) }
+}
+
+// ---- 差分の中身（R18・R92〜R98） ----
+
+/** 中身に出す字数の上限（R98）。Code は 1 回の描画で 10 万字まで */
+export const MAX_PATCH_CHARS = 100_000
+
+/** 絶対パスを、作業コピーの根からの相対パスにする。根の外なら null */
+export function relativeTo(root: string, path: string): string | null {
+  const head = root.endsWith('/') ? root : `${root}/`
+  return path.startsWith(head) ? path.slice(head.length) : null
+}
+
+/** 中身を出すファイル（R93）。固定したファイル、直近に編集したファイル、変更行の最も多いファイルの順に、一覧にあるものを選ぶ */
+export function shownFile(files: readonly DiffFile[], pinned: string | null, edited: string | null): string | null {
+  const has = (p: string | null): p is string => p !== null && files.some(f => f.path === p)
+  if (has(pinned)) return pinned
+  if (has(edited)) return edited
+  return summarize(files).shown[0]?.path ?? null
+}
+
+/** 一覧に出す行（R18）。上位 8 件に入らない、中身を出しているファイルは 9 行目に足す */
+export function diffRows(files: readonly DiffFile[], shown: string | null): DiffSummary {
+  const s = summarize(files)
+  const extra = shown === null || s.shown.some(f => f.path === shown) ? undefined : files.find(f => f.path === shown)
+  return extra === undefined ? s : { shown: [...s.shown, extra], rest: s.rest - 1 }
+}
+
+/** 固定したファイルが一覧から消えたら、固定を解く（R96） */
+export function keptPin(pinned: string | null, files: readonly DiffFile[]): string | null {
+  return pinned !== null && files.some(f => f.path === pinned) ? pinned : null
+}
+
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
+
+/**
+ * 中身を、閉じたまとまり（hunk）だけにする（R98）。途中で切れた最後のまとまりと、maxChars を超える分を落とし、落としたかを返す。
+ * まとまりの行数は見出し（@@ -a,b +c,d @@）の b（前）と d（後）で数える（省略は 1）。` ` は両方、`-` は前、`+` は後に数え、`\` の行は数えない
+ */
+export function wholeHunks(patch: string, maxChars = MAX_PATCH_CHARS): { text: string; isCut: boolean } {
+  const lines = patch.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  const kept: string[] = []
+  let chars = 0
+  let i = 0
+  while (i < lines.length) {
+    const head = HUNK.exec(lines[i] as string)
+    if (head === null) return { text: kept.join('\n'), isCut: true } // まとまりの外の行。ここから先は読めない
+    let before = head[1] === undefined ? 1 : Number(head[1])
+    let after = head[2] === undefined ? 1 : Number(head[2])
+    let j = i + 1
+    for (; j < lines.length && (before > 0 || after > 0); j += 1) {
+      const c = (lines[j] as string)[0]
+      if (c === ' ') {
+        before -= 1
+        after -= 1
+      } else if (c === '-') before -= 1
+      else if (c === '+') after -= 1
+      else if (c !== '\\') break
+    }
+    while (j < lines.length && (lines[j] as string).startsWith('\\')) j += 1 // 末尾の改行なしの印
+    if (before > 0 || after > 0) return { text: kept.join('\n'), isCut: true } // 途中で切れている
+    const hunk = lines.slice(i, j)
+    const size = hunk.reduce((n, l) => n + l.length + 1, 0)
+    if (chars + size > maxChars) return { text: kept.join('\n'), isCut: true }
+    kept.push(...hunk)
+    chars += size
+    i = j
+  }
+  return { text: kept.join('\n'), isCut: false }
+}
+
+// ---- サブセッションの 2 行目（R99〜R102） ----
+
+/**
+ * Claude Code の保存したタスク（tasks/<セッション ID>/<ID>.json を読んだもの）から、作業中のタスクの言葉を選ぶ（R100）。
+ * in_progress のうち ID の数が最も小さいものの activeForm、無ければ subject。読めない形のものは飛ばす
+ */
+export function activeTask(items: readonly unknown[]): string | null {
+  const doing = items
+    .map(x => x as { id?: unknown; subject?: unknown; activeForm?: unknown; status?: unknown })
+    .filter(x => x.status === 'in_progress' && typeof x.id === 'string')
+    .sort((a, b) => byId({ id: a.id as string, subject: '', status: 'pending' }, { id: b.id as string, subject: '', status: 'pending' }))
+  for (const x of doing) {
+    if (typeof x.activeForm === 'string' && x.activeForm.trim() !== '') return x.activeForm.trim()
+    if (typeof x.subject === 'string' && x.subject.trim() !== '') return x.subject.trim()
+  }
+  return null
+}
+
+/** サブセッションの 2 行目に出す言葉（R99）。稼働中で、作業中のタスクか直近のツールがあればそれを、無ければ null（状態の言葉で出す） */
+export function peerDoing(status: string, task: string | null, tool: string | null): { task: string | null; tool: string | null } | null {
+  const t = task === null || task === '' ? null : task
+  const u = tool === null || tool === '' ? null : tool
+  if (status !== 'working' || (t === null && u === null)) return null
+  return { task: t, tool: u }
 }
 
 // ---- 見た目（R24・R25）と動き（R26〜R29） ----

@@ -44,7 +44,9 @@ type World = {
   opened: number
   closed: number
   agentLists: number
-  diffs: { base: string }[]
+  diffs: { base: string; paths?: readonly string[]; isStatOnly?: boolean }[]
+  /** ファイルごとの中身（vcs.diff を isStatOnly: false で呼ばれたときに返す） */
+  patches: Record<string, string>
   agents: AgentInfo[] | Error
   diff: unknown
   copy: unknown
@@ -66,6 +68,7 @@ function engine(on: On): World {
     closed: 0,
     agentLists: 0,
     diffs: [],
+    patches: {},
     agents: [],
     diff: { base: 'HEAD', files: [] },
     copy: { vcs: 'git', root: '/repo', mainRoot: null, revision: null, branch: 'main', defaultBranch: 'main', remote: null },
@@ -114,7 +117,14 @@ function engine(on: On): World {
   })
   on('vcs.detect', () => world.copy as never)
   on('vcs.diff', (_, e) => {
-    world.diffs.push({ base: e.base })
+    world.diffs.push({ base: e.base, ...(e.paths === undefined ? {} : { paths: e.paths }), ...(e.isStatOnly === undefined ? {} : { isStatOnly: e.isStatOnly }) })
+    if (e.isStatOnly === false) {
+      const listed = (world.diff as { files?: { path: string }[] }).files ?? []
+      const files = listed
+        .filter(f => e.paths === undefined || e.paths.includes(f.path))
+        .map(f => ({ ...f, ...(world.patches[f.path] === undefined ? {} : { patch: world.patches[f.path] }) }))
+      return { base: 'HEAD', files } as never
+    }
     return world.diff as never
   })
   return world
@@ -127,7 +137,18 @@ async function start($: Engine) {
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
 }
 
-async function texts($: Engine): Promise<string[]> {
+type Tab = 'tasks' | 'agents' | 'diff'
+
+/** 欄を切り替えるボタンを押して、その欄を出しておく（R85・R86）。選んだ欄は $.state に残る */
+async function show($: Engine, tab: Tab) {
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: `tab:${tab}` })
+  await ui.unmount()
+}
+
+/** ペインの Text を集める。tab を渡したら、先にその欄に切り替える */
+async function texts($: Engine, tab?: Tab): Promise<string[]> {
+  if (tab !== undefined) await show($, tab)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const all = await ui.findAll({ type: 'Text' })
   await ui.unmount()
@@ -164,12 +185,12 @@ describe('ペインの開閉', () => {
     await $.tool.call({ tool: 'Bash', command: 'ls' })
     await clock.settle()
     expect([world.agentLists, world.diffs.length]).toEqual([lists, diffs])
-    expect(await texts($)).toContain('○ A')
+    expect(await texts($, 'tasks')).toContain('○ A')
   })
 })
 
 describe('タスクの表示', () => {
-  test('R4・R5・R9: 作られ更新されたタスクを今・次・済で出す', async ($, on) => {
+  test('R4・R5・R9: 作られ更新されたタスクを、全件 ID 順に印を付けて出す', async ($, on) => {
     engine(on)
     mock.clock(on)
     let next = 0
@@ -183,11 +204,13 @@ describe('タスクの表示', () => {
     await start($)
     await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
     await $.tool.call({ tool: 'TaskCreate', subject: 'B', description: '' })
+    await $.tool.call({ tool: 'TaskCreate', subject: 'C', description: '' })
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' })
-    const shown = await texts($)
-    expect(shown).toContain(' A') // 今: 先頭はスピナー（R23）
-    expect(shown).toContain('○ B') // 次
-    expect(shown).toContain('0/2') // 済/全（R22）
+    const shown = await texts($, 'tasks')
+    expect(shown).toContain(' A') // 作業中: 先頭はスピナー（R23）
+    expect(shown).toContain('○ B') // 未着手は全部
+    expect(shown).toContain('○ C')
+    expect(shown).toContain('0/3') // 済/全（R22）
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Client', key: 'task:1' })).toBeDefined()
     await ui.unmount()
@@ -203,14 +226,14 @@ describe('タスクの表示', () => {
     await start($)
     await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' })
-    expect(await texts($)).toContain('タスク一覧なし')
+    expect(await texts($, 'tasks')).toContain('タスク一覧なし')
   })
 
   test('R10: タスクが無ければ「タスク一覧なし」', async ($, on) => {
     engine(on)
     mock.clock(on)
     await start($)
-    expect(await texts($)).toContain('タスク一覧なし')
+    expect(await texts($, 'tasks')).toContain('タスク一覧なし')
   })
 })
 
@@ -337,6 +360,7 @@ describe('差分の表示', () => {
     await start($)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'tab:diff' })
     await ui.press({ key: 'base' })
     await clock.settle()
     expect(world.diffs.at(-1)?.base).toBe('default')
@@ -356,11 +380,21 @@ describe('差分の表示', () => {
     }
     await start($)
     await clock.settle()
-    const shown = await texts($)
-    expect(shown).toContain('test/a.test.ts 新規')
+    const shown = await texts($, 'diff')
+    expect(shown).toContain('▸ test/a.test.ts 新規') // 変更行の多いものが先。中身を出しているファイルに ▸（R93）
     expect(shown).toContain('+30 -0 ▰▰▰▰▰')
-    expect(shown).toContain('src/a.ts')
+    expect(shown).toContain('  src/a.ts')
     expect(shown).toContain('+12 -3 ▰▰▰▰▰')
+    // カードのボタンは中身の幅に縮むので、行数が右端にそろうよう空白で埋める（内側 56 からボタンの 1 桁を引いた 55 桁）
+    for (const [left, right] of [
+      ['▸ test/a.test.ts 新規', '+30 -0 ▰▰▰▰▰'],
+      ['  src/a.ts', '+12 -3 ▰▰▰▰▰'],
+    ] as const) {
+      const row = shown.slice(shown.indexOf(left))
+      const gap = row[row.indexOf(right) - 1] ?? '' // 行数のすぐ左の空白
+      expect(/^ +$/.test(gap)).toBe(true)
+      expect(cellsOf(left) + gap.length + cellsOf(right)).toBe(55)
+    }
   })
 
   test('R19: Git でなければ理由を出す', async ($, on) => {
@@ -369,7 +403,7 @@ describe('差分の表示', () => {
     world.copy = null
     await start($)
     await clock.settle()
-    expect(await texts($)).toContain('差分なし（Git の作業コピーではない）')
+    expect(await texts($, 'diff')).toContain('差分なし（Git の作業コピーではない）')
   })
 
   test('R19: unknown が返れば理由を出す', async ($, on) => {
@@ -378,7 +412,7 @@ describe('差分の表示', () => {
     world.diff = { unknown: 'timed out' }
     await start($)
     await clock.settle()
-    expect(await texts($)).toContain('差分なし（timed out）')
+    expect(await texts($, 'diff')).toContain('差分なし（timed out）')
   })
 
   test('R20: 変更が 0 件なら「変更なし」', async ($, on) => {
@@ -386,7 +420,7 @@ describe('差分の表示', () => {
     const clock = mock.clock(on)
     await start($)
     await clock.settle()
-    expect(await texts($)).toContain('変更なし')
+    expect(await texts($, 'diff')).toContain('変更なし')
   })
 })
 
@@ -394,13 +428,15 @@ describe('再読み込み', () => {
   test('R21: 前の読み込みで置いたタスクと比較の基準を引き継ぐ', async ($, on) => {
     engine(on)
     mock.clock(on)
-    on('state.get', (_, e) => {
+    on('state.get', (_, e, next) => {
       if (e.key === 'tasks') return { value: { value: { shape: 'tasks-1', value: [{ id: '1', subject: 'A', status: 'in_progress' }] }, version: 1 } }
       if (e.key === 'base') return { value: { value: { shape: 'base-1', value: 'default' }, version: 1 } }
-      return { value: { value: undefined, version: 0 } }
+      return next(e)
     })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'tab:tasks' })
     expect(await ui.find({ type: 'Client', key: 'task:1' })).toBeDefined()
+    await ui.press({ key: 'tab:diff' })
     expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('mainline 比')
     await ui.unmount()
   })
@@ -422,7 +458,7 @@ describe('見た目と動き', () => {
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' })
   }
 
-  test('R22・R33: 4 つの欄を角丸の枠で囲み、見出しの右に費用・済/全・N 体・基準のボタンを置く', async ($, on) => {
+  test('R22・R33: 状況の欄と選んだ欄を角丸の枠で囲み、見出しの右に費用・済/全・N 体・基準のボタンを置く', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on)
     world.agents = [agentInfo('running')]
@@ -430,11 +466,13 @@ describe('見た目と動き', () => {
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const cards = (await ui.findAll({ type: 'Box' })).filter(b => b.props.borderStyle === 'round')
-    expect(cards).toHaveLength(4)
+    expect(cards).toHaveLength(2)
     expect(cards.every(b => b.props.borderColor === 'subtle')).toBe(true)
-    expect((await ui.find({ type: 'Text', text: /^0\/2$/ }))?.props.dimColor).toBe(true)
     expect(await ui.find({ type: 'Text', text: /^ 1 体$/ })).toBeDefined()
     expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('地図') // R60
+    await ui.press({ key: 'tab:tasks' })
+    expect((await ui.find({ type: 'Text', text: /^0\/2$/ }))?.props.dimColor).toBe(true)
+    await ui.press({ key: 'tab:diff' })
     expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('HEAD 比')
     await ui.unmount()
   })
@@ -446,11 +484,15 @@ describe('見た目と動き', () => {
     await withTasks($, on)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Client', key: 'task:1' })).toBeDefined()
     expect(await ui.find({ type: 'Client', key: 'agent:a1' })).toBeDefined()
-    expect((await ui.find({ type: 'Text', text: /^○$/ }))?.props.color).toBe('subtle')
     expect((await ui.find({ type: 'Text', text: /^●$/ }))?.props.color).toBe('claude')
     expect((await ui.find({ type: 'Text', text: /^✕$/, in: 'done:a2' }))?.props.color).toBe('error')
+    await ui.press({ key: 'tab:tasks' })
+    expect(await ui.find({ type: 'Client', key: 'task:1' })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^○$/ }))?.props.color).toBe('subtle')
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '2', status: 'completed' })
+    expect((await ui.find({ type: 'Text', text: /^✓$/ }))?.props.color).toBe('success') // R9: 完了は ✓ と控えめな件名
+    expect((await ui.find({ type: 'Text', text: /^ T2$/ }))?.props.dimColor).toBe(true)
     await ui.unmount()
   })
 
@@ -461,6 +503,7 @@ describe('見た目と動き', () => {
     await start($)
     await clock.settle()
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'tab:diff' })
     expect((await ui.find({ type: 'Text', text: /^\+3$/ }))?.props.color).toBe('diffAdded')
     expect((await ui.find({ type: 'Text', text: /^-2$/ }))?.props.color).toBe('diffRemoved')
     expect((await ui.find({ type: 'Text', text: /^▰▰▰$/ }))?.props.color).toBe('diffAdded')
@@ -471,6 +514,7 @@ describe('見た目と動き', () => {
     engine(on)
     const clock = mock.clock(on)
     await withTasks($, on)
+    await show($, 'tasks')
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', text: /^\d+%$/, in: 'progress' }))?.text).toBe('0%')
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
@@ -487,6 +531,7 @@ describe('見た目と動き', () => {
     engine(on)
     mock.clock(on)
     await withTasks($, on)
+    await show($, 'tasks')
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect((await ui.find({ type: 'Text', in: 'task:1' }))?.text).toBe('⠋')
     await ui.advance(100)
@@ -533,10 +578,11 @@ describe('見た目と動き', () => {
     await clock.advance(2000)
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await ui.setMotionReduced(true)
+    expect((await ui.find({ type: 'Text', text: /^Explore 調査$/, in: 'done:a1' }))?.props.dimColor).toBe(true)
+    await ui.press({ key: 'tab:tasks' })
     expect((await ui.find({ type: 'Text', in: 'task:1' }))?.text).toBe('⠹')
     await ui.advance(300)
     expect((await ui.find({ type: 'Text', in: 'task:1' }))?.text).toBe('⠹')
-    expect((await ui.find({ type: 'Text', text: /^Explore 調査$/, in: 'done:a1' }))?.props.dimColor).toBe(true)
     await ui.unmount()
   })
 
@@ -545,6 +591,7 @@ describe('見た目と動き', () => {
     mock.clock(on)
     await withTasks($, on)
     const ui = await $.ui.mount({ ...PANE, surface: 'vscode' })
+    await ui.press({ key: 'tab:tasks' })
     expect(await ui.find({ type: 'Client' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /^⠹$/ })).toBeDefined()
     // vscode は Progress をラベルの Text と塗りの Box に展開して描く
@@ -574,6 +621,210 @@ describe('見た目と動き', () => {
     expect(row?.text.endsWith('…')).toBe(true)
     expect(cellsOf(row?.text ?? '') <= 30 - 4 - 2 - 1).toBe(true) // 内側 26 から └ と印の分を引いた幅に、先頭の空白 1 を足した範囲
     await ui.unmount()
+  })
+})
+
+describe('欄の切り替え', () => {
+  test('R85・R87: 状況の下に 3 つの欄のボタンを並べ、記録が無ければエージェントの欄を強調して出す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    world.agents = [agentInfo('running')]
+    world.diff = { base: 'HEAD', files: [{ path: 'a.ts', renamedFrom: null, added: 1, removed: 0, isBinary: false, isUntracked: false }] }
+    await start($)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const tabs = await Promise.all(['tasks', 'agents', 'diff'].map(id => ui.find({ type: 'Button', key: `tab:${id}` })))
+    expect(tabs.map(b => b?.text)).toEqual(['タスク', 'エージェント 1 体', '差分 1 件']) // タスクが無いときは件数を出さない
+    expect(tabs.map(b => b?.props.hotkey)).toEqual(['t', 'a', 'd'])
+    expect(tabs.map(b => b?.props.variant ?? null)).toEqual([null, 'primary', null])
+    expect(tabs.map(b => b?.props.dimColor ?? null)).toEqual([true, null, true])
+    expect(await ui.find({ type: 'Text', text: /^エージェント$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^差分$/ })).toBeUndefined() // 選んでいない欄は出さない
+    await ui.unmount()
+  })
+
+  test('R86: 押した欄を出し、どれを出しているかを記録する（描き直しても同じ欄）', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await clock.settle()
+    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'tab:diff' })
+    expect((await ui.find({ type: 'Button', key: 'tab:diff' }))?.props.variant).toBe('primary')
+    await ui.unmount()
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Button', key: 'base' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^エージェント$/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('R88: 欄を出していない間も一覧は読み続けるが、差分の中身は差分の欄を出している間だけ取る', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', () => ({ result: {} }))
+    world.diff = { base: 'HEAD', files: [{ path: 'a.ts', renamedFrom: null, added: 1, removed: 0, isBinary: false, isUntracked: false }] }
+    world.patches['a.ts'] = '@@ -1 +1 @@\n-a\n+b'
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    await clock.settle()
+    expect(world.diffs.length > 0).toBe(true)
+    expect(world.diffs.every(d => d.isStatOnly === true)).toBe(true)
+    await show($, 'diff')
+    await clock.settle()
+    expect(world.diffs.at(-1)).toEqual({ base: 'head', paths: ['a.ts'], isStatOnly: false })
+  })
+
+  test('R89: 選んだ欄の中身を、スクロールできる部分（1 つだけ）に置く', async ($, on) => {
+    engine(on)
+    mock.clock(on)
+    let next = 0
+    on('tool.call', (_, e) => {
+      next += 1
+      return { result: { task: { id: String(next), subject: e.tool === 'TaskCreate' ? e.subject : '' } } }
+    })
+    await start($)
+    await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
+    await $.tool.call({ tool: 'TaskCreate', subject: 'B', description: '' })
+    await show($, 'tasks')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const scrolls = (await ui.findAll({ type: 'Box' })).filter(b => b.props.overflowY === 'scroll')
+    expect(scrolls).toHaveLength(1)
+    expect(scrolls[0]?.text.includes('○ B')).toBe(true)
+    expect(scrolls[0]?.text.includes('%')).toBe(false) // 進捗バーはスクロールさせない
+    await ui.unmount()
+  })
+
+  test('R90: 編集・タスクの更新・エージェントの起動があっても、出している欄を変えない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', (_, e) => ({ result: e.tool === 'TaskCreate' ? { task: { id: '1', subject: 'A' } } : {} }))
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    world.agents = [agentInfo('running')]
+    await clock.advance(2000)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Button', key: 'tab:agents' }))?.props.variant).toBe('primary')
+    await ui.unmount()
+  })
+
+  test('R91: m はエージェントの欄、b は差分の欄を出している間だけ置く', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect([await ui.find({ type: 'Button', key: 'view' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual(['m', undefined])
+    await ui.press({ key: 'tab:diff' })
+    expect([await ui.find({ type: 'Button', key: 'view' }), await ui.find({ type: 'Button', key: 'base' })].map(b => b?.props.hotkey)).toEqual([undefined, 'b'])
+    await ui.unmount()
+  })
+})
+
+describe('差分の中身', () => {
+  const file = (path: string, added: number, extra: Record<string, unknown> = {}) => ({ path, renamedFrom: null, added, removed: 0, isBinary: false, isUntracked: false, ...extra })
+  /** 差分の欄を出し、2 ファイル（big.ts が変更行の多い方）の中身を置く */
+  async function withDiff($: Engine, on: On) {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', () => ({ result: {} }))
+    world.diff = { base: 'HEAD', files: [file('big.ts', 9), file('src/small.ts', 1)] }
+    world.patches['big.ts'] = '@@ -1,1 +1,2 @@\n a\n+big'
+    world.patches['src/small.ts'] = '@@ -3 +3 @@\n-x\n+small'
+    await start($)
+    await clock.settle()
+    await show($, 'diff')
+    await clock.settle()
+    return { world, clock }
+  }
+  const codeOf = async ($: Engine) => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const code = await ui.find({ type: 'Code' })
+    const marks = (await ui.findAll({ type: 'Text', text: /^▸ \S/ })).map(t => t.text) // 行全体の Text（印だけの Text は除く）
+    await ui.unmount()
+    return { code: code?.props as { source?: string; format?: string; path?: string; wrap?: string } | undefined, marks }
+  }
+
+  test('R92・R93: 一覧の下に、変更行の最も多いファイルの中身を色付きの差分で出し、その行に ▸ を付ける', async ($, on) => {
+    await withDiff($, on)
+    const { code, marks } = await codeOf($)
+    expect(code).toEqual({ source: '@@ -1,1 +1,2 @@\n a\n+big', format: 'diff', path: 'big.ts', wrap: 'truncate-end' })
+    expect(marks).toEqual(['▸ big.ts'])
+  })
+
+  test('R93: 追従の間は、直近に編集したファイル（リポジトリの根からの相対パス）の中身を出す（S1）', async ($, on) => {
+    const { clock } = await withDiff($, on)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/src/small.ts', old_string: 'x', new_string: 'small' })
+    await clock.settle()
+    const { code, marks } = await codeOf($)
+    expect([code?.path, code?.source]).toEqual(['src/small.ts', '@@ -3 +3 @@\n-x\n+small'])
+    expect(marks).toEqual(['▸ src/small.ts'])
+  })
+
+  test('R94: ファイルの行を押すと固定し、（固定）を付け、そのあとの編集では替えない（S2・S5）', async ($, on) => {
+    const { clock } = await withDiff($, on)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'file:src/small.ts' })
+    await clock.settle()
+    expect((await ui.find({ type: 'Code' }))?.props.path).toBe('src/small.ts')
+    expect(await ui.find({ type: 'Text', text: /^（固定）$/ })).toBeDefined()
+    await $.tool.call({ tool: 'Write', file_path: '/repo/big.ts', content: 'x' })
+    await clock.settle()
+    expect((await ui.find({ type: 'Code' }))?.props.path).toBe('src/small.ts')
+    await ui.unmount()
+  })
+
+  test('R96: 固定したファイルが一覧から消えたら、追従に戻す（S9）', async ($, on) => {
+    const { world, clock } = await withDiff($, on)
+    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'file:src/small.ts' })
+    await ui.unmount()
+    world.diff = { base: 'HEAD', files: [file('big.ts', 9)] }
+    await $.tool.call({ tool: 'Bash', command: 'git checkout src/small.ts' })
+    await clock.settle()
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Code' }))?.props.path).toBe('big.ts')
+    expect(await ui.find({ type: 'Text', text: /^（固定）$/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('R97: 中身の無いファイル・バイナリは、中身の場所に理由を出す', async ($, on) => {
+    const { world, clock } = await withDiff($, on)
+    delete world.patches['big.ts']
+    await $.tool.call({ tool: 'Bash', command: 'touch' })
+    await clock.settle()
+    expect(await texts($)).toContain('中身を出せません（中身が無い）')
+    world.diff = { base: 'HEAD', files: [file('logo.png', 0, { isBinary: true })] }
+    await $.tool.call({ tool: 'Bash', command: 'touch' })
+    await clock.settle()
+    expect(await texts($)).toContain('中身を出せません（バイナリ）')
+  })
+
+  test('R98: 最後のまとまりが途中で切れていたら、閉じたまとまりまでを出して「… 以降は省略」を付ける', async ($, on) => {
+    const { world, clock } = await withDiff($, on)
+    world.patches['big.ts'] = '@@ -1 +1 @@\n-a\n+b\n@@ -9,3 +9,3 @@\n x\n-y'
+    await $.tool.call({ tool: 'Bash', command: 'touch' })
+    await clock.settle()
+    const { code } = await codeOf($)
+    expect(code?.source).toBe('@@ -1 +1 @@\n-a\n+b')
+    expect(await texts($)).toContain('… 以降は省略')
+  })
+
+  test('R18: 中身を出しているファイルが上位 8 件に入らなければ、9 行目に足す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', () => ({ result: {} }))
+    world.diff = { base: 'HEAD', files: [...Array.from({ length: 9 }, (_, i) => file(`f${i}.ts`, 10 + i)), file('tiny.ts', 1)] }
+    world.patches['tiny.ts'] = '@@ -1 +1 @@\n-a\n+b'
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/tiny.ts', old_string: 'a', new_string: 'b' })
+    await clock.settle()
+    const shown = await texts($, 'diff')
+    expect(shown).toContain('▸ tiny.ts')
+    expect(shown).toContain('… 他 1 件')
   })
 })
 
@@ -843,6 +1094,63 @@ describe('サブセッション', () => {
     expect(world.herdrRuns).toBe(1)
   })
 
+  /** サブセッションのログに tool_use の行を置き、設定フォルダの tasks/<ID>/ にタスクを置く */
+  const TASKS = '/home/u/.claude/tasks/s-0002'
+  const toolUse = (name: string, input: Record<string, unknown>) =>
+    JSON.stringify({ type: 'assistant', message: { id: 'm9', content: [{ type: 'tool_use', id: 'tu1', name, input }] } })
+  function withPeerWork(world: World, tasks: Record<string, unknown>[] | null) {
+    withPeer(world)
+    world.files[PEER_LOG] = `${toolUse('Read', { file_path: '/repo/b.ts' })}\n`
+    if (tasks === null) return
+    world.dirs[TASKS] = tasks.map(t => ({ name: `${String(t.id)}.json`, kind: 'file' as const }))
+    for (const t of tasks) world.files[`${TASKS}/${String(t.id)}.json`] = JSON.stringify(t)
+  }
+
+  test('R99・R100・R101: 稼働中のサブセッションは、2 行目に作業中のタスク · 直近のツール · 経過を出す（T1）', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    withPeerWork(world, [
+      { id: '2', subject: '材料を集める', activeForm: '材料を集めています', status: 'in_progress' },
+      { id: '1', subject: '始める', activeForm: '始めています', status: 'completed' },
+    ])
+    await start($)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /^材料を集めています$/ })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: /^ · Read {2}b\.ts$/ }))?.props.dimColor).toBe(true)
+    expect(await ui.find({ type: 'Client', key: 'peer-clock:s-0002' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^稼働中 $/ })).toBeUndefined() // 「稼働中」を置き換える
+    await ui.unmount()
+  })
+
+  test('R102: タスクのフォルダが無ければ、直近のツール · 経過で出す（T3）', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    withPeerWork(world, null)
+    await start($)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /^Read {2}b\.ts$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^稼働中 $/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('R99: 稼働中でなければ、作業中のタスクがあっても状態の言葉で出す（T5）', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    withPeerWork(world, [{ id: '1', subject: '材料を集める', status: 'in_progress' }])
+    world.herdr = herdrList([
+      ['self-0001', 'tA', 'working'],
+      ['s-0002', 'tA', 'blocked'],
+    ])
+    await start($)
+    await clock.settle()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /^返事待ち $/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^材料を集める$/ })).toBeUndefined()
+    await ui.unmount()
+  })
+
   test('R56: ログが見つからなければ、2 行目は状態の言葉と経過だけ', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
@@ -1017,6 +1325,56 @@ describe('地図', () => {
     const plain = await $.ui.mount({ ...PANE, surface: 'vscode' }) // Client の無い画面では光らせずに線だけ出す
     expect(await plain.find({ type: 'Client' })).toBeUndefined()
     expect((await plain.find({ type: 'Text', text: '━━' }))?.props.color).toBe('diffAdded')
+    await plain.unmount()
+  })
+
+  test('R103: 光っている 1 秒の間に、書いた線はノードから ○ へ、読んだ線は ○ からノードへ点が 1 回進む', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/b.ts' })
+    const ui = await mapView($)
+    const dot = async (key: string) => (await ui.find({ type: 'Text', text: /^[•●]$/, in: key }))?.text
+    expect(await dot('edge:main:/repo/a.ts')).toBe('•') // 書いた: ノードの側から
+    expect(await dot('edge:main:/repo/b.ts')).toBe('●') // 読んだ: ○ の上から
+    await ui.advance(950)
+    expect(await dot('edge:main:/repo/a.ts')).toBe('●')
+    expect(await dot('edge:main:/repo/b.ts')).toBe('•')
+    await ui.advance(100)
+    expect(await dot('edge:main:/repo/a.ts')).toBeUndefined()
+    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('diffAdded')
+    await ui.unmount()
+  })
+
+  test('R104・R105: 動いているエージェントへの線に、4 マスおきの点を 0.25 秒に 1 マス流す。動きを減らす設定と Client の無い画面では流さない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    const ui = await mapView($)
+    const cells = (await ui.findAll({ type: 'Client' })).filter(c => c.key?.startsWith('trunk:a1~'))
+    expect(cells.length).toBeGreaterThan(1)
+    const dots = async () => {
+      const out: number[] = []
+      for (const c of cells) if ((await ui.find({ type: 'Text', in: c.key }))?.text === '•') out.push(Number(c.key?.split('~')[1]))
+      return out.sort((a, b) => a - b)
+    }
+    const frame = Math.floor(T0 / 250)
+    const expected = (f: number) => cells.map(c => Number(c.key?.split('~')[1])).filter(i => (((i - f) % 4) + 4) % 4 === 0).sort((a, b) => a - b)
+    expect(await dots()).toEqual(expected(frame))
+    await ui.advance(250)
+    expect(await dots()).toEqual(expected(frame + 1))
+    await ui.setMotionReduced(true)
+    expect(await dots()).toEqual([])
+    await ui.unmount()
+    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
+    if ((await plain.find({ type: 'Button', key: 'view' }))?.text === '地図') await plain.press({ key: 'view' })
+    expect(await plain.find({ type: 'Client' })).toBeUndefined()
+    expect(await plain.find({ type: 'Text', text: '•' })).toBeUndefined()
     await plain.unmount()
   })
 

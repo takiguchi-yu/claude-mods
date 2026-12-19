@@ -1,7 +1,9 @@
 // 地図の純粋な関数のテスト。名前の R 番号は .scratch/work-pane/spec.md を指す。値はすべて架空のもの。
 import { describe, expect, test } from 'claude-code/testing'
 
-import { addTouch, assignSlots, drawMap, GLOW_MS, isHumanAsk, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf } from '../hooks/map'
+import { addTouch, assignSlots, drawMap, GLOW_MS, isHumanAsk, MAX_MAP_AGENTS, MAX_MAP_FILES, touchOf, TRUNK_GAP } from '../hooks/map'
+import { dotAt } from '../hooks/glow'
+import { isDotAt } from '../hooks/trunk'
 import type { MapNode, Part } from '../hooks/map'
 import { cellsOf } from '../hooks/model'
 import { scanTouches } from '../hooks/transcript'
@@ -119,7 +121,9 @@ describe('地図の並べ方', () => {
     expect(edgeText(rows, 'edge:main:/r/hooks/model.ts')).toBe('───○')
     expect(edges(rows).find(e => e.key === 'edge:main:/r/hooks/model.ts')?.color).toBe('subtle')
     expect(edgeText(rows, 'edge:a1:/r/types/index.d.ts')).toBe('╱────○')
-    const spokes = rows.flat().filter(p => p.kind === 'text' && /[╱╲│]/.test(p.text))
+    // 終わったエージェントへの線は subtle の文字（動いているものへの線は R104 の幹）
+    const still = drawMap(main, [done], 86, T)
+    const spokes = still.flat().filter(p => p.kind === 'text' && /[╱╲│]/.test(p.text))
     expect(spokes.length).toBeGreaterThan(0)
     expect(spokes.every(p => p.kind === 'text' && p.color === 'subtle')).toBe(true)
   })
@@ -200,12 +204,63 @@ describe('地図の並べ方', () => {
   test('R72: 線と印の部品の key は、地図全体で重ならない（画面は同じ key の Client を 2 度描けない）', () => {
     // main の左右に 5 つずつ置くと、上下 2 段目の斜めが 2 行にまたがる
     const many = MAIN_NODE(Array.from({ length: 10 }, (_, i) => touch(`/r/m${i}.ts`)))
-    const kids = [node('a0', 'A0', [touch('/r/x.ts'), touch('/r/y.ts', 'write')])]
+    const kids = [node('a0', 'A0', [touch('/r/x.ts'), touch('/r/y.ts', 'write')]), node('a1', 'A1', [])]
     const keys = drawMap(many, kids, 86, T, new Map())
       .flat()
       .flatMap(p => (p.kind === 'text' ? [] : [p.key]))
     expect(keys.some(k => k.includes('~'))).toBe(true)
+    expect(keys.filter(k => k.startsWith('trunk:')).length).toBeGreaterThan(0) // R104 の幹も含めて
     expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  test('R103: ファイルへの線の各升目に、ノードの側を 0 とする番号を 1 つずつ振り、○ が最後。書いたら out、読んだら in', () => {
+    const rows = drawMap(MAIN_NODE(Array.from({ length: 10 }, (_, i) => touch(`/r/m${i}.ts`, i % 2 === 0 ? 'write' : 'read'))), [explore], 86, T, new Map())
+    const byLine = new Map<string, { ch: string; idx: number; length: number; flow: string }[]>()
+    for (const e of edges(rows)) {
+      const base = e.key.split('~')[0] as string
+      const cells = byLine.get(base) ?? []
+      Array.from(e.text).forEach((ch, i) => cells.push({ ch, idx: e.idx[i] as number, length: e.length, flow: e.flow }))
+      byLine.set(base, cells)
+    }
+    expect(byLine.size).toBe(12)
+    for (const [key, cells] of byLine) {
+      const length = cells[0]?.length as number
+      expect(cells.every(c => c.length === length)).toBe(true)
+      expect(cells.map(c => c.idx).sort((a, b) => a - b)).toEqual(Array.from({ length }, (_, i) => i))
+      expect(cells.find(c => c.idx === length - 1)?.ch).toBe('○')
+      expect(cells.every(c => c.flow === (/[━]/.test(cells.map(x => x.ch).join('')) ? 'out' : 'in'))).toBe(true)
+      expect(key.startsWith('edge:')).toBe(true)
+    }
+    // 狭いときの形（R74）は、ファイル側が 1、ノード側が 0 の 2 マス
+    expect(edges(drawMap(main, [], 49, T)).map(e => [e.idx, e.length])).toEqual([
+      [[1, 0], 2],
+      [[1, 0], 2],
+      [[1, 0], 2],
+    ])
+  })
+
+  test('R103: 点は GLOW_MS の間に、書いたらノードから ○ へ、読んだら ○ からノードへ 1 回進む', () => {
+    const ticks = Array.from({ length: GLOW_MS / 50 }, (_, t) => t)
+    expect(ticks.map(t => dotAt(t, 4, 'out'))).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3])
+    expect(dotAt(0, 4, 'in')).toBe(3)
+    expect(dotAt(19, 4, 'in')).toBe(0)
+    expect(dotAt(25, 4, 'out')).toBe(3) // 時間を過ぎても線の外に出ない
+  })
+
+  test('R104: 動いているノードへの線だけを、main の側を 0 とする番号付きの 1 マスずつの幹にする', () => {
+    const rows = drawMap(main, [explore, done], 86, T, new Map())
+    const trunks = rows.flat().filter((p): p is Extract<Part, { kind: 'trunk' }> => p.kind === 'trunk')
+    expect(trunks.length).toBeGreaterThan(0)
+    expect(trunks.every(p => p.key === `trunk:a1~${p.idx}` && p.text.length === 1)).toBe(true)
+    expect(trunks.map(p => p.idx).sort((a, b) => a - b)).toEqual(Array.from({ length: trunks.length }, (_, i) => i))
+    expect(trunks.some(p => p.key.startsWith('trunk:a2'))).toBe(false)
+  })
+
+  test('R104: 点は 4 マスおきに置き、コマが進むと main からノードへ 1 マス進む', () => {
+    expect(TRUNK_GAP).toBe(4)
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 0))).toEqual([0, 4, 8])
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 1))).toEqual([1, 5])
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8].filter(i => isDotAt(i, 7))).toEqual([3, 7])
   })
 
   test('R79: 置き場は前に当てたものを保ち、新しいエージェントには空いている一番若い番号を当てる', () => {

@@ -9,8 +9,12 @@ import { cellsOf, fit } from './model'
 export const MAX_MAP_FILES = 12
 /** 出すエージェントの上限（main を除く。R71） */
 export const MAX_MAP_AGENTS = 6
-/** 線を光らせる長さ（R72） */
+/** 線を光らせる長さ（R72）。点もこの間に端から端まで流す（R103） */
 export const GLOW_MS = 1000
+/** 幹の点が 1 マス進む間（R104） */
+export const TRUNK_MS = 250
+/** 幹の点の間隔（マス。R104） */
+export const TRUNK_GAP = 4
 /** この幅に満たなければ、ファイルごとの 1 行で出す（R74） */
 export const MIN_MAP_CELLS = 50
 /** 名前に使える最小の幅。これを割るなら R74 の形にする */
@@ -52,11 +56,19 @@ export function addTouch(list: readonly Touch[], t: Touch): Touch[] {
 export type Mark = { kind: 'spin' } | { kind: 'text'; text: string; color: string }
 export type MapNode = { id: string; mark: Mark; label: string; isDim?: boolean; touches: readonly Touch[] }
 
-/** 1 行を組み立てる部品。spin はスピナー、edge はファイルへの線（光らせることがある） */
+/** 点の向き（R103）。in はファイルの ○ からノードへ（読んだ）、out はノードから ○ へ（書いた） */
+export type Flow = 'in' | 'out'
+
+/**
+ * 1 行を組み立てる部品。spin はスピナー、edge はファイルへの線（光らせ、点を流すことがある）、
+ * trunk は main から動いているノードへの線の 1 マス（点を流す）。
+ * idx は線の中の番号（ノードの側が 0）で、edge は文字ごと、length は線のマスの数
+ */
 export type Part =
   | { kind: 'text'; text: string; color?: string; isDim?: boolean }
   | { kind: 'spin'; key: string }
-  | { kind: 'edge'; key: string; text: string; color: string; at: number; isFresh: boolean }
+  | { kind: 'edge'; key: string; text: string; color: string; at: number; isFresh: boolean; idx: number[]; length: number; flow: Flow }
+  | { kind: 'trunk'; key: string; text: string; idx: number }
 
 type Shown = { node: MapNode; files: Touch[] }
 
@@ -90,7 +102,8 @@ function namesOf(shown: readonly Shown[]): Map<string, string> {
 const pad = (s: string, cells: number) => s + ' '.repeat(Math.max(0, cells - cellsOf(s)))
 const space = (cells: number): Part => ({ kind: 'text', text: ' '.repeat(cells) })
 
-function edgeOf(node: MapNode, t: Touch, now: number): Part {
+/** ファイルへの線の見た目。狭いときの形（R74）では 2 マスの線で、左がファイル側（番号 1）、右がノード側（番号 0） */
+function edgeOf(node: MapNode, t: Touch, now: number): Extract<Part, { kind: 'edge' }> {
   return {
     kind: 'edge',
     key: `edge:${node.id}:${t.path}`,
@@ -98,6 +111,9 @@ function edgeOf(node: MapNode, t: Touch, now: number): Part {
     color: t.kind === 'write' ? 'diffAdded' : 'subtle',
     at: t.at,
     isFresh: t.at > 0 && now - t.at < GLOW_MS,
+    idx: [1, 0],
+    length: 2,
+    flow: t.kind === 'write' ? 'out' : 'in',
   }
 }
 
@@ -184,7 +200,8 @@ export function assignSlots(prev: ReadonlyMap<string, number>, ids: readonly str
 /** 升目 1 つ分の中身。tail は全角の右半分 */
 type Ink =
   | { kind: 'line'; ch: string }
-  | { kind: 'edge'; ch: string; key: string; color: string; at: number; isFresh: boolean }
+  | { kind: 'edge'; ch: string; key: string; color: string; at: number; isFresh: boolean; idx: number; length: number; flow: Flow }
+  | { kind: 'trunk'; ch: string; key: string; idx: number }
   | { kind: 'text'; ch: string; color?: string; isDim?: boolean }
   | { kind: 'spin'; key: string }
   | { kind: 'tail' }
@@ -238,12 +255,14 @@ function merged(row: readonly (Ink | undefined)[]): Part[] {
             ? { kind: 'text', text: ink.ch, ...(ink.color === undefined ? {} : { color: ink.color }), ...(ink.isDim === true ? { isDim: true } : {}) }
             : ink.kind === 'spin'
               ? { kind: 'spin', key: ink.key }
-              : { kind: 'edge', key: ink.key, text: ink.ch, color: ink.color, at: ink.at, isFresh: ink.isFresh }
+              : ink.kind === 'trunk'
+                ? { kind: 'trunk', key: ink.key, text: ink.ch, idx: ink.idx }
+                : { kind: 'edge', key: ink.key, text: ink.ch, color: ink.color, at: ink.at, isFresh: ink.isFresh, idx: [ink.idx], length: ink.length, flow: ink.flow }
     const last = out[out.length - 1]
     if (last !== undefined && last.kind === 'text' && next.kind === 'text' && last.color === next.color && last.isDim === next.isDim)
       out[out.length - 1] = { ...last, text: last.text + next.text }
     else if (last !== undefined && last.kind === 'edge' && next.kind === 'edge' && last.key === next.key)
-      out[out.length - 1] = { ...last, text: last.text + next.text }
+      out[out.length - 1] = { ...last, text: last.text + next.text, idx: [...last.idx, ...next.idx] }
     else out.push(next)
   }
   return out
@@ -282,19 +301,23 @@ function drawFan(cv: Canvas, node: MapNode, row: number, anchor: number, side: 1
   const { mid, ups, downs } = split(leaves)
   const leafCol = anchor + side * reach(leaves)
   // 線の部品の key は、葉の ○ がある行では edge:<ノード>:<パス>、斜めだけが通るほかの行では末尾に ~<段> を付ける。
-  // 画面は同じ key の Client を 2 度描けない（行が違っても）ため
-  const ink = (t: Touch, ch: string, step?: number): Ink => {
+  // 画面は同じ key の Client を 2 度描けない（行が違っても）ため。
+  // 点を流すため（R103）、線の各マスに、ノードの側から数えた番号（idx）と線のマスの数（length）を持たせる
+  const ink = (t: Touch, ch: string, idx: number, length: number, step?: number): Ink => {
     const e = edgeOf(node, t, now)
-    if (e.kind !== 'edge') return { kind: 'line', ch }
-    return { kind: 'edge', ch, key: step === undefined ? e.key : `${e.key}~${step}`, color: e.color, at: e.at, isFresh: e.isFresh }
+    const key = step === undefined ? e.key : `${e.key}~${step}`
+    return { kind: 'edge', ch, key, color: e.color, at: e.at, isFresh: e.isFresh, idx, length, flow: e.flow }
   }
-  const leaf = (r: number, l: Leaf, from: number) => {
-    for (let c = from; c !== leafCol; c += side) cv.put(r, c, ink(l.t, l.t.kind === 'write' ? '━' : '─'))
-    cv.put(r, leafCol, ink(l.t, '○'))
+  /** 斜めの j マスの後に、from から ○ まで横に引く。線のマスの数は 斜め・横・○ の合計 */
+  const leaf = (r: number, l: Leaf, from: number, j: number) => {
+    const length = j + Math.abs(leafCol - from) + 1
+    let n = j
+    for (let c = from; c !== leafCol; c += side) cv.put(r, c, ink(l.t, l.t.kind === 'write' ? '━' : '─', n++, length))
+    cv.put(r, leafCol, ink(l.t, '○', n, length))
     const name = fit(l.name, nameCells)
     cv.write(r, side === 1 ? leafCol + 2 : leafCol - 1 - cellsOf(name), name)
   }
-  if (mid !== undefined) leaf(row, mid, anchor)
+  if (mid !== undefined) leaf(row, mid, anchor, 0)
   for (const [list, v] of [
     [ups, -1],
     [downs, 1],
@@ -303,8 +326,9 @@ function drawFan(cv: Canvas, node: MapNode, row: number, anchor: number, side: 1
       const j = i + 1
       const start = anchor + side * 2 * (list.length - j)
       const ch = (v === -1) === (side === 1) ? '╱' : '╲'
-      for (let k = 1; k <= j; k += 1) cv.put(row + v * k, start + side * (k - 1), ink(l.t, ch, k === j ? undefined : k))
-      leaf(row + v * j, l, start + side * j)
+      const length = j + Math.abs(leafCol - (start + side * j)) + 1
+      for (let k = 1; k <= j; k += 1) cv.put(row + v * k, start + side * (k - 1), ink(l.t, ch, k - 1, length, k === j ? undefined : k))
+      leaf(row + v * j, l, start + side * j, j)
     })
   }
 }
@@ -409,16 +433,23 @@ function radial(shown: readonly Shown[], names: ReadonlyMap<string, string>, wid
   }
 
   const cv = new Canvas(width)
-  // 線（main とエージェント）を先に、ノードと名前を後に書く
+  // 線（main とエージェント）を先に、ノードと名前を後に書く。
+  // R104: スピナーで出すノードへの線は、main の側から数えた番号を持つ 1 マスずつの部品にする（点を流す）
   for (const p of placed) {
     const row = rowOf.get(p) as number
+    const isFlowing = p.kid.node.mark.kind === 'spin'
+    let n = 0
+    const put = (r: number, c: number, ch: string) => {
+      cv.put(r, c, isFlowing ? { kind: 'trunk', ch, key: `trunk:${p.kid.node.id}~${n}`, idx: n } : { kind: 'line', ch })
+      n += 1
+    }
     if (p.h === 0) {
-      for (let r = p.v; r !== row; r += p.v) cv.put(r, cx, { kind: 'line', ch: '│' })
+      for (let r = p.v; r !== row; r += p.v) put(r, cx, '│')
       continue
     }
     const ch = (p.v === -1) === (p.h === 1) ? '╱' : '╲'
-    for (let k = 1; k < GAP; k += 1) cv.put(p.v * k, cx + p.h * k, { kind: 'line', ch })
-    for (let r = p.v * GAP; r !== row; r += p.v) cv.put(r, cx + p.h * GAP, { kind: 'line', ch: '│' })
+    for (let k = 1; k < GAP; k += 1) put(p.v * k, cx + p.h * k, ch)
+    for (let r = p.v * GAP; r !== row; r += p.v) put(r, cx + p.h * GAP, '│')
   }
   drawNode(cv, 0, mm, me.node, mainCells - 2)
   drawFan(cv, me.node, 0, mainLeft, -1, lefts, lw, now)

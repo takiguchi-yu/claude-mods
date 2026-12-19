@@ -1,4 +1,4 @@
-// セッションのログ（JSONL）から、最後の assistant の言葉（R40〜R42・R53）と、触ったファイル（R66・R67）を取る。
+// セッションのログ（JSONL）から、最後の assistant の言葉（R40〜R42・R53）と、触ったファイル（R66・R67）と、最後のツール呼び出し（R101）を取る。
 // ログは 1 行に 1 つの content ブロックで書かれ、同じメッセージの行は message.id が同じ。
 // 末尾 128 KB に text が 1 つも無いことがある（ツールの出力が大きいとき）ので、初回は 1 MiB 読む。
 
@@ -131,6 +131,30 @@ export function scanTouches(chunk: string): LogEvent[] {
     }
   }
   return events
+}
+
+/** JSONL の断片の、最後の tool_use（R101）。サブエージェントの行（isSidechain）は飛ばす。無ければ null */
+export function lastToolOf(chunk: string): { name: string; input: Record<string, unknown> } | null {
+  const lines = chunk.split('\n')
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const raw = lines[i] as string
+    if (!raw.includes('"tool_use"')) continue
+    let row: unknown
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      continue // 書きかけの行
+    }
+    const o = row as { type?: unknown; isSidechain?: unknown; message?: { content?: unknown } }
+    if (o.type !== 'assistant' || o.isSidechain === true || !Array.isArray(o.message?.content)) continue
+    const blocks = o.message.content as unknown[]
+    for (let j = blocks.length - 1; j >= 0; j -= 1) {
+      const b = blocks[j] as { type?: unknown; name?: unknown; input?: unknown }
+      if (b.type === 'tool_use' && typeof b.name === 'string' && typeof b.input === 'object' && b.input !== null)
+        return { name: b.name, input: b.input as Record<string, unknown> }
+    }
+  }
+  return null
 }
 
 /**
