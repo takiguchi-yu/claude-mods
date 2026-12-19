@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, Peer, SessionNow, Task, UsageNow } from '../types'
+import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, PaneView, Peer, SessionNow, Task, Touch, UsageNow } from '../types'
 import { herdrResult, nextPeers, sameTab } from './herdr'
 import type { HerdrResult } from './herdr'
 import {
@@ -34,7 +34,9 @@ import {
   hms,
 } from './model'
 import type { Look, PeerRow } from './model'
-import { projectDirOf, Transcript } from './transcript'
+import { addTouch, drawMap, isHumanAsk, touchOf } from './map'
+import type { MapNode, Part } from './map'
+import { bodyOf, projectDirOf, scanTouches, Transcript } from './transcript'
 
 const PANE = 'work-pane'
 const TITLE = '作業のいま'
@@ -58,6 +60,8 @@ const usage = atom({ plugin: 'work-pane', key: 'usage' } as const, { usd: null, 
 const words = atom({ plugin: 'work-pane', key: 'words' } as const, {} as Record<string, LastWords>, { shape: 'words-1' })
 const counts = atom({ plugin: 'work-pane', key: 'counts' } as const, {} as Record<string, Counts>, { shape: 'counts-1' })
 const peers = atom({ plugin: 'work-pane', key: 'peers' } as const, [] as Peer[], { shape: 'peers-1' })
+const touches = atom({ plugin: 'work-pane', key: 'touches' } as const, {} as Record<string, Touch[]>, { shape: 'touches-1' })
+const paneView = atom({ plugin: 'work-pane', key: 'view' } as const, 'tree' as PaneView, { shape: 'view-1' })
 
 /** サブセッションのログが見つからなかったとき、探し直すまでの間（R56） */
 const RETRY_MS = 30_000
@@ -79,6 +83,12 @@ const peerLogs = new Map<string, Transcript | number>()
 const peerCwd = new Map<string, string>()
 /** ログを探す根。このセッションの根と、ほかの設定フォルダ（~/.claude*）の projects。初めて探すときに決める */
 let logRoots: string[] | null = null
+/** 人が依頼を送ってから、まだ main のターンが始まっていない（R65・R77） */
+let asked = false
+/** サブセッションごとに、記録した tool_use の id（R66: 同じ id は 1 回だけ数える） */
+const peerSeen = new Map<string, Set<string>>()
+/** サブセッションごとに、区切りに使った依頼の id（R67: ログを重ねて読み直しても区切り直さない） */
+const peerPrompts = new Map<string, Set<string>>()
 /** herdr を起動できなかった。再読み込みまで呼ばない（R55） */
 let herdrGone = false
 /** 読み取りが前の周期から続いているもの。重ねて走らせない */
@@ -131,6 +141,11 @@ export const register: Register = on => {
     count($, who, 'calls') // R46
     const ran = await next(e)
     const failed = ran.deny !== undefined || ran.isError === true // R8
+    const touched = failed ? null : touchOf(e.tool, input) // R63・R64
+    if (touched !== null) {
+      const at = await $.clock.now()
+      await update($, touches, all => ({ ...all, [who]: addTouch(all[who] ?? [], { ...touched, at }) }))
+    }
     if (!failed && e.tool === 'TaskCreate') {
       const task = (ran.result as { task?: { id?: unknown; subject?: unknown } } | undefined)?.task
       if (typeof task?.id === 'string') {
@@ -149,10 +164,22 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e)) // 見ているだけなので、記録に失敗しても呼び出しはそのまま通す
 
   // R14: main の新しいターンで、終わったエージェントを木から外す
+  // R65: 人が送った依頼を覚えておき、それで始まる main のターンで地図の記録を区切る
+  on('prompt.submit', async ($, e, next) => {
+    if (isHumanAsk(e.origin.kind)) asked = true
+    return next(e)
+  })
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       const now = await read($, agents)
       await update($, hidden, list => hideFinished(list, now))
+      // R65・R77: 人の依頼で始まったターンだけ、main とサブエージェントの記録を消す（報告・通知で始まったターンでは残す）。
+      // サブセッションの記録は、そのログの依頼で区切る（R67）
+      if (asked) {
+        asked = false
+        await update($, touches, all => Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('peer:'))))
+      }
     }
     return next(e)
   })
@@ -182,6 +209,8 @@ export const register: Register = on => {
     const said = await read($, words)
     const tally = await read($, counts)
     const subs = await read($, peers)
+    const shownView = await read($, paneView)
+    const allTouches = await read($, touches)
     const width = Math.max(24, e.props.bodyColumns)
     /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
     const inner = width - 4
@@ -417,12 +446,77 @@ export const register: Register = on => {
       </Button>
     )
 
+    // ---- 地図（R60〜R75） ----
+    const viewToggle = (
+      <Button key="view" hotkey="m" onPress={async () => void (await update($, paneView, v => (v === 'tree' ? 'map' : 'tree')))}>
+        {shownView === 'tree' ? '地図' : '木'}
+      </Button>
+    )
+    const mainNode: MapNode = { id: MAIN, mark: { kind: 'text', text: '●', color: 'claude' }, label: 'main', touches: allTouches[MAIN] ?? [] }
+    const otherNodes: MapNode[] = withPeers(rows, subs).flatMap((r): MapNode[] => {
+      if ('peer' in r) {
+        const pl = peerLook(r.peer.status)
+        const key = `peer:${r.peer.id}`
+        return [
+          {
+            id: key,
+            mark: pl.isSpinning ? { kind: 'spin' } : { kind: 'text', text: pl.mark, color: pl.color },
+            label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
+            touches: allTouches[key] ?? [],
+          },
+        ]
+      }
+      if (r.depth === 0) return []
+      const mark = r.mark
+      return [
+        {
+          id: r.id,
+          mark: mark === '' ? { kind: 'spin' } : { kind: 'text', text: mark, color: mark === '✓' ? 'success' : 'error' },
+          label: r.label,
+          isDim: mark !== '',
+          touches: allTouches[r.id] ?? [],
+        },
+      ]
+    })
+    const partOf = (p: Part, j: number) => {
+      if (p.kind === 'spin') return spinner(p.key)
+      if (p.kind === 'edge')
+        return Client !== null ? (
+          <Client key={p.key} module="./glow.tsx" props={{ text: p.text, color: p.color, at: p.at, isFresh: p.isFresh }} />
+        ) : (
+          <Text key={`e${j}`} color={p.color}>
+            {p.text}
+          </Text>
+        )
+      return (
+        <Text key={`t${j}`} color={p.color} dimColor={p.isDim}>
+          {p.text}
+        </Text>
+      )
+    }
+    const mapBody = (
+      <Box flexDirection="column">
+        {drawMap(mainNode, otherNodes, inner, now).map((parts, i) => (
+          <Box flexDirection="row" key={`map:${i}`}>
+            {parts.map(partOf)}
+          </Box>
+        ))}
+      </Box>
+    )
+
     const others = rows.length - 1 + subs.length
     return (
       <Box flexDirection="column">
         {card('状況', <Text dimColor>{usageText(used.usd, used.percent)}</Text>, statusBody)}
         {card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody)}
-        {card('エージェント', <Text dimColor>{`${others} 体`}</Text>, agentBody)}
+        {card(
+          'エージェント',
+          <Box flexDirection="row">
+            {viewToggle}
+            <Text dimColor>{` ${others} 体`}</Text>
+          </Box>,
+          shownView === 'map' ? mapBody : agentBody,
+        )}
         {card('差分', toggle, diffBody)}
       </Box>
     )
@@ -505,15 +599,44 @@ async function pollWords($: EngineInterface) {
   await readWords($, MAIN, mainLog)
 }
 
-async function readWords($: EngineInterface, key: string, log: Transcript) {
+/** ログの増えた分を読み、最後の言葉を更新する。読んだ本文と、読み込み直後の 1 回目だったかを返す */
+async function readWords($: EngineInterface, key: string, log: Transcript): Promise<{ body: string; isFirst: boolean } | null> {
   const { size } = await $.fs.stat(log.path)
   const range = log.range(size)
-  if (range === null) return
+  if (range === null) return null
+  const isFirst = log.isFirst
   const { text, offset } = await readFrom($, log.path, range)
   const prev = (await read($, words))[key] ?? null
   const next = log.absorb(text, offset, size, prev)
   if (next !== null && (prev === null || next.messageId !== prev.messageId || next.last !== prev.last || next.at !== prev.at))
     await update($, words, m => ({ ...m, [key]: next }))
+  return { body: bodyOf(text, offset), isFirst }
+}
+
+/** サブセッションのログの本文から、触ったファイルを記録する（R66・R67） */
+async function takeTouches($: EngineInterface, peerId: string, body: string, isFirst: boolean) {
+  const events = scanTouches(body)
+  if (events.length === 0) return
+  const key = `peer:${peerId}`
+  const at = isFirst ? 0 : await $.clock.now() // 読み込み直後の 1 回目は光らせない
+  let seen = new Set(peerSeen.get(peerId) ?? [])
+  const prompts = new Set(peerPrompts.get(peerId) ?? [])
+  let list = (await read($, touches))[key] ?? []
+  for (const ev of events) {
+    if (ev.kind === 'prompt') {
+      if (prompts.has(ev.id)) continue
+      prompts.add(ev.id)
+      list = []
+      seen = new Set()
+      continue
+    }
+    if (seen.has(ev.id)) continue
+    seen.add(ev.id)
+    list = addTouch(list, { path: ev.path, kind: ev.touch, at })
+  }
+  peerSeen.set(peerId, seen)
+  peerPrompts.set(peerId, prompts)
+  await update($, touches, all => ({ ...all, [key]: list }))
 }
 
 /**
@@ -544,7 +667,9 @@ async function pollPeers($: EngineInterface) {
   if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, peers, () => next)
   for (const peer of next) {
     const log = await peerLog($, peer.id, now)
-    if (log !== null) await readWords($, peer.id, log).catch(() => undefined) // R56: 読めなければ状態と経過だけ
+    if (log === null) continue
+    const got = await readWords($, peer.id, log).catch(() => null) // R56: 読めなければ状態と経過だけ
+    if (got !== null) await takeTouches($, peer.id, got.body, got.isFirst)
   }
 }
 

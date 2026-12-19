@@ -43,6 +43,12 @@ export type LastWords = {
 export type Counts = { steps: number; calls: number }
 
 /** 同じ herdr タブで動くサブセッション（R48〜R52） */
+/** 地図の材料: エージェントが触ったファイル（R63・R66）。at は記録した時刻（0 は光らせない） */
+export type Touch = { path: string; kind: 'read' | 'write'; at: number }
+
+/** エージェントの欄に出すもの（R60） */
+export type PaneView = 'tree' | 'map'
+
 export type Peer = {
   /** Claude のセッション ID */
   id: string
@@ -90,6 +96,9 @@ declare module 'claude-code' {
       /** エージェント id ごとのステップ数と呼び出し数 */
       counts: Shaped<Record<string, Counts>>
       peers: Shaped<Peer[]>
+      /** 触ったファイル。キーはエージェント id（main は 'main'）か 'peer:<セッション ID>' */
+      touches: Shaped<Record<string, Touch[]>>
+      view: Shaped<PaneView>
     }
   }
 }

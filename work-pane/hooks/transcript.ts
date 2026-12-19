@@ -1,8 +1,9 @@
-// セッションのログ（JSONL）から、最後の assistant の言葉を取る（R40〜R42・R53）。
+// セッションのログ（JSONL）から、最後の assistant の言葉（R40〜R42・R53）と、触ったファイル（R66・R67）を取る。
 // ログは 1 行に 1 つの content ブロックで書かれ、同じメッセージの行は message.id が同じ。
 // 末尾 128 KB に text が 1 つも無いことがある（ツールの出力が大きいとき）ので、初回は 1 MiB 読む。
 
 import type { LastWords } from '../types'
+import { touchOf } from './map'
 
 /** 初めて読むときに末尾から読む大きさ */
 export const FIRST_READ = 1 << 20
@@ -79,13 +80,57 @@ export class Transcript {
     return { offset, length: size - offset }
   }
 
+  /** まだ一度も読んでいない（読み込み直後の 1 回目）か */
+  get isFirst(): boolean {
+    return this.seen < 0
+  }
+
   /** range で読んだ text を取り込み、prev を更新した言葉を返す */
   absorb(text: string, offset: number, size: number, prev: LastWords | null): LastWords | null {
     this.seen = size
-    // 途中から読んだ最初の行は欠けているので捨てる
-    const body = offset > 0 ? text.slice(text.indexOf('\n') + 1) : text
-    return scan(body, prev)
+    return scan(bodyOf(text, offset), prev)
   }
+}
+
+/** 途中から読んだ text の、欠けた最初の行を捨てる */
+export function bodyOf(text: string, offset: number): string {
+  return offset > 0 ? text.slice(text.indexOf('\n') + 1) : text
+}
+
+/** ログに現れた出来事: 人の依頼（R67）か、ファイルに触ったツール呼び出し（R66） */
+export type LogEvent = { kind: 'prompt'; id: string } | { kind: 'touch'; id: string; path: string; touch: 'read' | 'write' }
+
+/** JSONL の断片から、人の依頼とファイルに触ったツール呼び出しを、現れた順に拾う */
+export function scanTouches(chunk: string): LogEvent[] {
+  const events: LogEvent[] = []
+  for (const raw of chunk.split('\n')) {
+    if (!raw.includes('"tool_use"') && !raw.includes('"user"')) continue
+    let row: unknown
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      continue // 書きかけの行。次の読み取りで拾う
+    }
+    const o = row as { type?: unknown; uuid?: unknown; isSidechain?: unknown; isMeta?: unknown; origin?: unknown; message?: { content?: unknown } }
+    if (o.isSidechain === true) continue
+    if (o.type === 'user') {
+      if (o.isMeta === true) continue
+      const kind = typeof o.origin === 'object' && o.origin !== null ? (o.origin as { kind?: unknown }).kind : undefined
+      // 古い版のログは origin が無く、人の依頼は content が文字列
+      // 重ねて読み直したときに同じ依頼で区切り直さないよう、行の uuid（無ければ行そのもの）で見分ける
+      if (kind === 'human' || (o.origin === undefined && typeof o.message?.content === 'string'))
+        events.push({ kind: 'prompt', id: typeof o.uuid === 'string' ? o.uuid : raw })
+      continue
+    }
+    if (o.type !== 'assistant' || !Array.isArray(o.message?.content)) continue
+    for (const block of o.message.content as unknown[]) {
+      const b = block as { type?: unknown; id?: unknown; name?: unknown; input?: unknown }
+      if (b.type !== 'tool_use' || typeof b.name !== 'string' || typeof b.input !== 'object' || b.input === null) continue
+      const t = touchOf(b.name, b.input as Record<string, unknown>)
+      if (t !== null) events.push({ kind: 'touch', id: typeof b.id === 'string' ? b.id : `${b.name}:${t.path}`, path: t.path, touch: t.kind })
+    }
+  }
+  return events
 }
 
 /**

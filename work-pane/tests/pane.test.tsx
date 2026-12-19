@@ -382,7 +382,8 @@ describe('見た目と動き', () => {
     expect(cards).toHaveLength(4)
     expect(cards.every(b => b.props.borderColor === 'subtle')).toBe(true)
     expect((await ui.find({ type: 'Text', text: /^0\/2$/ }))?.props.dimColor).toBe(true)
-    expect(await ui.find({ type: 'Text', text: /^1 体$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^ 1 体$/ })).toBeDefined()
+    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('地図') // R60
     expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('HEAD 比')
     await ui.unmount()
   })
@@ -925,6 +926,185 @@ describe('時計と引き継ぎ', () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ type: 'Text', text: / 質問待ち / })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: 'どちらにしますか' })).toBeDefined()
+    await ui.unmount()
+  })
+})
+
+// ---- 地図（R60〜R76）。値はすべて架空 ----
+
+const use = (id: string, name: string, input: object) =>
+  JSON.stringify({ type: 'assistant', message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name, input }] } })
+const asked = (id: string, text: string) => JSON.stringify({ type: 'user', uuid: id, origin: { kind: 'human' }, message: { content: text } })
+
+/** 欄を地図に切り替えた画面を開く */
+async function mapView($: Engine, bodyColumns: number = PANE.props.bodyColumns) {
+  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface: 'terminal' })
+  if ((await ui.find({ type: 'Button', key: 'view' }))?.text === '地図') await ui.press({ key: 'view' })
+  return ui
+}
+
+describe('地図', () => {
+  test('R60・R61・R62: 既定は木。m のボタンで地図と木を切り替え、選んだ方を覚える', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await clock.settle()
+    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const button = await ui.find({ type: 'Button', key: 'view' })
+    expect(button?.text).toBe('地図')
+    expect(button?.props.hotkey).toBe('m')
+    expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません' })).toBeUndefined()
+    await ui.press({ key: 'view' })
+    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('木')
+    expect(await ui.find({ type: 'Text', text: 'このターンに触ったファイルはまだありません' })).toBeDefined()
+    await ui.unmount()
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' }) // R61: 開き直しても地図のまま
+    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('木')
+    await ui.press({ key: 'view' })
+    expect((await ui.find({ type: 'Button', key: 'view' }))?.text).toBe('地図')
+    await ui.unmount()
+  })
+
+  test('R63・R64・R69・R70: 成功した呼び出しのファイルを、読んだ線と書いた線でエージェントにつなぐ', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', (_, e) => {
+      if ('file_path' in e && e.file_path === '/repo/denied.ts') return { deny: 'no' }
+      if ('file_path' in e && e.file_path === '/repo/broken.ts') return { result: {}, isError: true } as never
+      return { result: {} }
+    })
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/denied.ts', old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/broken.ts' })
+    await $.tool.call({ tool: 'Bash', command: 'cat /repo/x.ts' })
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b', agentId: 'a1' })
+    await clock.advance(2000)
+    const ui = await mapView($, 90)
+    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/model.ts' }))?.props.props).toMatchObject({ text: '──', color: 'subtle' })
+    expect((await ui.find({ type: 'Client', key: 'edge:a1:/repo/herdr.ts' }))?.props.props).toMatchObject({ text: '━━', color: 'diffAdded' })
+    expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/denied.ts' })).toBeUndefined()
+    expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/broken.ts' })).toBeUndefined()
+    expect((await ui.findAll({ type: 'Client' })).filter(c => c.key?.startsWith('edge:'))).toHaveLength(2)
+    expect(await ui.find({ type: 'Client', key: 'map-spin:a1' })).toBeDefined() // R70: 動いているエージェントはスピナー
+    expect(await ui.find({ type: 'Text', text: /^ Explore 調査/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('R72: 記録した直後の線は 1 秒だけ claude の色で光り、そのあと元の色に戻る。動きを減らす設定では光らない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    let ui = await mapView($)
+    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('claude')
+    await ui.advance(1000)
+    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('diffAdded')
+    await ui.unmount()
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'b', new_string: 'c' })
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.setMotionReduced(true)
+    expect((await ui.find({ type: 'Text', in: 'edge:main:/repo/a.ts' }))?.props.color).toBe('diffAdded')
+    await ui.unmount()
+    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' }) // Client の無い画面では光らせずに線だけ出す
+    expect(await plain.find({ type: 'Client' })).toBeUndefined()
+    expect((await plain.find({ type: 'Text', text: '━━' }))?.props.color).toBe('diffAdded')
+    await plain.unmount()
+  })
+
+  // R65 の「人の依頼のあとのターンで消す」流れはテスト不能: テストキットは人の依頼（origin composer）を起こせない
+  // （$.prompt.submit は origin が plugin になる）。判定は map.test.ts の isHumanAsk で、流れは実機で確かめる
+  test('R66・R67・R77: 人の依頼でないターンでは記録を残し、サブセッションの記録はそのログの依頼で区切る', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    const peerLog = `${ROOT}/-repo/s-0002.jsonl`
+    world.dirs[ROOT] = [{ name: '-repo', kind: 'dir' }]
+    world.files[peerLog] = `${use('tu1', 'Read', { file_path: '/repo/README.md' })}\n`
+    world.herdr = herdrList([
+      ['self-0001', 'tA', 'working'],
+      ['s-0002', 'tA', 'working', '下調べ役'],
+    ])
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
+    const peerEdge = 'edge:peer:s-0002:/repo/README.md'
+    let ui = await mapView($, 90)
+    // R66: 読み込み直後の 1 回目に見つけたものは光らせない
+    expect((await ui.find({ type: 'Client', key: peerEdge }))?.props.props).toMatchObject({ isFresh: false })
+    expect(await ui.find({ type: 'Text', text: /^ セッション 下調べ役/ })).toBeDefined()
+    await ui.unmount()
+
+    // 2 回目以降に見つけたものは見つけた時刻で記録し、同じ id は数え直さない
+    world.files[peerLog] += `${use('tu2', 'Edit', { file_path: '/repo/herdr.ts', old_string: 'a', new_string: 'b' })}\n`
+    await clock.advance(2000)
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/herdr.ts' }))?.props.props).toMatchObject({ text: '━━', isFresh: true })
+    expect((await ui.find({ type: 'Client', key: peerEdge }))?.props.props).toMatchObject({ isFresh: false })
+    await ui.unmount()
+
+    // R77: 人の依頼でないもの（サブエージェントの報告など）で始まったターンでは、記録を残す
+    await $.turn.start({ text: '', turnId: 't2' })
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Client', key: 'edge:main:/repo/model.ts' })).toBeDefined()
+    await ui.unmount()
+
+    // R67: サブセッションに人の依頼が来たら、それより前の記録を消す
+    world.files[peerLog] += `${asked('u1', '次はこれ')}\n${use('tu3', 'Read', { file_path: '/repo/spec.md' })}\n`
+    await clock.advance(2000)
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Client', key: peerEdge })).toBeUndefined()
+    expect(await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/spec.md' })).toBeDefined()
+    await ui.unmount()
+
+    // R66・R67: ログを重ねて読み直しても、一度区切った依頼で区切り直さず、記録済みの線を光らせ直さない
+    await clock.advance(4000) // 2 秒ごとの読み取りが、次の advance の終わりちょうどに来るように合わせる
+    world.files[peerLog] += `${use('tu4', 'Read', { file_path: '/repo/types.ts' })}\n`
+    await clock.advance(2000)
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/spec.md' }))?.props.props).toMatchObject({ isFresh: false })
+    expect((await ui.find({ type: 'Client', key: 'edge:peer:s-0002:/repo/types.ts' }))?.props.props).toMatchObject({ isFresh: true })
+    await ui.unmount()
+  })
+
+  test('R74: 欄の内側が 50 桁に満たなければ、ファイルごとの 1 行で出す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', () => ({ result: {} }))
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/model.ts' })
+    // 線の Client は文字を持たないので、行の文字は「名前 印 件名」と「名前 つなぎ 印 件名」で見分ける
+    let ui = await mapView($, 53) // 内側 49
+    expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('model.ts  ● main')
+    await ui.unmount()
+    ui = await mapView($, 54) // 内側 50
+    expect((await ui.find({ type: 'Box', key: 'map:0' }))?.text).toBe('model.ts ─── ● main')
+    await ui.unmount()
+  })
+
+  test('R76: 地図を出している間も、エージェントの一覧と直近のツールは取り続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    on('tool.call', () => ({ result: {} }))
+    await start($)
+    await clock.settle()
+    let ui = await mapView($)
+    await ui.unmount()
+    const before = world.agentLists
+    world.agents = [agentInfo('running')]
+    await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' })
+    await clock.advance(2000)
+    expect(world.agentLists).toBe(before + 1)
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Client', key: 'map-spin:a1' })).toBeDefined()
+    await ui.press({ key: 'view' })
+    expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('Bash  ls'))).toBe(true)
     await ui.unmount()
   })
 })
