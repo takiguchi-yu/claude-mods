@@ -295,6 +295,13 @@ describe('地図の並べ方', () => {
     expect(liveOf({ ...node('a1', 'A1', files), isRunning: false })).toBeNull()
   })
 
+  test('R106・R111: 今回動き出した時刻（since）より前の記録は数えず、動き出してから触っていなければどの線も流し続けない', () => {
+    const files = [touch('/r/a.ts', 'read', T - 300), touch('/r/b.ts', 'write', T - 100)]
+    expect(liveOf({ ...node('a1', 'A1', files), since: T - 200 })).toBe('/r/b.ts')
+    expect(liveOf({ ...node('a1', 'A1', files), since: T - 50 })).toBeNull()
+    expect(liveOf({ ...MAIN_NODE(files), isRunning: true, since: T - 100 })).toBe('/r/b.ts') // 動き出した時刻ちょうどは含む
+  })
+
   test('R106・R107: 流し続ける線の升目だけが isLive になり、別のファイルに触ると移る', () => {
     const before = [touch('/r/a.ts', 'read', T - 3000), touch('/r/b.ts', 'read', T - 2000)]
     const liveKeys = (rows: Part[][]) => [...new Set(edges(rows).filter(e => e.isLive).map(e => e.key.split('~')[0]))]

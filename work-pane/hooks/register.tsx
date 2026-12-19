@@ -72,7 +72,7 @@ const edited = atom({ plugin: 'work-pane', key: 'edited' } as const, null as str
 const pinned = atom({ plugin: 'work-pane', key: 'pinned' } as const, null as string | null, { shape: 'pinned-1' })
 const patch = atom({ plugin: 'work-pane', key: 'patch' } as const, { kind: 'none' } as PatchState, { shape: 'patch-1' })
 const doing = atom({ plugin: 'work-pane', key: 'doing' } as const, {} as Record<string, string>, { shape: 'doing-1' })
-const busy = atom({ plugin: 'work-pane', key: 'busy' } as const, false, { shape: 'busy-1' })
+const turnAt = atom({ plugin: 'work-pane', key: 'turnAt' } as const, null as number | null, { shape: 'turn-at-1' })
 
 /** サブセッションのログが見つからなかったとき、探し直すまでの間（R56） */
 const RETRY_MS = 30_000
@@ -182,7 +182,10 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await update($, busy, () => true) // R106: main はターンの途中
+    if (e.agentId === undefined) {
+      const at = await $.clock.now()
+      await update($, turnAt, () => at) // R106・R111: main はターンの途中。動き出した時刻を覚える
+    }
     // R14・R65・R77・R78: 人の依頼で始まった main のターンだけ、終わったエージェントを外し、main とサブエージェントの記録を消す。
     // サブエージェントの報告や通知で始まったターンでは残す（報告は main のターンを新しく始めるため、ここで外すと
     // 報告が届いた瞬間に、そのエージェントが触ったファイルごと見えなくなる）。サブセッションの記録は、そのログの依頼で区切る（R67）
@@ -203,7 +206,7 @@ export const register: Register = on => {
   // R16: ターンが終わったら差分を取り直す
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId === undefined) await update($, busy, () => false) // R107: 中断で終わったときも止める
+    if (e.agentId === undefined) await update($, turnAt, () => null) // R107: 中断で終わったときも止める
     if (e.agentId === undefined && (await read($, isOpen))) refreshDiff($)
     return result
   })
@@ -539,11 +542,13 @@ export const register: Register = on => {
         {viewButton('map', 'グラフ')}
       </Box>
     )
+    const startedTurn = await read($, turnAt)
     const mainNode: MapNode = {
       id: MAIN,
       mark: { kind: 'text', text: '●', color: 'claude' },
       label: 'main',
-      isRunning: await read($, busy),
+      isRunning: startedTurn !== null,
+      ...(startedTurn === null ? {} : { since: startedTurn }),
       touches: allTouches[MAIN] ?? [],
     }
     const otherNodes: MapNode[] = withPeers(rows, subs).flatMap((r): MapNode[] => {
@@ -555,6 +560,7 @@ export const register: Register = on => {
             id: key,
             mark: pl.isSpinning ? { kind: 'spin' } : { kind: 'text', text: pl.mark, color: pl.color },
             label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
+            since: r.peer.since, // R106: 稼働中になったのを見つけた時刻（R52 の経過の起点）
             touches: allTouches[key] ?? [],
           },
         ]

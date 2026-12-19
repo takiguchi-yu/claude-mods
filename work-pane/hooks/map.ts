@@ -54,17 +54,21 @@ export function addTouch(list: readonly Touch[], t: Touch): Touch[] {
 }
 
 export type Mark = { kind: 'spin' } | { kind: 'text'; text: string; color: string }
-/** isRunning は動いているか。無ければ印がスピナーかで決める（main は印が動かないので、ターンの途中かを渡す） */
-export type MapNode = { id: string; mark: Mark; label: string; isDim?: boolean; isRunning?: boolean; touches: readonly Touch[] }
+/**
+ * isRunning は動いているか。無ければ印がスピナーかで決める（main は印が動かないので、ターンの途中かを渡す）。
+ * since は今回動き出した時刻（R106）。無ければ問わない
+ */
+export type MapNode = { id: string; mark: Mark; label: string; isDim?: boolean; isRunning?: boolean; since?: number; touches: readonly Touch[] }
 
 /**
- * ノードがいま扱っているファイル（R106）。動いている間だけ、記録の時刻がいちばん新しいもの。
+ * ノードがいま扱っているファイル（R106・R111）。動いている間だけ、今回動き出してから触ったうち記録の時刻がいちばん新しいもの。
  * 時刻 0（いつ触ったか分からない記録）は除き、同じ時刻なら記録の後ろのものにする
  */
 export function liveOf(node: MapNode): string | null {
   if (!(node.isRunning ?? node.mark.kind === 'spin')) return null
+  const since = node.since ?? 0
   let best: Touch | null = null
-  for (const t of node.touches) if (t.at > 0 && (best === null || t.at >= best.at)) best = t
+  for (const t of node.touches) if (t.at > 0 && t.at >= since && (best === null || t.at >= best.at)) best = t
   return best?.path ?? null
 }
 

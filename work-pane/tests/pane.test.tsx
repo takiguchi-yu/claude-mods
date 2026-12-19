@@ -1490,8 +1490,8 @@ describe('地図', () => {
     await clock.settle()
     let ui = await mapView($, 90)
     const props = async (key: string) => (await ui.find({ type: 'Client', key }))?.props.props
-    // R66: 読み込む前の呼び出しは光らせず、時刻があるので最後に読んだ old.ts を流し続ける（R106）
-    expect(await props('edge:peer:s-0003:/repo/old.ts')).toMatchObject({ isFresh: false, isLive: true })
+    // R66: 読み込む前の呼び出しは光らせない。R111: 稼働中になったのを見つけた時刻より前なので、流し続けもしない
+    expect(await props('edge:peer:s-0003:/repo/old.ts')).toMatchObject({ isFresh: false, isLive: false })
     expect(await props('edge:peer:s-0003:/repo/older.ts')).toMatchObject({ isFresh: false, isLive: false })
     await ui.unmount()
 
@@ -1525,7 +1525,66 @@ describe('地図', () => {
     ])
     await clock.advance(2000)
     ui = await mapView($, 90)
-    expect(await props('edge:peer:s-0002:/repo/b.ts')).toMatchObject({ isLive: false })
+    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: false })
+    await ui.unmount()
+
+    // R111: また稼働中になっても、そのあとで触るまでは、前の稼働で最後に読んだ a.ts を流さない
+    world.herdr = herdrList([
+      ['self-0001', 'tA', 'working'],
+      ['s-0002', 'tA', 'working', '新入り', '/repo'],
+      ['s-0003', 'tA', 'working', '古参', '/repo'],
+    ])
+    await clock.advance(2000)
+    ui = await mapView($, 90)
+    expect(await props('edge:peer:s-0002:/repo/a.ts')).toMatchObject({ isLive: false })
+    await ui.unmount()
+    world.files[`${ROOT}/-repo/s-0002.jsonl`] += [useAt('n5', 'Read', { file_path: '/repo/c.ts' }, T0 + 8500), ''].join('\n')
+    await clock.advance(2000)
+    ui = await mapView($, 90)
+    expect(await props('edge:peer:s-0002:/repo/c.ts')).toMatchObject({ isLive: true })
+    await ui.unmount()
+  })
+
+  test('R66・R71: 読み込む前の呼び出しはログの時刻で記録するので、多すぎるときは新しい方の 12 個を出す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.dirs[ROOT] = [{ name: '-repo', kind: 'dir' }]
+    const name = (i: number) => `/repo/f${String(i).padStart(2, '0')}.ts`
+    world.files[`${ROOT}/-repo/s-0003.jsonl`] = [...Array.from({ length: 14 }, (_, i) => useAt(`h${i}`, 'Read', { file_path: name(i) }, T0 - 100_000 + i * 1000)), ''].join('\n')
+    world.herdr = herdrList([
+      ['self-0001', 'tA', 'working'],
+      ['s-0003', 'tA', 'working', '古参', '/repo'],
+    ])
+    await start($)
+    await clock.settle()
+    const ui = await mapView($, 90)
+    expect(await ui.find({ type: 'Client', key: `edge:peer:s-0003:${name(13)}` })).toBeDefined()
+    expect(await ui.find({ type: 'Client', key: `edge:peer:s-0003:${name(0)}` })).toBeUndefined()
+    expect(await ui.find({ type: 'Client', key: `edge:peer:s-0003:${name(1)}` })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('R111・R77: 報告で始まった main のターンでは、そのターンで触るまで前のターンのファイルの線を流さない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    await start($)
+    await clock.settle()
+    await $.turn.start({ text: '', turnId: 't1' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    await clock.advance(5000)
+    // 人の依頼でないもので次のターンが始まる。記録は残る（R77）が、前のターンの a.ts は流さない
+    await $.turn.start({ text: '', turnId: 't2' })
+    let ui = await mapView($)
+    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/a.ts' }))?.props.props).toMatchObject({ isLive: false })
+    await ui.unmount()
+    await clock.advance(10)
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    ui = await mapView($)
+    expect((await ui.find({ type: 'Client', key: 'edge:main:/repo/a.ts' }))?.props.props).toMatchObject({ isLive: true })
     await ui.unmount()
   })
 
