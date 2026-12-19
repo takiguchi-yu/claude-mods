@@ -588,7 +588,7 @@ export const register: Register = on => {
           type: r.label.split(' ')[0] ?? '',
           word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
           detail: r.tool ?? '',
-          isDim: mark !== '',
+          isDim: mark === '✓', // R113: 完了は dim。失敗は error の色で出す（R69）
           touches: allTouches[r.id] ?? [],
         },
       ]

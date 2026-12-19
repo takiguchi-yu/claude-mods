@@ -19,6 +19,11 @@ const DOT_RADIUS = 1.2
 const MIN_TAG_CELLS = 5
 
 /** 1 行の中の、同じ見た目の文字のまとまり */
+/** ノードを塗る色（R69）。返事待ち・失敗は種類の色より優先する */
+export function colorOf(n: SceneNode): string {
+  return n.alert ?? KIND_COLOR[n.kind]
+}
+
 export type Run = { text: string; color?: string; isDim?: boolean; isBold?: boolean }
 
 /**
@@ -125,7 +130,7 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
         if (hit === null) continue
         if (hit.cell.layer < 3) Object.assign(hit.cell, { bits: 0, layer: 3, owner: n.id })
         hit.cell.bits |= hit.bit
-        hit.cell.color = KIND_COLOR[n.kind]
+        hit.cell.color = colorOf(n)
         hit.cell.isDim = isDim
       }
     }
@@ -241,7 +246,7 @@ function placeTags(
       let c = start
       for (const ch of text) {
         const w = cellsOf(ch)
-        labels[r]![c] = { kind: 'char', ch, color: KIND_COLOR[n.kind], isDim, isBold: n.id === focus, owner: n.id }
+        labels[r]![c] = { kind: 'char', ch, color: colorOf(n), isDim, isBold: n.id === focus, owner: n.id }
         if (w === 2) labels[r]![c + 1] = { kind: 'tail', owner: n.id }
         c += w
       }
@@ -328,10 +333,10 @@ export function inspector(node: SceneNode, width: number): Run[][] {
   const gap = Math.max(0, width - cellsOf(head) - cellsOf(title) - cellsOf(word))
   return [
     [
-      { text: node.tag, color: KIND_COLOR[node.kind], isBold: true },
+      { text: node.tag, color: colorOf(node), isBold: true },
       { text: `${kind}  `, isDim: true },
       { text: title + ' '.repeat(gap) },
-      { text: word, isDim: true },
+      node.alert === undefined ? { text: word, isDim: true } : { text: word, color: node.alert },
     ],
     [{ text: fit(node.info, width) }],
     [{ text: fit(node.detail, width), isDim: true }],

@@ -1677,6 +1677,20 @@ describe('地図', () => {
     await ui.unmount()
   })
 
+  test('R69・R113: 失敗したサブエージェントは error の色で dim にせず、完了したものは dim にする', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    world.agents = [{ ...agentInfo('completed'), id: 'a1' }, { ...agentInfo('failed'), id: 'a2' }]
+    await start($)
+    await clock.settle()
+    const ui = await mapView($, 90)
+    const nodes = (await sceneOf(ui)).nodes
+    expect(nodes.find(n => n.id === 'a1')).toMatchObject({ isDim: true, word: '完了' })
+    expect(nodes.find(n => n.id === 'a2')).toMatchObject({ isDim: false, word: '失敗', alert: 'error' })
+    expect(await colorCells(ui, 'error')).toBeGreaterThan(0)
+    await ui.unmount()
+  })
+
   test('R79: サブセッションが返事待ちになって木の並びが入れ替わっても、地図のエージェントは同じ置き場に残る', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })

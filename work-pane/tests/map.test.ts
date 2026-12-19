@@ -236,6 +236,22 @@ describe('地図の点字', () => {
     expect(cellsIn(p, 'inactive')).toBeGreaterThan(0)
   })
 
+  test('R69・R115: 返事待ちのサブセッションは permission、失敗したサブエージェントは error で、円とタグとインスペクタの状態を塗る', () => {
+    const waiting = { ...node('peer:2', 'セッション 下調べ役', [], { kind: 'text', text: '◆', color: 'permission' }), kind: 'session' as const, word: '返事待ち' }
+    const failed = { ...node('a2', 'Plan 設計', [], { kind: 'text', text: '✕', color: 'error' }), kind: 'agent' as const, type: 'Plan', word: '失敗' }
+    const done = { ...node('a3', 'Explore 調査', [], { kind: 'text', text: '✓', color: 'success' }), kind: 'agent' as const, type: 'Explore', word: '完了', isDim: true }
+    const scene = buildScene(MAIN_NODE([]), [waiting, failed, done], 60, T, new Map([['peer:2', 0], ['a2', 1], ['a3', 2]]), null, 0)
+    const p = paint(scene, 60, view())
+    expect(cellsIn(p, 'permission')).toBeGreaterThan(0)
+    expect(cellsIn(p, 'error')).toBeGreaterThan(0)
+    expect(p.rows.flat().some(r => r.color === 'error' && r.isDim === true)).toBe(false) // 失敗は dim にしない
+    expect(p.rows.flat().some(r => r.color === 'merged' && r.isDim === true)).toBe(true) // 完了は dim
+    expect(scene.nodes.find(n => n.id === 'peer:2')?.radius).toBe(2.2) // 返事待ちは動いているものと同じ大きさ
+    const head = inspector(scene.nodes.find(n => n.id === 'peer:2')!, 60)[0]!
+    expect(head.find(r => r.text.includes('返事待ち'))?.color).toBe('permission')
+    expect(head[0]).toMatchObject({ text: 'S1', color: 'permission' })
+  })
+
   test('R70・R114: タグを円の横に出し、円とタグに重ねない。入りきらないファイルのタグは 5 桁まで縮める', () => {
     const rows = textOfPaint(paint(sc, 50, view()))
     const all = rows.join('\n')

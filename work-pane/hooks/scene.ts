@@ -9,7 +9,8 @@ export type SceneKind = 'main' | 'session' | 'agent' | 'file'
 
 /**
  * 図のノード。col・row は円の中心の桁と行（図の左上が 0）、radius は点の数（R113）。
- * side はタグを置く外側（R114。0 は右から探す）。title・word・info・detail はインスペクタの 4 つの欄（R115）
+ * side はタグを置く外側（R114。0 は右から探す）。title・word・info・detail はインスペクタの 4 つの欄（R115）。
+ * alert は種類の色の代わりに塗る色（R69。返事待ちは permission、失敗は error。木の ◆・✕ と同じ色）
  */
 export type SceneNode = {
   id: string
@@ -20,6 +21,7 @@ export type SceneNode = {
   tag: string
   side: -1 | 0 | 1
   isDim: boolean
+  alert?: 'permission' | 'error'
   title: string
   word: string
   info: string
@@ -153,6 +155,7 @@ export function buildScene(
       tag: tags.get(n.id) ?? n.id,
       side,
       isDim: kind !== 'main' && n.isDim === true,
+      ...(n.word === '返事待ち' ? { alert: 'permission' as const } : n.word === '失敗' ? { alert: 'error' as const } : {}),
       title: n.title ?? n.label,
       word: n.word ?? '',
       info: filesLine(n.touches, names),
