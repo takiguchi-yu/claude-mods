@@ -1,0 +1,97 @@
+// セッションのログ（JSONL）から、最後の assistant の言葉を取る（R40〜R42・R53）。
+// ログは 1 行に 1 つの content ブロックで書かれ、同じメッセージの行は message.id が同じ。
+// 末尾 128 KB に text が 1 つも無いことがある（ツールの出力が大きいとき）ので、初回は 1 MiB 読む。
+
+import type { LastWords } from '../types'
+
+/** 初めて読むときに末尾から読む大きさ */
+export const FIRST_READ = 1 << 20
+/** 2 回目以降、前回の終わりより前から読み直す大きさ。前回は書きかけだった行を拾うため */
+export const OVERLAP = 64 << 10
+
+/** 行頭の見出し・引用・箇条の記号と、強調・コードの印を外す（R41） */
+export function cleanLine(line: string): string {
+  return line
+    .replace(/^\s*(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/, '')
+    .replace(/\*\*|`/g, '')
+    .trim()
+}
+
+/** text の中の、出してよい行。空の行・コードの囲みの中・区切り線は飛ばす */
+export function linesOf(text: string): string[] {
+  const out: string[] = []
+  let inCode = false
+  for (const raw of text.split('\n')) {
+    if (/^\s*```/.test(raw)) {
+      inCode = !inCode
+      continue
+    }
+    if (inCode) continue
+    const line = cleanLine(raw)
+    if (line === '' || /^[-─=|: ]+$/.test(line)) continue
+    out.push(line)
+  }
+  return out
+}
+
+/** JSONL の断片を前から読み、最後の言葉を更新する。text が無ければ prev のまま（R42） */
+export function scan(chunk: string, prev: LastWords | null): LastWords | null {
+  let words = prev
+  for (const raw of chunk.split('\n')) {
+    if (!raw.includes('"assistant"')) continue
+    let row: unknown
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      continue // 書きかけの行。次の読み取りで拾う
+    }
+    const o = row as { type?: unknown; isSidechain?: unknown; timestamp?: unknown; message?: { id?: unknown; content?: unknown } }
+    if (o.type !== 'assistant' || o.isSidechain === true || !Array.isArray(o.message?.content)) continue
+    const id = typeof o.message?.id === 'string' ? o.message.id : ''
+    const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN
+    for (const block of o.message.content as unknown[]) {
+      const b = block as { type?: unknown; text?: unknown }
+      if (b.type !== 'text' || typeof b.text !== 'string') continue
+      const lines = linesOf(b.text)
+      if (lines.length === 0) continue
+      const when = Number.isNaN(at) ? (words?.at ?? 0) : at
+      const last = lines[lines.length - 1] as string
+      words =
+        words !== null && words.messageId === id
+          ? { ...words, last, at: when }
+          : { messageId: id, first: lines[0] as string, last, at: when }
+    }
+  }
+  return words
+}
+
+/** 1 本のログの読み進め方。読んだ大きさだけを覚える。読み取り（I/O）は呼び出し側がする */
+export class Transcript {
+  private seen = -1
+
+  constructor(readonly path: string) {}
+
+  /** いまの大きさ size のとき、次に読む範囲。増えていなければ null */
+  range(size: number): { offset: number; length: number } | null {
+    if (size === this.seen) return null
+    const back = this.seen < 0 || size < this.seen ? FIRST_READ : Math.min(FIRST_READ, size - this.seen + OVERLAP)
+    const offset = Math.max(0, size - back)
+    return { offset, length: size - offset }
+  }
+
+  /** range で読んだ text を取り込み、prev を更新した言葉を返す */
+  absorb(text: string, offset: number, size: number, prev: LastWords | null): LastWords | null {
+    this.seen = size
+    // 途中から読んだ最初の行は欠けているので捨てる
+    const body = offset > 0 ? text.slice(text.indexOf('\n') + 1) : text
+    return scan(body, prev)
+  }
+}
+
+/**
+ * 作業場所から、ログを置くフォルダの名前を推す（英数字以外を - にする）。
+ * 外れても総当たりで探すので、近道に使うだけ
+ */
+export function projectDirOf(cwd: string): string {
+  return cwd.replace(/[^A-Za-z0-9]/g, '-')
+}

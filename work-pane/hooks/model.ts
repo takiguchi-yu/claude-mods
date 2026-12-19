@@ -1,7 +1,7 @@
 // ペインに出す中身を組み立てる純粋な関数。Claude Code の API は知らない。
 // 仕様は .scratch/work-pane/spec.md（R 番号はそこを指す）。
 
-import type { AgentSnap, DiffFile, Task, TaskStatus } from '../types'
+import type { AgentSnap, DiffFile, Peer, SessionNow, Task, TaskStatus } from '../types'
 
 export const MAIN = 'main'
 /** 差分の欄に出すファイルの上限（R18） */
@@ -179,6 +179,93 @@ export function newlyFinished(prev: readonly AgentSnap[], next: readonly AgentSn
 /** 終わってから FLASH_MS 以内か（R28） */
 export function isFresh(doneAt: number | undefined, now: number): boolean {
   return doneAt !== undefined && now - doneAt < FLASH_MS
+}
+
+// ---- 状況（R33〜R43・R50・R57） ----
+
+/** 状態の見せ方。clock は経過の出し方（変わってからの m:ss か「N 分前」か、出さないか） */
+export type Look = {
+  mark: string
+  color: string
+  word: string
+  isSpinning: boolean
+  clock: 'elapsed' | 'ago' | 'none'
+}
+
+const WAITING_WORD: Readonly<Record<string, string>> = { 'input needed': '質問待ち', 'permission prompt': '許可待ち' }
+
+/** このセッションの状態の見せ方（R36・R37） */
+export function sessionLook(now: SessionNow): Look {
+  if (now.status === 'busy') return { mark: '', color: 'claude', word: '稼働中', isSpinning: true, clock: 'elapsed' }
+  if (now.status === 'waiting') {
+    const word = WAITING_WORD[now.waitingFor ?? ''] ?? '返事待ち'
+    return { mark: '◆', color: 'permission', word, isSpinning: false, clock: 'elapsed' }
+  }
+  if (now.status === 'idle') return { mark: '○', color: 'subtle', word: '入力待ち', isSpinning: false, clock: 'ago' }
+  return { mark: '·', color: 'subtle', word: '—', isSpinning: false, clock: 'none' }
+}
+
+/** サブセッションの状態の見せ方（R50）。status は herdr の agent_status */
+export function peerLook(status: string): Look {
+  if (status === 'working') return { mark: '', color: 'claude', word: '稼働中', isSpinning: true, clock: 'elapsed' }
+  if (status === 'blocked') return { mark: '◆', color: 'permission', word: '返事待ち', isSpinning: false, clock: 'elapsed' }
+  if (status === 'done') return { mark: '✓', color: 'success', word: '終わった', isSpinning: false, clock: 'ago' }
+  if (status === 'idle') return { mark: '○', color: 'subtle', word: '入力待ち', isSpinning: false, clock: 'ago' }
+  return { mark: '?', color: 'subtle', word: '不明', isSpinning: false, clock: 'ago' }
+}
+
+/** 返事を待っているサブセッションか（R43・R51） */
+export function isAsking(peer: Peer): boolean {
+  return peer.status === 'blocked'
+}
+
+/** 入力待ちなら最初の行、それ以外は最後の行を出す（R41）。main は idle、サブセッションは idle・done が入力待ち */
+export function isAtRest(status: string): boolean {
+  return status === 'idle' || status === 'done'
+}
+
+/** 経過を m:ss（1 時間を超えたら h:mm:ss）で（R36・R44） */
+export function hms(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  const pad = (n: number) => String(n).padStart(2, '0')
+  if (sec < 3600) return `${Math.floor(sec / 60)}:${pad(sec % 60)}`
+  return `${Math.floor(sec / 3600)}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`
+}
+
+/** どれだけ前か（R36・R33）。ai-floor の ago() と同じ刻み */
+export function ago(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000))
+  if (sec < 10) return 'たった今'
+  if (sec < 60) return `${sec} 秒前`
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分前`
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 時間前`
+  return `${Math.floor(sec / 86400)} 日前`
+}
+
+/** 使ったトークン（R44）。1,000 以上は k、1,000,000 以上は M */
+export function tokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1000) return `${Math.floor(n / 1000)}k`
+  return String(n)
+}
+
+/** 費用とコンテキストの使用率（R38・R39）。取れなければ — */
+export function usageText(usd: number | null, percent: number | null): string {
+  const cost = usd === null ? '—' : `$${usd.toFixed(2)}`
+  const ctx = percent === null ? '—' : `${Math.round(percent)}%`
+  return `${cost} · 文脈 ${ctx}`
+}
+
+/** サブセッションの行。main の子として木に入る（R49） */
+export type PeerRow = { id: string; depth: 1; peer: Peer }
+
+/** main の子を、返事待ちのサブセッション → サブエージェント → それ以外のサブセッションの順に並べる（R51） */
+export function withPeers(rows: readonly AgentRow[], peers: readonly Peer[]): Array<AgentRow | PeerRow> {
+  const asRow = (peer: Peer): PeerRow => ({ id: `peer:${peer.id}`, depth: 1, peer })
+  const [main, ...rest] = rows
+  const asking = peers.filter(isAsking).map(asRow)
+  const others = peers.filter(p => !isAsking(p)).map(asRow)
+  return main === undefined ? [...asking, ...others] : [main, ...asking, ...rest, ...others]
 }
 
 // ---- 表示幅（全角は 2 マス） ----

@@ -1,12 +1,40 @@
-// work-pane: チャットの横のペインに、このセッションのタスク・エージェントの木・差分の要約を出す。
+// work-pane: チャットの横のペインに、このセッションの状況・タスク・エージェントの木・差分の要約を出す。
 // 仕様は ~/git/dev/claude-mods/.scratch/work-pane/spec.md（コメントの R 番号はそこを指す）。
 // 中身の組み立ては model.ts、ここは Claude Code のイベントと $.state をつなぐだけ。
 
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
 
-import type { AgentSnap, DiffBase, DiffState, Task } from '../types'
-import { brief, cellsOf, created, fit, hideFinished, isFresh, MAIN, newlyFinished, ratioBar, STILL, summarize, taskView, tree, updated } from './model'
+import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, Peer, SessionNow, Task, UsageNow } from '../types'
+import { herdrResult, nextPeers, sameTab } from './herdr'
+import type { HerdrResult } from './herdr'
+import {
+  brief,
+  cellsOf,
+  created,
+  fit,
+  hideFinished,
+  isAsking,
+  isAtRest,
+  isFresh,
+  MAIN,
+  newlyFinished,
+  peerLook,
+  ratioBar,
+  sessionLook,
+  STILL,
+  summarize,
+  taskView,
+  tokens,
+  tree,
+  updated,
+  usageText,
+  withPeers,
+  ago,
+  hms,
+} from './model'
+import type { Look, PeerRow } from './model'
+import { projectDirOf, Transcript } from './transcript'
 
 const PANE = 'work-pane'
 const TITLE = '作業のいま'
@@ -19,12 +47,20 @@ const WRITERS = new Set(['Edit', 'Write', 'NotebookEdit', 'Bash'])
 // 形を変えたら shape を上げる。古い形の値は読み込み時に捨てられる
 const tasks = atom({ plugin: 'work-pane', key: 'tasks' } as const, [] as Task[], { shape: 'tasks-1' })
 const tools = atom({ plugin: 'work-pane', key: 'tools' } as const, {} as Record<string, string>, { shape: 'tools-1' })
-const agents = atom({ plugin: 'work-pane', key: 'agents' } as const, [] as AgentSnap[], { shape: 'agents-1' })
+const agents = atom({ plugin: 'work-pane', key: 'agents' } as const, [] as AgentSnap[], { shape: 'agents-2' })
 const hidden = atom({ plugin: 'work-pane', key: 'hidden' } as const, [] as string[], { shape: 'hidden-1' })
 const base = atom({ plugin: 'work-pane', key: 'base' } as const, 'head' as DiffBase, { shape: 'base-1' })
 const diff = atom({ plugin: 'work-pane', key: 'diff' } as const, { kind: 'pending' } as DiffState, { shape: 'diff-1' })
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
 const doneAt = atom({ plugin: 'work-pane', key: 'doneAt' } as const, {} as Record<string, number>, { shape: 'done-1' })
+const session = atom({ plugin: 'work-pane', key: 'session' } as const, { status: 'unknown', since: 0 } as SessionNow, { shape: 'session-1' })
+const usage = atom({ plugin: 'work-pane', key: 'usage' } as const, { usd: null, percent: null } as UsageNow, { shape: 'usage-1' })
+const words = atom({ plugin: 'work-pane', key: 'words' } as const, {} as Record<string, LastWords>, { shape: 'words-1' })
+const counts = atom({ plugin: 'work-pane', key: 'counts' } as const, {} as Record<string, Counts>, { shape: 'counts-1' })
+const peers = atom({ plugin: 'work-pane', key: 'peers' } as const, [] as Peer[], { shape: 'peers-1' })
+
+/** サブセッションのログが見つからなかったとき、探し直すまでの間（R56） */
+const RETRY_MS = 30_000
 
 /** 一覧を読み直すタイマー。再読み込みで消えるので、session.start で張り直す */
 let polling: Timer | null = null
@@ -33,13 +69,41 @@ let primed = false
 /** 差分を取っている最中か、その間にもう一度頼まれたか */
 let diffing = false
 let diffAgain = false
+/** このセッションの ID と、ログの置き場（projects の根）。session.start で埋める */
+let selfId: string | null = null
+let logRoot: string | null = null
+let mainLog: Transcript | null = null
+/** サブセッションのログ。見つからなかったものは探した時刻（R56） */
+const peerLogs = new Map<string, Transcript | number>()
+/** サブセッションの作業場所（herdr の cwd）。ログを探す近道に使う */
+const peerCwd = new Map<string, string>()
+/** ログを探す根。このセッションの根と、ほかの設定フォルダ（~/.claude*）の projects。初めて探すときに決める */
+let logRoots: string[] | null = null
+/** herdr を起動できなかった。再読み込みまで呼ばない（R55） */
+let herdrGone = false
+/** 読み取りが前の周期から続いているもの。重ねて走らせない */
+const running = new Set<string>()
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: COMMAND, description: '作業のいま（タスク・エージェント・差分）のペインを開閉する' })
+    await $.command.register({ name: COMMAND, description: '作業のいま（状況・タスク・エージェント・差分）のペインを開閉する' })
+    await learnSession($).catch(() => undefined) // R35。取れなくてもペインは開く
     await openPane($) // R1
     return started
+  })
+
+  // R34: 状態が変わったら、状態・待っている種類・変わった時刻を記録する
+  on('session.state', async ($, e, next) => {
+    const result = await next(e)
+    await setSession($, e.status, e.waitingFor)
+    return result
+  }).catch(($, e, next) => next(e)) // 見ているだけなので、記録に失敗しても状態の通知は止めない
+
+  // R45: ステップの始まりを、エージェントごとに数える。流れ（text）には触らない
+  on('turn.step', async function* ($, e, next) {
+    count($, e.agentId ?? MAIN, 'steps')
+    return yield* next(e)
   })
 
   // R2
@@ -64,6 +128,7 @@ export const register: Register = on => {
     const who = e.agentId ?? MAIN
     const input = e as unknown as Readonly<Record<string, unknown>>
     await update($, tools, all => ({ ...all, [who]: brief(e.tool, input) })) // R11
+    count($, who, 'calls') // R46
     const ran = await next(e)
     const failed = ran.deny !== undefined || ran.isError === true // R8
     if (!failed && e.tool === 'TaskCreate') {
@@ -105,11 +170,18 @@ export const register: Register = on => {
     // R31: Client を描けるのは端末とデスクトップだけ。vscode・mobile では空の箱になるので、画面の種類で決める
     const Client = (e.surface === 'terminal' || e.surface === 'desktop') && 'Client' in ui ? ui.Client : null
     const view = taskView(await read($, tasks))
-    const rows = tree(await read($, agents), await read($, tools), await read($, hidden))
+    const allTools = await read($, tools)
+    const rows = tree(await read($, agents), allTools, await read($, hidden))
+    const agentById = new Map((await read($, agents)).map(a => [a.id, a]))
     const finishedAt = await read($, doneAt)
     const now = await $.clock.now()
     const which = await read($, base)
     const state = await read($, diff)
+    const me = await read($, session)
+    const used = await read($, usage)
+    const said = await read($, words)
+    const tally = await read($, counts)
+    const subs = await read($, peers)
     const width = Math.max(24, e.props.bodyColumns)
     /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
     const inner = width - 4
@@ -122,6 +194,22 @@ export const register: Register = on => {
         <Text color="claude">{STILL}</Text>
       )
 
+    // R57: 経過の時計。Client があれば 1 秒ごとに進め、無ければ描いた時点の値
+    // anchor は数え始めの時刻。経過は now - anchor
+    const clock = (key: string, anchor: number, mode: 'elapsed' | 'ago', opts: { color?: string; isDim?: boolean; before?: string; after?: string } = {}) => {
+      const ms = Math.max(0, now - anchor)
+      return Client !== null ? (
+        <Client key={key} module="./clock.tsx" props={{ anchor, ms, mode, ...opts }} />
+      ) : (
+        <Text color={opts.color} dimColor={opts.isDim}>
+          {`${opts.before ?? ''}${mode === 'elapsed' ? hms(ms) : ago(ms)}${opts.after ?? ''}`}
+        </Text>
+      )
+    }
+
+    // 状態の印。スピナーか、止まった記号
+    const markOf = (key: string, look: Look) => (look.isSpinning ? spinner(key) : <Text color={look.color}>{look.mark}</Text>)
+
     // R22: 角丸の枠と、見出しの右端の添え書き
     const card = (title: string, aside: RenderElement | null, body: RenderElement) => (
       <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
@@ -130,6 +218,31 @@ export const register: Register = on => {
           {aside ?? <Text> </Text>}
         </Box>
         {body}
+      </Box>
+    )
+
+    // ---- 状況（R33〜R43） ----
+    const look = sessionLook(me)
+    const asking = subs.filter(isAsking).length
+    const mine = said[MAIN]
+    const sentence = mine === undefined ? null : me.status === 'idle' ? mine.first : mine.last // R41
+    const statusBody = (
+      <Box flexDirection="column">
+        <Box flexDirection="row" key="state">
+          {markOf('status', look)}
+          <Text color={look.color === 'subtle' ? undefined : look.color} bold={me.status === 'waiting'}>
+            {' '}
+            {look.word}{' '}
+          </Text>
+          {look.clock === 'none' ? null : clock('status-clock', me.since, look.clock, { isDim: true })}
+          {asking > 0 ? <Text color="permission">{`  サブ ${asking} 件 返事待ち`}</Text> : null}
+        </Box>
+        {sentence !== null && mine !== undefined ? (
+          <Box flexDirection="row" key="said">
+            <Text dimColor>{fit(sentence, Math.max(4, inner - 12))}</Text>
+            {clock('said-clock', mine.at, 'ago', { isDim: true, before: ' · ' })}
+          </Box>
+        ) : null}
       </Box>
     )
 
@@ -162,35 +275,82 @@ export const register: Register = on => {
       )
     }
 
-    // ---- エージェント（R12〜R14・R23・R28） ----
+    // ---- エージェント（R12〜R14・R23・R28・R44・R47・R49〜R51） ----
+    const indentOf = (depth: number) => (depth > 0 ? `${'  '.repeat(depth - 1)}└ ` : '')
+    const peerRow = (r: PeerRow) => {
+      const indent = indentOf(r.depth)
+      const pl = peerLook(r.peer.status)
+      const room = Math.max(4, inner - cellsOf(indent) - 2)
+      const pw = said[r.peer.id]
+      const line = pw === undefined ? null : isAtRest(r.peer.status) ? pw.first : pw.last // R41・R53
+      const pad = ' '.repeat(cellsOf(indent) + 2)
+      const head = `${pl.word} `
+      const clockText = pl.clock === 'elapsed' ? hms(now - r.peer.since) : ago(now - r.peer.since)
+      const left = room - cellsOf(head) - cellsOf(clockText) - 3
+      return (
+        <Box flexDirection="column" key={`row:${r.id}`}>
+          <Box flexDirection="row">
+            <Text>{indent}</Text>
+            {markOf(`peer:${r.peer.id}`, pl)}
+            <Text>
+              {' '}
+              <Text dimColor>セッション</Text> {fit(r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title, Math.max(4, room - 6))}
+            </Text>
+          </Box>
+          <Box flexDirection="row">
+            <Text>{pad}</Text>
+            <Text color={pl.color === 'subtle' ? undefined : pl.color} dimColor={pl.color === 'subtle'}>
+              {head}
+            </Text>
+            {clock(`peer-clock:${r.peer.id}`, r.peer.since, pl.clock === 'elapsed' ? 'elapsed' : 'ago', { isDim: true })}
+            {line !== null && left >= 4 ? <Text dimColor>{` · ${fit(line, left)}`}</Text> : null}
+          </Box>
+        </Box>
+      )
+    }
     const agentBody = (
       <Box flexDirection="column">
-        {rows.map(r => {
-          const indent = r.depth > 0 ? `${'  '.repeat(r.depth - 1)}└ ` : ''
+        {withPeers(rows, subs).map(r => {
+          if ('peer' in r) return peerRow(r)
+          const indent = indentOf(r.depth)
           // 印と空白の 2 マスを除いた幅に、件名、残りに直近のツールを収める
           const room = Math.max(4, inner - cellsOf(indent) - 2)
           const label = fit(r.label, room)
-          const left = room - cellsOf(label) - 2
-          const tool = r.tool !== null && r.mark === '' && left >= 4 ? <Text dimColor>  {fit(r.tool, left)}</Text> : null
-          if (r.depth === 0)
+          if (r.depth === 0) {
+            const left = room - cellsOf(label) - 2
+            const tool = r.tool !== null && left >= 4 ? <Text dimColor>  {fit(r.tool, left)}</Text> : null
             return (
-              <Text>
+              <Text key="row:main">
                 <Text color="claude">●</Text> {label}
                 {tool}
               </Text>
             )
-          if (r.mark === '')
+          }
+          if (r.mark === '') {
+            // R44: 動いているサブエージェントは 2 行。2 行目に経過・⟳・⚒・直近のツール・トークン
+            const info = agentById.get(r.id)
+            const c = tally[r.id] ?? { steps: 0, calls: 0 }
+            const pad = ' '.repeat(cellsOf(indent) + 2)
+            const startedAt = info === undefined || info.startTime === 0 ? null : info.startTime
+            const tail = `⟳${c.steps} ⚒${c.calls}`
+            const tok = info === undefined || info.tokenCount <= 0 ? '' : `  ${tokens(info.tokenCount)}` // 0 は「まだ読めていない」
+            const toolRoom = room - 2 - 8 - cellsOf(tail) - cellsOf(tok) - 2
+            const tool = r.tool !== null && toolRoom >= 4 ? `  ${fit(r.tool, toolRoom)}` : ''
             return (
-              <Box flexDirection="row" key={`row:${r.id}`}>
-                <Text>{indent}</Text>
-                {spinner(`agent:${r.id}`)}
-                <Text>
-                  {' '}
-                  {label}
-                  {tool}
-                </Text>
+              <Box flexDirection="column" key={`row:${r.id}`}>
+                <Box flexDirection="row">
+                  <Text>{indent}</Text>
+                  {spinner(`agent:${r.id}`)}
+                  <Text> {label}</Text>
+                </Box>
+                <Box flexDirection="row">
+                  <Text>{pad}</Text>
+                  {startedAt === null ? null : clock(`agent-clock:${r.id}`, startedAt, 'elapsed', { isDim: true, after: ' ' })}
+                  <Text dimColor>{`${tail}${tool}${tok}`}</Text>
+                </Box>
               </Box>
             )
+          }
           const mark = r.mark
           return (
             <Box flexDirection="row" key={`row:${r.id}`}>
@@ -257,10 +417,12 @@ export const register: Register = on => {
       </Button>
     )
 
+    const others = rows.length - 1 + subs.length
     return (
       <Box flexDirection="column">
+        {card('状況', <Text dimColor>{usageText(used.usd, used.percent)}</Text>, statusBody)}
         {card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody)}
-        {card('エージェント', <Text dimColor>{`${rows.length - 1} 体`}</Text>, agentBody)}
+        {card('エージェント', <Text dimColor>{`${others} 体`}</Text>, agentBody)}
         {card('差分', toggle, diffBody)}
       </Box>
     )
@@ -280,30 +442,197 @@ async function closed($: EngineInterface) {
   polling = null
 }
 
-// R12: 開いている間だけ一覧を読み直す
+// R12・R38・R40・R48: 開いている間だけ、2 秒ごとに読み直す（R58）
 function startPolling($: EngineInterface) {
   polling?.cancel()
   primed = false
   const poll = () => {
-    $.agent.list()
-      .then(
-        async list => {
-          const snap = list.map(a => ({ id: a.id, type: a.type, description: a.description, status: a.status, parentId: a.parentId }))
-          // R27: 強調の判定に使う時刻を、木を書き換える前に置く（先に木が変わると、強調なしで描かれてしまう）
-          const fresh = primed ? newlyFinished(await read($, agents), snap) : []
-          primed = true
-          if (fresh.length > 0) {
-            const at = await $.clock.now()
-            await update($, doneAt, m => ({ ...m, ...Object.fromEntries(fresh.map(id => [id, at])) }))
-          }
-          await update($, agents, () => snap)
-        },
-        () => undefined, // R15: 前回の木を出し続ける
-      )
-      .catch(() => undefined) // 書き込みに失敗しても次の周期で取り直す
+    once('agents', () => pollAgents($))
+    once('usage', () => pollUsage($))
+    once('words', () => pollWords($))
+    once('peers', () => pollPeers($))
   }
   poll()
   polling = $.clock.every(POLL_MS, poll)
+}
+
+/** 前の周期の読み取りが終わっていなければ、重ねて走らせない。失敗は次の周期で取り直す */
+function once(name: string, work: () => Promise<unknown>) {
+  if (running.has(name)) return
+  running.add(name)
+  work()
+    .catch(() => undefined)
+    .finally(() => running.delete(name))
+}
+
+async function pollAgents($: EngineInterface) {
+  let list: Awaited<ReturnType<EngineInterface['agent']['list']>>
+  try {
+    list = await $.agent.list()
+  } catch {
+    return // R15: 前回の木を出し続ける
+  }
+  const snap: AgentSnap[] = list.map(a => ({
+    id: a.id,
+    type: a.type,
+    description: a.description,
+    status: a.status,
+    parentId: a.parentId,
+    startTime: typeof a.startTime === 'number' ? a.startTime : 0,
+    tokenCount: typeof a.tokenCount === 'number' ? a.tokenCount : 0,
+  }))
+  // R27: 強調の判定に使う時刻を、木を書き換える前に置く（先に木が変わると、強調なしで描かれてしまう）
+  const fresh = primed ? newlyFinished(await read($, agents), snap) : []
+  primed = true
+  if (fresh.length > 0) {
+    const at = await $.clock.now()
+    await update($, doneAt, m => ({ ...m, ...Object.fromEntries(fresh.map(id => [id, at])) }))
+  }
+  await update($, agents, () => snap)
+}
+
+// R38・R39: 費用とコンテキストの使用率。取れない値は null（— で出す）
+async function pollUsage($: EngineInterface) {
+  const u = await $.session.usage()
+  const next: UsageNow = { usd: u.cost?.usd ?? null, percent: u.context.percent ?? null }
+  const now = await read($, usage)
+  if (now.usd !== next.usd || now.percent !== next.percent) await update($, usage, () => next)
+}
+
+// R40〜R42: このセッションのログの増えた分から、最後の言葉を取る
+async function pollWords($: EngineInterface) {
+  if (mainLog === null) return
+  await readWords($, MAIN, mainLog)
+}
+
+async function readWords($: EngineInterface, key: string, log: Transcript) {
+  const { size } = await $.fs.stat(log.path)
+  const range = log.range(size)
+  if (range === null) return
+  const { text, offset } = await readFrom($, log.path, range)
+  const prev = (await read($, words))[key] ?? null
+  const next = log.absorb(text, offset, size, prev)
+  if (next !== null && (prev === null || next.messageId !== prev.messageId || next.last !== prev.last || next.at !== prev.at))
+    await update($, words, m => ({ ...m, [key]: next }))
+}
+
+/**
+ * 範囲を文字として読む。途中から読むと UTF-8 の 1 文字の途中に当たることがあり、読み手が厳しく
+ * 解釈すると失敗するので、始まりを 1〜3 バイトずらして読み直す（どのみち最初の行は捨てる）
+ */
+async function readFrom($: EngineInterface, path: string, range: { offset: number; length: number }) {
+  for (let shift = 0; ; shift += 1) {
+    const offset = range.offset + shift
+    try {
+      return { text: String(await $.fs.read(path, { offset, length: range.length - shift })), offset }
+    } catch (error) {
+      if (range.offset === 0 || shift >= 3) throw error
+    }
+  }
+}
+
+// R48・R52〜R56: 同じ herdr タブのサブセッションと、その最後の言葉
+async function pollPeers($: EngineInterface) {
+  if (herdrGone || selfId === null) return
+  const result = await listAgents($)
+  if (result.kind === 'missing') herdrGone = true // R55
+  const found = result.kind === 'ok' ? sameTab(result.agents, selfId) : null
+  for (const a of found ?? []) peerCwd.set(a.sessionId, a.cwd)
+  const prev = await read($, peers)
+  const now = await $.clock.now()
+  const next = found === null ? [] : nextPeers(prev, found, now) // R54
+  if (JSON.stringify(next) !== JSON.stringify(prev)) await update($, peers, () => next)
+  for (const peer of next) {
+    const log = await peerLog($, peer.id, now)
+    if (log !== null) await readWords($, peer.id, log).catch(() => undefined) // R56: 読めなければ状態と経過だけ
+  }
+}
+
+/** herdr agent list を実行する。起動できなければ missing（R55） */
+async function listAgents($: EngineInterface): Promise<HerdrResult> {
+  try {
+    const ran = await $.process.run(['herdr', 'agent', 'list'], { timeoutMs: 5000 })
+    return herdrResult(ran.exitCode, ran.stdout)
+  } catch {
+    return { kind: 'missing' }
+  }
+}
+
+/**
+ * ログを探す根（R53）。CLAUDE_CONFIG_DIR を変えて起動したセッションは、ログを別の設定フォルダに置くので、
+ * このセッションの根に加えて、同じホームにある ~/.claude* の projects も探す
+ */
+async function rootsOf($: EngineInterface, own: string): Promise<string[]> {
+  if (logRoots !== null) return logRoots
+  const config = own.slice(0, own.lastIndexOf('/'))
+  const home = config.slice(0, config.lastIndexOf('/'))
+  const others: string[] = []
+  try {
+    for (const entry of await $.fs.list(home)) {
+      const root = `${home}/${entry.name}/projects`
+      if (entry.kind === 'dir' && entry.name.startsWith('.claude') && root !== own && (await $.fs.exists(root))) others.push(root)
+    }
+  } catch {
+    // ホームを読めなければ、このセッションの根だけを探す
+  }
+  logRoots = [own, ...others.sort()]
+  return logRoots
+}
+
+/** セッション ID のログを探す。作業場所から推したフォルダを先に見て、無ければ根の下を総当たりする（R53・R56） */
+async function findLog($: EngineInterface, roots: readonly string[], sessionId: string, cwd: string): Promise<string | null> {
+  if (cwd !== '') {
+    for (const root of roots) {
+      const path = `${root}/${projectDirOf(cwd)}/${sessionId}.jsonl`
+      if (await $.fs.exists(path)) return path
+    }
+  }
+  for (const root of roots) {
+    for (const entry of await $.fs.list(root).catch(() => [])) {
+      if (entry.kind !== 'dir') continue
+      const path = `${root}/${entry.name}/${sessionId}.jsonl`
+      if (await $.fs.exists(path)) return path
+    }
+  }
+  return null
+}
+
+/** サブセッションのログ。見つからなければ RETRY_MS 経つまで探し直さない */
+async function peerLog($: EngineInterface, id: string, now: number): Promise<Transcript | null> {
+  const known = peerLogs.get(id)
+  if (known instanceof Transcript) return known
+  if (logRoot === null || (known !== undefined && now - known < RETRY_MS)) return null
+  const path = await findLog($, await rootsOf($, logRoot), id, peerCwd.get(id) ?? '')
+  peerLogs.set(id, path === null ? now : new Transcript(path))
+  const found = peerLogs.get(id)
+  return found instanceof Transcript ? found : null
+}
+
+// R35: このセッションの ID・ログの置き場・いまの状態を覚える
+async function learnSession($: EngineInterface) {
+  selfId = await $.session.id()
+  const info = await $.session.info()
+  const path = info.transcriptPath
+  const cut = path.lastIndexOf('/')
+  logRoot = cut > 0 ? path.slice(0, path.lastIndexOf('/', cut - 1)) : null
+  mainLog = new Transcript(path)
+  if (info.state !== undefined) await setSession($, info.state.status, info.state.waitingFor)
+}
+
+/** 状態と待っている種類が変わったときだけ、変わった時刻を書き換える（R34） */
+async function setSession($: EngineInterface, status: SessionNow['status'], waitingFor: string | undefined) {
+  const now = await read($, session)
+  if (now.status === status && now.waitingFor === waitingFor) return
+  const at = await $.clock.now()
+  await update($, session, () => (waitingFor === undefined ? { status, since: at } : { status, waitingFor, since: at }))
+}
+
+/** エージェントごとのステップ数・呼び出し数を 1 増やす（R45・R46）。数え損ねても本体の処理は止めない */
+function count($: EngineInterface, who: string, kind: keyof Counts) {
+  update($, counts, all => {
+    const c = all[who] ?? { steps: 0, calls: 0 }
+    return { ...all, [who]: { ...c, [kind]: c[kind] + 1 } }
+  }).catch(() => undefined)
 }
 
 // R16・R17・R19: 作業コピーを特定し、ファイルごとの行数だけを取る。取っている間に頼まれたら、終わってからもう 1 回

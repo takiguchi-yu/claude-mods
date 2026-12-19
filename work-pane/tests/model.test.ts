@@ -10,6 +10,8 @@ const agent = (id: string, status = 'running', parentId?: string): AgentSnap => 
   type: 'Explore',
   description: `d${id}`,
   status,
+  startTime: 0,
+  tokenCount: 0,
   ...(parentId === undefined ? {} : { parentId }),
 })
 const file = (path: string, added: number, removed = 0): DiffFile => ({ path, added, removed, isUntracked: false, isBinary: false })

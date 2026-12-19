@@ -11,6 +11,46 @@ export type AgentSnap = {
   description: string
   status: string
   parentId?: string
+  /** 始まった時刻（ミリ秒）。R44 */
+  startTime: number
+  /** 使ったトークン。R44 */
+  tokenCount: number
+}
+
+/** セッションの状態（R34〜R37）。since は状態が変わった時刻（ミリ秒） */
+export type SessionNow = {
+  status: 'busy' | 'waiting' | 'idle' | 'unknown'
+  waitingFor?: string
+  since: number
+}
+
+/** 費用とコンテキストの使用率（R38・R39）。取れなければ null */
+export type UsageNow = { usd: number | null; percent: number | null }
+
+/** ログから取った、最後の assistant の言葉（R40〜R42） */
+export type LastWords = {
+  /** 最後の text が属するメッセージの id */
+  messageId: string
+  /** そのメッセージの最初の行（入力待ちのときに出す） */
+  first: string
+  /** 最後の text の最後の行（それ以外のときに出す） */
+  last: string
+  /** 最後の text が書かれた時刻（ミリ秒） */
+  at: number
+}
+
+/** エージェントごとのステップ数と呼び出し数（R45・R46） */
+export type Counts = { steps: number; calls: number }
+
+/** 同じ herdr タブで動くサブセッション（R48〜R52） */
+export type Peer = {
+  /** Claude のセッション ID */
+  id: string
+  title: string
+  /** herdr の agent_status（working・blocked・done・idle・unknown） */
+  status: string
+  /** 初めて見つけた、または状態が変わった時刻（ミリ秒） */
+  since: number
 }
 
 export type DiffFile = {
@@ -43,6 +83,13 @@ declare module 'claude-code' {
       isOpen: Shaped<boolean>
       /** エージェントが終わったのを見つけた時刻（ミリ秒）。R27 */
       doneAt: Shaped<Record<string, number>>
+      session: Shaped<SessionNow>
+      usage: Shaped<UsageNow>
+      /** セッション ID（このセッションは 'main'）ごとの最後の言葉 */
+      words: Shaped<Record<string, LastWords>>
+      /** エージェント id ごとのステップ数と呼び出し数 */
+      counts: Shaped<Record<string, Counts>>
+      peers: Shaped<Peer[]>
     }
   }
 }
