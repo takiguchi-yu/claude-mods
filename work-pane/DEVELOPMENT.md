@@ -3,12 +3,32 @@
 ## 開発コマンド
 
 ```bash
-claude plugin validate work-pane   # フックするイベントと呼ぶ機能を確かめる
+npm run check -- work-pane         # リポジトリ直下で実行する。型検査・validate・test・仕様の ID とテストの対応をまとめて流す
+claude plugin validate work-pane   # 個別に流すとき: フックするイベントと呼ぶ機能を確かめる
 claude plugin test work-pane
-npm run typecheck                  # リポジトリ直下で実行する
 ```
 
+commit の前には `.githooks/pre-commit` が、stage したファイルのある mod だけ `scripts/check.sh` を流す（clone ごとに `git config core.hooksPath .githooks` で有効にする）。仕様の ID は `scripts/check-spec-ids.mjs` が、どれかのテストの名前かコメントに出てくるか（または仕様の「テスト不能」の行にあるか）を確かめる。
+
 振る舞いの仕様はリポジトリ直下の `.scratch/work-pane/spec.md` にある（R 番号はここを指す）。
+
+## 直した版を手元のセッションに反映する
+
+| セッション | 読んでいる場所 | 反映のしかた |
+| --- | --- | --- |
+| ふつうの対話セッション | このフォルダ（`~/.claude/settings.json` の `CLAUDE_CODE_PLUGIN_DIRS`） | 保存のたびに読み直す。何もしない |
+| herdr の新しいペインの claude | 読まない（`~/.claude-personal` の設定で動き、上の env が無い） | `herdr agent start <名前> --kind claude --pane <id> -- --plugin-dir <このフォルダ>` で起動する |
+| plugin-authoring スキルでホットリロードを有効にしたセッション | `~/.claude/dev-mods/<セッション ID>/work-pane/` のコピー | `scripts/sync-dev.sh work-pane <セッション ID>` で写す。写すまで古い版のまま |
+
+## デモ
+
+`scripts/work-pane-demo/` に、herdr の中でデモを見せる道具がある（リポジトリ直下から実行する）。
+
+- `start.sh`: 架空の注文アプリ（`fixture/`）を `/tmp/work-pane-demo-herdr` に広げ、呼んだペインの下にペインを 2 つ開いて、サブセッション `demo-a`・`demo-b` の claude を起動する。作業は `herdr agent prompt demo-a "…"` で渡す
+- `peek.sh`: 呼んだペインの画面から、右の work-pane の欄だけを切り出して出す（`--format ansi` で色も）
+- `stop.sh`: `start.sh` で開いたペインを閉じる
+
+AskUserQuestion・タスク・ファイルの編集・バックグラウンドのサブエージェントを順に頼むと、タグの下のフェーズ（待機・計画中・実行中など）と線が一通り出る。確認中・検索中は一瞬で終わるので、`sleep` を挟むと見やすい。
 
 README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で撮っている。撮り直す手順は `screenshots/work-pane.tape` の冒頭にある。撮影用の小さなフォルダを `/tmp/work-pane-demo` に作り、そこで `--plugin-dir` で読み込んだ claude を動かす。
 

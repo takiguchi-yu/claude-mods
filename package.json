@@ -3,7 +3,8 @@
   "private": true,
   "description": "Claude Code mods. 型検査のためだけの package.json（各 mod は Claude Code が直接読み込む）",
   "scripts": {
-    "typecheck": "tsc -p clawd-wander && tsc -p colorful-body && tsc -p work-pane"
+    "typecheck": "tsc -p clawd-wander && tsc -p colorful-body && tsc -p work-pane",
+    "check": "scripts/check.sh"
   },
   "devDependencies": {
     "typescript": "7.0.2"

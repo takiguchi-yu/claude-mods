@@ -388,7 +388,7 @@ describe('地図の点字', () => {
     expect(hitAt(p, 0, 0)).toBeNull()
   })
 
-  test('R112・R115・R75: 凡例と、インスペクタの 3 行。収まらない件名は … で切り、状態は右端', () => {
+  test('R112・R115・R75・R120: 凡例と、インスペクタの 3 行。収まらない件名は … で切り、状態は右端', () => {
     const text = (w: number, isMotionReduced = false) => legend(w, isMotionReduced).map(r => r.text).join('')
     expect(text(61)).toBe('● main  ● Session  ● Agent  ● File  ⠤⠤ Write  ⠤⠤ Read  • Live')
     expect(text(60)).toBe('● main ● Session ● Agent ● File ⠤⠤ Write ⠤⠤ Read • Live') // 入らなければ空白を詰める
