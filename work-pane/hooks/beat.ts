@@ -17,6 +17,18 @@ export function bpmOf(callAges: readonly number[]): number {
   return BEAT.minBpm + ((BEAT.maxBpm - BEAT.minBpm) * Math.min(n, BEAT.busyCalls)) / BEAT.busyCalls
 }
 
+/**
+ * 鼓動させるノードと、その速さ（R132・R134）。since は場面を受け取ってからの時計で、呼び出しの経過をその分進める。
+ * hidden は線が伸びきっていないノード（R143）で、鼓動させない。拍は伸びきって入ったときから数える（R135）
+ */
+export function beatingOf(
+  nodes: readonly { id: string; beat?: readonly number[] }[],
+  since: number,
+  hidden: ReadonlySet<string>,
+): { id: string; bpm: number }[] {
+  return nodes.flatMap(n => (n.beat === undefined || hidden.has(n.id) ? [] : [{ id: n.id, bpm: bpmOf(n.beat.map(age => age + since)) }]))
+}
+
 /** 1 拍の中の膨らみ（0〜1）。強く 1 回、弱く 1 回膨らんで、残りは休む（R132） */
 export function pulse(phase: number): number {
   if (phase >= 0 && phase < 0.12) return 1 - Math.abs(phase - 0.06) / 0.06

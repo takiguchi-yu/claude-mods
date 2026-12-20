@@ -1,10 +1,12 @@
-// 地図の図（R68〜R73・R103〜R107・R110〜R119・R132〜R138）: 場面（scene.ts）を受けて、凡例・点字の図・図の下の行・インスペクタを描き、
+// 地図の図（R68〜R73・R103〜R107・R110〜R119・R132〜R150）: 場面（scene.ts）を受けて、凡例・点字の図・図の下の行・インスペクタを描き、
 // キーとマウスでノードを選ぶ。選択とマウスの位置はこの Client の中に持ち、hooks とはやり取りしない。
-// 点の動き（光らせる 1 秒・流し続ける点・ノードの鼓動）は 1 本の時計で回し、動くものが無いときは描き直さない。
+// 点の動き（光らせる 1 秒・流し続ける点・ノードの鼓動・線が生える・縮む）は 1 本の時計で回し、動くものが無いときは描き直さない。
 import type { ClientKeyEvent, ClientPointerEvent, ClientSurface, RenderElement } from 'claude-code'
 
-import { advance, beatKey, bpmOf, lookOf } from './beat'
+import { advance, beatingOf, beatKey, lookOf } from './beat'
 import type { BeatLook } from './beat'
+import { diffScenes, ghostsAt, growKey, growsAt, hiddenOf, NO_GROWTH, settle } from './grow'
+import type { Growth } from './grow'
 import { GLOW_MS, TRUNK_MS } from './map'
 import { hitAt, inspector, legend, paint, stepFrom } from './raster'
 import type { Run, View } from './raster'
@@ -28,17 +30,20 @@ type State = {
   /** ノードごとの鼓動の見た目と、その比べる鍵（R132・R133・R138） */
   beats: Record<string, BeatLook>
   beatKey: string
+  /** 伸ばしている線・縮めている線の見た目を比べる鍵（R150） */
+  growKey: string
 }
 
-const FIRST: State = { sel: null, hover: null, ms: 0, seen: {}, flashes: {}, beats: {}, beatKey: '' }
+const FIRST: State = { sel: null, hover: null, ms: 0, seen: {}, flashes: {}, beats: {}, beatKey: '', growKey: '' }
 
 /**
  * 時計と最新の場面。時計の手と入力は描いたときの props を閉じ込めるので、最新はここから読む。
- * sceneMs は最新の場面を受け取った時計（鼓動の呼び出しの経過を進めるため。R134）、phases はノードごとの拍の位置（R135）
+ * sceneMs は最新の場面を受け取った時計（鼓動の呼び出しの経過を進めるため。R134）、phases はノードごとの拍の位置（R135）、
+ * growth は伸ばしている線と縮めている線（R139・R142）
  */
 const live = new WeakMap<
   object,
-  { scene: Scene; ms: number; columns: number; frame: number; sceneMs: number; phases: Map<string, number> }
+  { scene: Scene; ms: number; columns: number; frame: number; sceneMs: number; phases: Map<string, number>; growth: Growth }
 >()
 
 function flashesAt(s: State, ms: number): Record<string, number> {
@@ -81,8 +86,12 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
   const { Box, Text } = surface.elements
   const columns = surface.columns > 0 ? Math.min(surface.columns, props.columns) : props.columns
   // 流し続ける点のコマは、描き始めた時刻のコマ（props.frame）から数える（R104）
-  const clock = live.get(surface) ?? { scene: props, ms: 0, columns, frame: props.frame, sceneMs: 0, phases: new Map<string, number>() }
-  if (clock.scene !== props) clock.sceneMs = clock.ms
+  const clock = live.get(surface) ?? { scene: props, ms: 0, columns, frame: props.frame, sceneMs: 0, phases: new Map<string, number>(), growth: NO_GROWTH }
+  if (clock.scene !== props) {
+    clock.sceneMs = clock.ms
+    // R139・R142: 前の場面と比べて、新しい線を伸ばし、消えた線を縮める。描き始めた時点の場面とは比べない（R141）
+    clock.growth = diffScenes(clock.scene, props, clock.ms, clock.growth)
+  }
   clock.scene = props
   clock.columns = columns
   live.set(surface, clock)
@@ -94,19 +103,21 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
       const c = live.get(surface)
       if (s === undefined || c === undefined) return
       c.ms += DOT_MS
-      if (surface.isMotionReduced) return // R105・R137
-      // R132〜R135: 鼓動しているノードの拍を、直近の呼び出しの数で決めた速さで進める
-      const since = c.ms - c.sceneMs
-      const beating = c.scene.nodes.flatMap(n => (n.beat === undefined ? [] : [{ id: n.id, bpm: bpmOf(n.beat.map(age => age + since)) }]))
-      c.phases = advance(c.phases, beating, DOT_MS)
+      c.growth = settle(c.growth, c.ms) // 動きを減らす設定の間も、覚えた線を捨てる（溜めない）
+      if (surface.isMotionReduced) return // R105・R137・R149
+      const grows = growsAt(c.growth, c.ms)
+      const gKey = growKey(grows, ghostsAt(c.growth, c.ms))
+      // R132〜R135・R143: 鼓動しているノードの拍を、直近の呼び出しの数で決めた速さで進める。線が伸びきっていないノードは打たない
+      c.phases = advance(c.phases, beatingOf(c.scene.nodes, c.ms - c.sceneMs, hiddenOf(c.scene, grows)), DOT_MS)
       const beats: Record<string, BeatLook> = {}
       for (const [id, phase] of c.phases) beats[id] = lookOf(phase)
       const key = beatKey(beats)
       const isStream = c.scene.edges.some(e => e.isLive || e.isFlowing)
       const isNewFrame = Math.floor(c.ms / TRUNK_MS) !== Math.floor(s.ms / TRUNK_MS)
-      // 光らせている間は毎回（終わった回も色を戻すために描く）、流し続けるだけなら 1 桁進むときだけ、鼓動は見た目が変わるときだけ描き直す（R138）
-      if (Object.keys(s.flashes).length > 0 || (isStream && isNewFrame) || key !== s.beatKey)
-        surface.setState({ ...s, ms: c.ms, flashes: keep(s, c.ms), beats, beatKey: key })
+      // 光らせている間は毎回（終わった回も色を戻すために描く）、流し続けるだけなら 1 桁進むときだけ、
+      // 鼓動と、線が生える・縮むのは見た目が変わるときだけ描き直す（R138・R150）
+      if (Object.keys(s.flashes).length > 0 || (isStream && isNewFrame) || key !== s.beatKey || gKey !== s.growKey)
+        surface.setState({ ...s, ms: c.ms, flashes: keep(s, c.ms), beats, beatKey: key, growKey: gKey })
     })
     surface.onKey((e: ClientKeyEvent) => {
       const s = surface.state
@@ -121,7 +132,7 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
       const s = surface.state
       const c = live.get(surface)
       if (s === undefined || c === undefined) return
-      const painted = paint(c.scene, c.columns, viewOf(c.scene, s, c.frame, surface.isMotionReduced))
+      const painted = paint(c.scene, c.columns, viewOf(c.scene, s, c, surface.isMotionReduced))
       const id = hitAt(painted, e.x, e.y - HEAD_ROWS)
       if (e.type === 'down' && e.button === 'left') {
         if (id !== s.sel) surface.setState({ ...s, sel: id })
@@ -138,7 +149,7 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
   }
 
   const s = surface.state ?? FIRST
-  const view = viewOf(props, s, clock.frame, surface.isMotionReduced)
+  const view = viewOf(props, s, clock, surface.isMotionReduced)
   const painted = paint(props, columns, view)
   const focusNode = props.nodes.find(n => n.id === (view.focus ?? 'main')) ?? props.nodes[0]
   const line = (runs: readonly Run[], key: string) => (
@@ -179,12 +190,18 @@ function current(scene: Scene, id: string | null): string | null {
   return id !== null && scene.nodes.some(n => n.id === id) ? id : null
 }
 
-function viewOf(scene: Scene, s: State, frame0: number, isMotionReduced: boolean): View {
+/**
+ * 描くときの状態。clock の frame は流し続ける点のコマの起点（R104）。
+ * 伸ばしている線と縮めている線は、場面が変わった直後の描画にも入るように、state ではなく時計から出す（R139・R142）
+ */
+function viewOf(scene: Scene, s: State, clock: { frame: number; ms: number; growth: Growth }, isMotionReduced: boolean): View {
   return {
     focus: current(scene, s.hover) ?? current(scene, s.sel),
-    frame: frame0 + Math.floor(s.ms / TRUNK_MS),
+    frame: clock.frame + Math.floor(s.ms / TRUNK_MS),
     flashes: isMotionReduced ? {} : flashesAt(s, s.ms),
     beats: s.beats, // 動きを減らす設定では paint が描かない（R137）
+    grows: growsAt(clock.growth, clock.ms), // 動きを減らす設定では paint が使わない（R149）
+    ghosts: ghostsAt(clock.growth, clock.ms),
     isMotionReduced,
   }
 }

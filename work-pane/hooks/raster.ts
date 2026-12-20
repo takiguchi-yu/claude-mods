@@ -1,10 +1,13 @@
-// 地図の点字の図（R68・R69・R72・R103〜R106・R112〜R118・R132〜R137）: 場面（scene.ts）を、行ごとの色の付いた文字の並びにする。
+// 地図の点字の図（R68・R69・R72・R103〜R106・R112〜R118・R132〜R137・R139〜R149）: 場面（scene.ts）を、行ごとの色の付いた文字の並びにする。
 // 1 桁を横 2・縦 4 の点に分け、線は点の列、ノードは塗りつぶした円で描く。1 桁に色は 1 つなので、
 // 円の桁は円の色だけにし（線の点を消す）、線どうしが重なる桁は後から描いた線の色にする。鼓動の膨らみと波紋は、タグを置いたあとに重ねる。
+// 伸ばしている線の先のノードは、伸びきった図でタグの置き場所を決めてから消す。
 // 入力（graph.tsx）から使う、押された桁のノード（hitAt）と、キーで移る先のノード（stepFrom）もここで決める。
 import { RIPPLE_REACH, SWELL } from './beat'
 import type { BeatLook } from './beat'
 import type { Phase } from './doing'
+import { hiddenOf } from './grow'
+import type { GhostLine } from './grow'
 import { TRUNK_GAP } from './map'
 import { cellsOf, fit } from './model'
 import type { Scene, SceneEdge, SceneKind, SceneNode } from './scene'
@@ -51,6 +54,10 @@ export type View = {
   frame: number
   flashes: Readonly<Record<string, number>>
   beats: Readonly<Record<string, BeatLook>>
+  /** 伸ばしている線の伸び（0〜1。R139・R140）。1 は伸びきって、まだ R103 の点を流さない線 */
+  grows: Readonly<Record<string, number>>
+  /** 縮めている線（R142） */
+  ghosts: readonly GhostLine[]
   isMotionReduced: boolean
 }
 
@@ -69,7 +76,7 @@ const BIT: readonly (readonly number[])[] = [
 export type Painted = { rows: Run[][]; owner: (string | null)[][] }
 
 /** ノードの中心（点の座標）。桁の幅が場面と違えば横を伸び縮みさせる */
-function center(n: SceneNode, scale: number): { x: number; y: number } {
+function center(n: Pick<SceneNode, 'col' | 'row'>, scale: number): { x: number; y: number } {
   return { x: Math.round(n.col * scale) * 2 + 0.5, y: n.row * 4 + 1.5 }
 }
 
@@ -120,7 +127,25 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
     return r >= 0 && r < height && c >= 0 && c < width ? { cell: cells[r]![c]!, bit: BIT[x - c * 2]![y - r * 4]!, r, c } : null
   }
 
-  // 線（R69）。強調しているときは、つながらない線を dim にする（R118）
+  // 伸ばしている線と縮めている線（R139・R142）。動きを減らす設定では、どちらも描かずに今の場面のとおり出す（R149）
+  const grows = view.isMotionReduced ? {} : view.grows
+  const ghosts = view.isMotionReduced ? [] : view.ghosts
+  const hidden = hiddenOf(scene, grows)
+  /** 線の点を描く。isEdge は、タグの置き場所を決めるときに線として避けるか */
+  const stroke = (pts: readonly { x: number; y: number }[], color: string, isDim: boolean, isEdge: boolean) => {
+    for (const p of pts) {
+      const hit = at(p.x, p.y)
+      if (hit === null) continue
+      hit.cell.bits |= hit.bit
+      hit.cell.color = color
+      hit.cell.layer = Math.max(hit.cell.layer, 1)
+      hit.cell.isDim = isDim
+      if (isEdge) hit.cell.isEdge = true
+    }
+  }
+
+  // 線（R69）。強調しているときは、つながらない線を dim にする（R118）。
+  // 伸ばしている線は親の側から伸びた分だけ描き、ファイルへの線は claude の色にする（R139・R140）
   const paths = new Map<string, { x: number; y: number }[]>()
   for (const e of scene.edges) {
     const a = byId.get(e.from)
@@ -129,20 +154,26 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
     const pts = linePoints(center(a, scale), center(b, scale), a.radius, b.radius)
     paths.set(e.id, pts)
     const flash = view.flashes[e.id]
-    const color = flash !== undefined && !view.isMotionReduced ? GLOW_COLOR : EDGE_COLOR[e.kind]
-    const isDim = near !== null && !near.edges.has(e.id)
-    for (const p of pts) {
+    const grow = grows[e.id] ?? 1
+    const color = grow < 1 ? (e.kind === 'trunk' ? EDGE_COLOR.trunk : GLOW_COLOR) : flash !== undefined && !view.isMotionReduced ? GLOW_COLOR : EDGE_COLOR[e.kind]
+    const drawn = Math.ceil(grow * pts.length)
+    stroke(pts.slice(0, drawn), color, near !== null && !near.edges.has(e.id), true)
+    // R146: まだ伸びていない先も、タグの置き場所を決めるときは線として避ける
+    for (const p of pts.slice(drawn)) {
       const hit = at(p.x, p.y)
-      if (hit === null) continue
-      hit.cell.bits |= hit.bit
-      hit.cell.color = color
-      hit.cell.layer = Math.max(hit.cell.layer, 1)
-      hit.cell.isDim = isDim
-      hit.cell.isEdge = true
+      if (hit !== null) hit.cell.isEdge = true
     }
   }
+  // 縮めている線（R142）。消える前の位置のまま、親の側から残りの長さだけ描く。
+  // どのノードのものでもないので選べず、タグの置き場所も縮めきったあとの図で決める（避けない）
+  for (const g of ghosts) {
+    const pts = linePoints(center(g.from, scale), center(g.to, scale), g.from.radius, g.to.radius)
+    stroke(pts.slice(0, Math.ceil(g.remain * pts.length)), EDGE_COLOR[g.kind], near !== null, false)
+  }
 
-  // 円（R113）。円の桁は線の点を消して円の色だけにする
+  // 円（R113）。円の桁は線の点を消して円の色だけにする。
+  // 伸びきっていないノードの円は描かず、桁だけ覚えておく（R139。タグはその桁を避けて置く。R146）
+  const reserved = new Set<Cell>()
   for (const n of scene.nodes) {
     const c = center(n, scale)
     const r = n.radius
@@ -152,10 +183,28 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
         if ((x - c.x) ** 2 + (y - c.y) ** 2 > r * r + 0.5) continue
         const hit = at(x, y)
         if (hit === null) continue
+        if (hidden.has(n.id)) {
+          reserved.add(hit.cell)
+          continue
+        }
         if (hit.cell.layer < 3) Object.assign(hit.cell, { bits: 0, layer: 3, owner: n.id })
         hit.cell.bits |= hit.bit
         hit.cell.color = colorOf(n)
         hit.cell.isDim = isDim
+      }
+    }
+  }
+
+  /** 流す点を 1 つ描く（R103 と同じ円）。円の桁には描かない */
+  const dot = (d: { x: number; y: number }) => {
+    for (let y = Math.floor(d.y - DOT_RADIUS); y <= Math.ceil(d.y + DOT_RADIUS); y += 1) {
+      for (let x = Math.floor(d.x - DOT_RADIUS); x <= Math.ceil(d.x + DOT_RADIUS); x += 1) {
+        if ((x - d.x) ** 2 + (y - d.y) ** 2 > DOT_RADIUS * DOT_RADIUS) continue
+        const hit = at(x, y)
+        if (hit === null || hit.cell.layer === 3) continue
+        if (hit.cell.layer < 2) Object.assign(hit.cell, { layer: 2, isDim: false })
+        hit.cell.bits |= hit.bit
+        hit.cell.color = GLOW_COLOR
       }
     }
   }
@@ -165,6 +214,8 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
     for (const e of scene.edges) {
       const pts = paths.get(e.id)
       if (pts === undefined || pts.length === 0) continue
+      const grow = grows[e.id]
+      if (grow !== undefined && grow < 1) continue // R143: 伸ばしている間は流さない（先端の点はタグのあとで描く）
       const seq = e.flow === 'out' ? pts : [...pts].reverse()
       const dots: { x: number; y: number }[] = []
       if (e.isLive || e.isFlowing) {
@@ -175,24 +226,27 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
         })
       } else {
         const flash = view.flashes[e.id]
-        if (flash !== undefined) dots.push(seq[Math.min(seq.length - 1, Math.floor(flash * seq.length))]!)
+        // R140: 伸ばして出した記録では流さない（伸びている間の先端の点がその代わり）
+        if (flash !== undefined && grow === undefined) dots.push(seq[Math.min(seq.length - 1, Math.floor(flash * seq.length))]!)
       }
-      for (const d of dots) {
-        for (let y = Math.floor(d.y - DOT_RADIUS); y <= Math.ceil(d.y + DOT_RADIUS); y += 1) {
-          for (let x = Math.floor(d.x - DOT_RADIUS); x <= Math.ceil(d.x + DOT_RADIUS); x += 1) {
-            if ((x - d.x) ** 2 + (y - d.y) ** 2 > DOT_RADIUS * DOT_RADIUS) continue
-            const hit = at(x, y)
-            if (hit === null || hit.cell.layer === 3) continue
-            if (hit.cell.layer < 2) Object.assign(hit.cell, { layer: 2, isDim: false })
-            hit.cell.bits |= hit.bit
-            hit.cell.color = GLOW_COLOR
-          }
-        }
-      }
+      dots.forEach(dot)
     }
   }
 
-  placeTags(scene, width, scale, cells, labels, near, near === null ? null : view.focus)
+  // R146: タグの置き場所は、伸びきっていないノードの円もある図で決める
+  const layout = reserved.size === 0 ? cells : cells.map(row => row.map(cell => (reserved.has(cell) ? { ...cell, layer: 3 } : cell)))
+  placeTags(scene, width, scale, layout, labels, near, near === null ? null : view.focus)
+
+  // R139: 伸びきっていないノードのタグとフェーズは、置き場所を決めたあとで消す（円は描いていないので選べない）
+  if (hidden.size > 0) labels.forEach(row => row.forEach((label, c) => label !== undefined && hidden.has(label.owner) && (row[c] = undefined)))
+  // R140: 伸ばしているファイルへの線の先端に、R103 と同じ点を置く
+  for (const e of scene.edges) {
+    const grow = grows[e.id]
+    if (grow === undefined || grow >= 1 || e.kind === 'trunk') continue
+    const pts = paths.get(e.id) ?? []
+    const tip = pts[Math.ceil(grow * pts.length) - 1]
+    if (tip !== undefined) dot(tip)
+  }
 
   // 鼓動（R132・R133）。タグとフェーズを置いたあとに描くので、膨らみと波紋は置き場所を変えず（R136）、文字の桁には描かない。
   // 膨らんだ桁の owner は変えない（当たり判定は元の半径。R136）。動きを減らす設定では描かない（R137）

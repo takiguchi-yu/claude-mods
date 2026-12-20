@@ -22,7 +22,7 @@ const main: MapNode = {
 const running: MapNode = { id: 'a1', mark: { kind: 'spin' }, label: 'Explore 調査', kind: 'agent', type: 'Explore', word: '稼働中', touches: [], calls: [] }
 const done: MapNode = { id: 'a2', mark: { kind: 'text', text: '✓', color: 'success' }, label: 'Plan 計画', kind: 'agent', type: 'Plan', word: '完了', isDim: true, touches: [] }
 const sc = buildScene(main, [running, done], 60, T, new Map([['a1', 0], ['a2', 1]]), null, 0)
-const view = (beats: Record<string, BeatLook> = {}, isMotionReduced = false): View => ({ focus: null, frame: 0, flashes: {}, beats, isMotionReduced })
+const view = (beats: Record<string, BeatLook> = {}, isMotionReduced = false): View => ({ focus: null, frame: 0, flashes: {}, beats, grows: {}, ghosts: [], isMotionReduced })
 
 /** 点字の桁（行・桁・色・dim） */
 function dotsOf(p: Painted): { r: number; c: number; text: string; color: string | undefined; isDim: boolean }[] {

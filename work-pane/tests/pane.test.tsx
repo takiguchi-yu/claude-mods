@@ -3,6 +3,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
+import { GROW_MS } from '../hooks/grow'
 import { cellsOf } from '../hooks/model'
 import type { Scene, SceneEdge, SceneNode } from '../hooks/scene'
 
@@ -1528,6 +1529,96 @@ describe('地図', () => {
     await ui.advance(1100)
     expect(await graphText(ui)).not.toBe(busyRest) // 1 分に 120 拍（0.5 秒に 1 拍）なので、1.1 秒では次の拍を打っている
     await ui.unmount()
+  })
+
+  test('R139・R141・R142・R143・R149: 表示中に出たサブエージェントは線が伸びきってから出し、消えるときは線を縮める。開いた時点のものと動きを減らす設定ではすぐ出す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.agents = [agentInfo('running')] // 動いているエージェントは、一覧から外れたら地図からも消える（R83）
+    await start($)
+    await clock.settle()
+    await clock.advance(2000)
+    const ui = await mapView($)
+    const hasE1 = async () => /(^|\s)E1(\s|$)/m.test(await graphText(ui))
+    expect(await hasE1()).toBe(true) // R141: 開いた時点で出ているものは伸ばさずに出す
+    world.agents = []
+    await clock.advance(2000)
+    expect(await hasE1()).toBe(false) // R142: 円とタグはすぐ消す
+    const shrinking = await graphText(ui)
+    await ui.advance(GROW_MS / 2)
+    const half = await graphText(ui)
+    await ui.advance(GROW_MS / 2)
+    const after = await graphText(ui)
+    expect(new Set([shrinking, half, after]).size).toBe(3) // 縮めている線が、縮みながら残っていた
+    await ui.advance(GROW_MS)
+    expect(await graphText(ui)).toBe(after) // 縮めきったら動かない（main は待機中で打たない）
+    world.agents = [agentInfo('running')]
+    await clock.advance(2000)
+    await ui.advance(GROW_MS / 2)
+    expect(await hasE1()).toBe(false) // R139: 伸びきるまで出さない
+    expect(await graphText(ui)).not.toBe(after) // 線は伸び始めている
+    expect(await colorCells(ui, 'merged')).toBe(0) // R143: 動いていても、伸びきるまで鼓動の膨らみ・波紋を描かない
+    await ui.advance(GROW_MS / 2)
+    expect(await hasE1()).toBe(true)
+    // R149: 動きを減らす設定では、すぐ消してすぐ出す
+    await ui.setMotionReduced(true)
+    world.agents = []
+    await clock.advance(2000)
+    expect(await hasE1()).toBe(false)
+    const reducedGone = await graphText(ui)
+    await ui.advance(GROW_MS)
+    expect(await graphText(ui)).toBe(reducedGone)
+    world.agents = [agentInfo('running')]
+    await clock.advance(2000)
+    expect(await hasE1()).toBe(true)
+    await ui.unmount()
+  })
+
+  test('R140・R148: 表示中に出たファイルは光りながら伸びて点を流さず、そのあとまた触れたときは今どおり点を流す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    await start($)
+    await clock.settle()
+    const ui = await mapView($)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    await ui.advance(GROW_MS)
+    const lit = await graphText(ui)
+    expect(lit).toContain('a.ts')
+    await ui.advance(200)
+    expect(await graphText(ui)).toBe(lit) // R140: 伸びきったあとは光っているだけで、点は進まない
+    await clock.advance(2000)
+    await ui.advance(1000)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'b', new_string: 'c' })
+    const early = await graphText(ui)
+    await ui.advance(500)
+    expect(await graphText(ui)).not.toBe(early) // R148: 点が進む
+    await ui.unmount()
+  })
+
+  test('R141: ツリーに切り替えている間に増えた・消えたものは、グラフに戻したときに伸ばしも縮めもせずに出す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    await $.tool.call({ tool: 'Read', file_path: '/repo/old.ts', agentId: 'a1' })
+    await clock.advance(2000)
+    const ui = await mapView($)
+    expect(/(^|\s)E1(\s|$)/m.test(await graphText(ui))).toBe(true)
+    await ui.press({ key: 'view:tree' })
+    world.agents = [] // 動いていたエージェントが消え（R83）、main のファイルが増える
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/new.ts', old_string: 'a', new_string: 'b' })
+    await clock.advance(2000) // 新しい記録が光る 1 秒（R72）を過ぎてから戻す
+    await ui.press({ key: 'view:map' })
+    const shown = await graphText(ui) // 戻した直後
+    expect(shown).toContain('new.ts')
+    expect(/(^|\s)E1(\s|$)/m.test(shown)).toBe(false)
+    await ui.unmount()
+    const fresh = await mapView($) // 開き直した画面と同じ図（伸ばしている線も縮めている線も無い）
+    expect(await graphText(fresh)).toBe(shown)
+    await fresh.unmount()
   })
 
   test('R106・R107・R110・R105・R113: main はターンの途中だけ、最後に触ったファイルの線に点を流し続け、ターンが終わったら止める', async ($, on) => {
