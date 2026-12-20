@@ -44,8 +44,9 @@ import {
 import type { Look, PeerRow } from './model'
 import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, TRUNK_MS } from './map'
 import type { MapNode, Part } from './map'
+import { BEAT } from './beat'
 import { buildScene } from './scene'
-import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, Transcript } from './transcript'
+import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, toolUsesIn, Transcript } from './transcript'
 
 const PANE = 'work-pane'
 /** グラフの操作のヒント（R121）。キーは図をクリックしてから届き、Esc で入力欄に戻る（R116） */
@@ -104,6 +105,17 @@ const peerLogs = new Map<string, Transcript | number>()
 const peerCwd = new Map<string, string>()
 /** ログで答えの無い AskUserQuestion が見えているサブセッションの ID（R131） */
 const peerAsking = new Set<string>()
+/** ノードごとの、直近のツールの呼び出しの時刻（R134）。鼓動の速さにだけ使うので、読み直しで消えてもよい */
+const callTimes = new Map<string, number[]>()
+/** サブセッションごとの、数えた tool_use の ID（R134）。ログを重ねて読み返すので、同じ呼び出しを 2 回数えない */
+const peerCalls = new Map<string, string[]>()
+/** 覚えておく ID の数。重ねて読み返す範囲より十分多ければよい */
+const MAX_PEER_CALLS = 500
+
+/** 呼び出しを 1 件記録し、数える時間より古いものを捨てる（R134） */
+function noteCall(who: string, at: number) {
+  callTimes.set(who, [...(callTimes.get(who) ?? []).filter(t => at - t < BEAT.windowMs), at])
+}
 /** ログを探す根。このセッションの根と、ほかの設定フォルダ（~/.claude*）の projects。初めて探すときに決める */
 let logRoots: string[] | null = null
 /** 人が依頼を送ってから、まだ main のターンが始まっていない（R65・R77） */
@@ -165,6 +177,7 @@ export const register: Register = on => {
     await update($, tools, all => ({ ...all, [who]: brief(e.tool, input) })) // R11
     await update($, nowOf, all => ({ ...all, [who]: { ...(all[who] ?? EMPTY_NOW), ...stepOf(e.tool, input) } })) // R125・R126
     count($, who, 'calls') // R46
+    noteCall(who, await $.clock.now()) // R134
     const ran = await next(e)
     const failed = ran.deny !== undefined || ran.isError === true // R8
     const touched = failed ? null : touchOf(e.tool, input) // R63・R64
@@ -570,7 +583,7 @@ export const register: Register = on => {
       kind: 'main',
       title: 'このセッション',
       doing: mainDoing,
-      ...(startedTurn === null ? {} : { badge: mainDoing.phase }), // R129
+      ...(startedTurn === null ? {} : { badge: mainDoing.phase, calls: callTimes.get(MAIN) ?? [] }), // R129・R132
       word: startedTurn !== null ? '稼働中' : '入力待ち',
       detail: rows[0]?.tool ?? '',
       isRunning: startedTurn !== null,
@@ -592,6 +605,7 @@ export const register: Register = on => {
             title: r.peer.title === '' ? r.peer.id : r.peer.title,
             doing,
             ...(r.peer.status === 'working' || r.peer.status === 'blocked' ? { badge: doing.phase } : {}), // R129
+            ...(r.peer.status === 'working' ? { calls: callTimes.get(key) ?? [] } : {}), // R132: 稼働中だけ鼓動させる（返事待ちは打たない）
             word: pl.word,
             detail: Object.values(peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[key] ?? null) ?? {})
               .filter(x => x !== null)
@@ -616,7 +630,7 @@ export const register: Register = on => {
           type: r.label.split(' ')[0] ?? '',
           doing,
           word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
-          ...(mark === '' ? { badge: doing.phase } : {}), // R129
+          ...(mark === '' ? { badge: doing.phase, calls: callTimes.get(r.id) ?? [] } : {}), // R129・R132
           detail: r.tool ?? '',
           isDim: mark === '✓', // R113: 完了は dim。失敗は error の色で出す（R69）
           touches: allTouches[r.id] ?? [],
@@ -873,6 +887,11 @@ async function pollPeers($: EngineInterface) {
         else peerAsking.add(peer.id)
         isAskingChanged = true
       }
+      // R134: サブセッションの呼び出しは、読み進めた断片の tool_use で数える。初めて読む断片は前からの分なので数えない
+      const known = peerCalls.get(peer.id) ?? []
+      const fresh = toolUsesIn(got.body).filter(id => !known.includes(id))
+      peerCalls.set(peer.id, [...known, ...fresh].slice(-MAX_PEER_CALLS))
+      if (!got.isFirst) for (const _ of fresh) noteCall(`peer:${peer.id}`, now)
       await takeTouches($, peer.id, got.body, got.isFirst)
       const last = lastToolOf(got.body) // R101
       if (last !== null) {

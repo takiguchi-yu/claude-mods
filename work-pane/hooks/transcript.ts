@@ -194,6 +194,27 @@ export function lastStepOf(chunk: string): { text: string; tool: { name: string;
 }
 
 /**
+ * ログの断片の、本流（サブエージェントの行を除く）の tool_use の ID（R134）。書きかけの行は飛ばす。
+ * ログは重ねて読み返すので、数えるときは ID で 1 回にする
+ */
+export function toolUsesIn(chunk: string): string[] {
+  const ids: string[] = []
+  for (const raw of chunk.split('\n')) {
+    if (!raw.includes('"tool_use"')) continue
+    let row: unknown
+    try {
+      row = JSON.parse(raw)
+    } catch {
+      continue
+    }
+    const o = row as { type?: unknown; isSidechain?: unknown; message?: { content?: unknown } }
+    if (o.type !== 'assistant' || o.isSidechain === true || !Array.isArray(o.message?.content)) continue
+    for (const b of o.message.content as { type?: unknown; id?: unknown }[]) if (b.type === 'tool_use' && typeof b.id === 'string') ids.push(b.id)
+  }
+  return ids
+}
+
+/**
  * ログの断片を読み進めて、答えの無い AskUserQuestion があるか（R131）。prev は前の断片を読み終えたときの値。
  * 本流の assistant が AskUserQuestion を呼んだら true、本流の user の行に tool_result が来たら（答えた・取り消した）false、
  * 本流の assistant がほかのことを始めたら false にする。書きかけの行とサブエージェントの行は飛ばす

@@ -73,6 +73,8 @@ export type MapNode = {
   doing?: { phase: Phase; text: string }
   /** タグの下に添えるフェーズ（R129）。動いている間と返事待ちの間だけ渡す */
   badge?: Phase
+  /** 直近のツールの呼び出しの時刻（R134）。鼓動させるノード（動いている間）にだけ渡す（R132） */
+  calls?: readonly number[]
   word?: string
   detail?: string
 }

@@ -45,7 +45,7 @@ describe('触ったファイルの記録', () => {
 
 /** 描いた図の行を文字に戻す */
 const textOfPaint = (p: Painted) => p.rows.map(r => r.map(x => x.text).join(''))
-const view = (over: Partial<View> = {}): View => ({ focus: null, frame: 0, flashes: {}, isMotionReduced: false, ...over })
+const view = (over: Partial<View> = {}): View => ({ focus: null, frame: 0, flashes: {}, beats: {}, isMotionReduced: false, ...over })
 /** 描いた図で、その色の桁の数 */
 const cellsIn = (p: Painted, color: string) => p.rows.flat().filter(r => r.color === color && /[\u2801-\u28ff]/.test(r.text)).reduce((n, r) => n + [...r.text].length, 0)
 

@@ -1,6 +1,7 @@
 // 地図の場面（R68〜R71・R80・R81・R103〜R106・R113・R115）: 出すノードとファイルを選び、欄の桁と行の上の置き場、
 // 円の大きさ、タグ、線、インスペクタの文を決めて、graph.tsx に渡す JSON にする。描くこと（点字・色・入力）は graph.tsx がする。
 // 置き場は放射状で固定する（R79）。見ている最中にノードが跳ねないように、力学で動かすことはしない。
+import { BEAT } from './beat'
 import { fileDoing } from './doing'
 import type { Phase } from './doing'
 import type { DiffFile, Touch } from '../types'
@@ -26,6 +27,8 @@ export type SceneNode = {
   alert?: 'permission' | 'error'
   /** タグの下に添えるフェーズ（R129）。無ければ添えない */
   badge?: Phase
+  /** 鼓動させるノードの、直近のツールの呼び出しの経過時間（ms。場面を作った時点。R132・R134）。鼓動させないノードは無し */
+  beat?: readonly number[]
   title: string
   word: string
   info: string
@@ -161,6 +164,7 @@ export function buildScene(
       isDim: kind !== 'main' && n.isDim === true,
       ...(n.word === '返事待ち' ? { alert: 'permission' as const } : n.word === '失敗' ? { alert: 'error' as const } : {}),
       ...(n.badge === undefined ? {} : { badge: n.badge }),
+      ...(n.calls === undefined ? {} : { beat: n.calls.map(t => now - t).filter(age => age >= 0 && age < BEAT.windowMs) }),
       title: n.doing?.text ?? n.title ?? n.label,
       word: n.word ?? '',
       info: filesLine(n.touches, names),

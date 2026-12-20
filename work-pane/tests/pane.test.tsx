@@ -971,6 +971,45 @@ describe('状況', () => {
     expect(await said()).toBe(false)
   })
 
+  test('R132・R134: 動いているノードにだけ直近の呼び出しを渡し、サブセッションはログを読み進めて数える', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    world.agents = [agentInfo('running')]
+    withPeer(world, 'working')
+    const use = (id: string) =>
+      JSON.stringify({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id: `${id}t`, name: 'Read', input: { file_path: '/repo/x.ts' } }] } })
+    world.files[PEER_LOG] = `${use('m0')}\n`
+    await start($)
+    await clock.settle()
+    await clock.advance(2000)
+    const beatOf = async (pick: (n: SceneNode) => boolean) => {
+      const ui = await mapView($)
+      const n = (await sceneOf(ui)).nodes.find(pick)
+      await ui.unmount()
+      return n?.beat
+    }
+    expect(await beatOf(n => n.id === 'main')).toBeUndefined() // ターンの外では鼓動させない
+    await $.turn.start({ text: '', turnId: 't1' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    expect(await beatOf(n => n.id === 'main')).toHaveLength(1)
+    await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' })
+    expect(await beatOf(n => n.id === 'a1')).toHaveLength(1)
+    expect(await beatOf(n => n.kind === 'session')).toEqual([]) // 初めて読んだ断片の呼び出しは数えない
+    world.files[PEER_LOG] = `${use('m0')}\n${use('m1')}\n${use('m2')}\n`
+    await clock.advance(2000)
+    expect(await beatOf(n => n.kind === 'session')).toHaveLength(2) // 読み返して重なった m0 は数え直さない
+    await clock.advance(2000)
+    expect(await beatOf(n => n.kind === 'session')).toHaveLength(2) // 増えていなければそのまま
+    withPeer(world, 'blocked')
+    await clock.advance(2000)
+    expect(await beatOf(n => n.kind === 'session')).toBeUndefined() // 返事待ちは鼓動させない
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+    expect(await beatOf(n => n.id === 'main')).toBeUndefined()
+  })
+
   test('R43: 返事待ちのサブセッションがあれば、状況の欄に ◆ と数を permission の色で出す', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
@@ -1458,6 +1497,36 @@ describe('地図', () => {
     const still = await graphText(ui)
     await ui.advance(250)
     expect(await graphText(ui)).toBe(still)
+    await ui.unmount()
+  })
+
+  test('R132・R133・R134・R137: ターンの途中の main は鼓動し、ツールが多いほど速く打つ。動きを減らす設定では打たない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('tool.call', () => ({ result: {} }))
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    await start($)
+    await clock.settle()
+    await $.turn.start({ text: '', turnId: 't1' })
+    // ファイルに触らないツールだけにして、流し続ける点（R106）を出さない
+    let ui = await mapView($)
+    const rest = await graphText(ui) // 時計が回る前は鼓動を描いていない
+    await ui.advance(50)
+    expect(await graphText(ui)).not.toBe(rest) // 動き出すと拍の初めから打つ（波紋が出る）
+    await ui.advance(1050)
+    expect(await graphText(ui)).toBe(rest) // 1 分に 50 拍（1.2 秒に 1 拍）なので、1.1 秒では休んでいる
+    await ui.setMotionReduced(true)
+    const still = await graphText(ui)
+    for (let k = 0; k < 6; k += 1) {
+      await ui.advance(200)
+      expect(await graphText(ui)).toBe(still) // R137
+    }
+    await ui.unmount()
+    for (let k = 0; k < 5; k += 1) await $.tool.call({ tool: 'Bash', command: 'ls' })
+    ui = await mapView($)
+    const busyRest = await graphText(ui)
+    await ui.advance(1100)
+    expect(await graphText(ui)).not.toBe(busyRest) // 1 分に 120 拍（0.5 秒に 1 拍）なので、1.1 秒では次の拍を打っている
     await ui.unmount()
   })
 

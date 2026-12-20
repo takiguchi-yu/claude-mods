@@ -1,7 +1,9 @@
-// 地図の点字の図（R68・R69・R72・R103〜R106・R112〜R118）: 場面（scene.ts）を、行ごとの色の付いた文字の並びにする。
+// 地図の点字の図（R68・R69・R72・R103〜R106・R112〜R118・R132〜R137）: 場面（scene.ts）を、行ごとの色の付いた文字の並びにする。
 // 1 桁を横 2・縦 4 の点に分け、線は点の列、ノードは塗りつぶした円で描く。1 桁に色は 1 つなので、
-// 円の桁は円の色だけにし（線の点を消す）、線どうしが重なる桁は後から描いた線の色にする。
+// 円の桁は円の色だけにし（線の点を消す）、線どうしが重なる桁は後から描いた線の色にする。鼓動の膨らみと波紋は、タグを置いたあとに重ねる。
 // 入力（graph.tsx）から使う、押された桁のノード（hitAt）と、キーで移る先のノード（stepFrom）もここで決める。
+import { RIPPLE_REACH, SWELL } from './beat'
+import type { BeatLook } from './beat'
 import type { Phase } from './doing'
 import { TRUNK_GAP } from './map'
 import { cellsOf, fit } from './model'
@@ -42,9 +44,15 @@ export type Run = { text: string; color?: string; isDim?: boolean; isBold?: bool
 
 /**
  * 描くときの状態。focus は強調するノード（R118）、frame は流し続ける点のコマ（R104・R106）、
- * flashes は光らせている線と、その経過（0〜1。R72・R103）
+ * flashes は光らせている線と、その経過（0〜1。R72・R103）、beats はノードごとの鼓動の見た目（R132・R133）
  */
-export type View = { focus: string | null; frame: number; flashes: Readonly<Record<string, number>>; isMotionReduced: boolean }
+export type View = {
+  focus: string | null
+  frame: number
+  flashes: Readonly<Record<string, number>>
+  beats: Readonly<Record<string, BeatLook>>
+  isMotionReduced: boolean
+}
 
 /** 桁の中身。layer は 0 空き・1 線・2 流す点・3 円 */
 /** isEdge は線が通る桁（流す点は数えない。点は動くので、タグの置き場所がコマごとに揺れないように） */
@@ -185,6 +193,47 @@ export function paint(scene: Scene, columns: number, view: View): Painted {
   }
 
   placeTags(scene, width, scale, cells, labels, near, near === null ? null : view.focus)
+
+  // 鼓動（R132・R133）。タグとフェーズを置いたあとに描くので、膨らみと波紋は置き場所を変えず（R136）、文字の桁には描かない。
+  // 膨らんだ桁の owner は変えない（当たり判定は元の半径。R136）。動きを減らす設定では描かない（R137）
+  if (!view.isMotionReduced) {
+    for (const n of scene.nodes) {
+      const look = view.beats[n.id]
+      if (look === undefined) continue
+      const isMain = n.kind === 'main'
+      const c = center(n, scale)
+      const color = colorOf(n)
+      const isDim = looksOf(n).isDim || (near !== null && !near.nodes.has(n.id))
+      const grown = n.radius + (isMain ? SWELL.main : SWELL.other) * look.swell
+      const inner = n.radius * n.radius + 0.5
+      for (let y = Math.floor(c.y - grown - 1); y <= Math.ceil(c.y + grown + 1); y += 1) {
+        for (let x = Math.floor(c.x - grown - 1); x <= Math.ceil(c.x + grown + 1); x += 1) {
+          const d = (x - c.x) ** 2 + (y - c.y) ** 2
+          if (d <= inner || d > grown * grown + 0.5) continue
+          const hit = at(x, y)
+          if (hit === null || labels[hit.r]![hit.c] !== undefined) continue
+          if (hit.cell.layer === 3 && hit.cell.owner !== null && hit.cell.owner !== n.id) continue // ほかのノードの円は塗らない
+          if (hit.cell.layer < 3) Object.assign(hit.cell, { bits: 0, layer: 3 })
+          hit.cell.bits |= hit.bit
+          hit.cell.color = color
+          hit.cell.isDim = isDim
+        }
+      }
+      if (look.ripple === null) continue
+      // 波紋は何も描いていない桁にだけ描く。広がる後半は dimColor（R133）
+      const ring = n.radius + 1 + look.ripple * (isMain ? RIPPLE_REACH.main : RIPPLE_REACH.other)
+      for (let y = Math.floor(c.y - ring - 1); y <= Math.ceil(c.y + ring + 1); y += 1) {
+        for (let x = Math.floor(c.x - ring - 1); x <= Math.ceil(c.x + ring + 1); x += 1) {
+          if (Math.abs(Math.hypot(x - c.x, y - c.y) - ring) > 0.55) continue
+          const hit = at(x, y)
+          if (hit === null || hit.cell.layer !== 0 || labels[hit.r]![hit.c] !== undefined) continue
+          hit.cell.bits |= hit.bit
+          hit.cell.color = color
+          hit.cell.isDim = isDim || look.ripple >= 0.5
+        }
+      }
+    }
+  }
   return { rows: toRuns(cells, labels), owner: ownerGrid(cells, labels) }
 }
 
