@@ -9,6 +9,8 @@ export const BAND_BELOW = 160
 const SLACK = 4
 /** 帯に使える行数がこれより少なければ、欄を出さず要約の 1 行にする（R155）。グラフ・ボタン・枠・ヒントが入る高さ */
 export const BAND_MIN_ROWS = 20
+/** 帯のうち、ほかの mod が出す行のために空けておく行数。使える行数（maxRows）は帯の全員で分けるので、使い切ると全体がスクロールに回る */
+export const BAND_SHARE = 4
 /** 右のペインの枠の桁数。全幅 = 会話の幅 + ペインの中身の幅 + 1（282 桁と 139 桁の端末で実測。1 桁大きいこともあった） */
 const DOCK_FRAME = 1
 

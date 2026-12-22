@@ -9,7 +9,7 @@ import { diffScenes, ghostsAt, growKey, growsAt, hiddenOf, NO_GROWTH, settle } f
 import type { Growth } from './grow'
 import { GLOW_MS, TRUNK_MS } from './map'
 import { hitAt, inspector, legend, paint, stepFrom } from './raster'
-import type { Run, View } from './raster'
+import type { Painted, Run, View } from './raster'
 import type { Scene } from './scene'
 
 /** 時計の間隔。光らせている間はこの間隔で点を進める（R103） */
@@ -21,7 +21,7 @@ const HEAD_ROWS = 1
  * sel は選んだノード（R116・R117）、hover はマウスが乗っているノード（R118）、ms は描いたときの時計、
  * seen は線ごとに見た記録の時刻、flashes は光らせ始めた時計（R72・R103・R110）
  */
-type State = {
+export type State = {
   sel: string | null
   hover: string | null
   ms: number
@@ -32,6 +32,18 @@ type State = {
   beatKey: string
   /** 伸ばしている線・縮めている線の見た目を比べる鍵（R150） */
   growKey: string
+}
+
+/**
+ * 図の描き方。選択・キー・マウス・時計はこのファイルが持ち、見た目だけを差し替える（R167・R170）。
+ * surface は描き直しをまたいで同じもので、描き方が自分の状態を覚えておく鍵に使う。
+ * tick は時計が 1 つ進むたびに呼ばれ、描き直すなら true を返す。background は凡例と図の下地の色
+ */
+export type Skin<S extends Scene> = {
+  paint: (scene: S, columns: number, view: View, ms: number, surface: object) => Painted
+  legend: (columns: number, isMotionReduced: boolean, scene: S) => Run[]
+  tick: (scene: S, ms: number, surface: object) => boolean
+  background?: string
 }
 
 const FIRST: State = { sel: null, hover: null, ms: 0, seen: {}, flashes: {}, beats: {}, beatKey: '', growKey: '' }
@@ -82,7 +94,14 @@ const KEYS: Readonly<Record<string, 'next' | 'prev' | 'left' | 'right' | 'up' | 
   down: 'down',
 }
 
+/** 点字の図（R68〜R73） */
+const dots: Skin<Scene> = { paint, legend, tick: () => false }
+
 export default function Graph(props: Scene, surface: ClientSurface<State>): RenderElement {
+  return drawGraph(dots, props, surface)
+}
+
+export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: ClientSurface<State>): RenderElement {
   const { Box, Text } = surface.elements
   const columns = surface.columns > 0 ? Math.min(surface.columns, props.columns) : props.columns
   // 流し続ける点のコマは、描き始めた時刻のコマ（props.frame）から数える（R104）
@@ -116,7 +135,8 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
       const isNewFrame = Math.floor(c.ms / TRUNK_MS) !== Math.floor(s.ms / TRUNK_MS)
       // 光らせている間は毎回（終わった回も色を戻すために描く）、流し続けるだけなら 1 桁進むときだけ、
       // 鼓動と、線が生える・縮むのは見た目が変わるときだけ描き直す（R138・R150）
-      if (Object.keys(s.flashes).length > 0 || (isStream && isNewFrame) || key !== s.beatKey || gKey !== s.growKey)
+      const isMoving = skin.tick(c.scene as S, c.ms, surface)
+      if (isMoving || Object.keys(s.flashes).length > 0 || (isStream && isNewFrame) || key !== s.beatKey || gKey !== s.growKey)
         surface.setState({ ...s, ms: c.ms, flashes: keep(s, c.ms), beats, beatKey: key, growKey: gKey })
     })
     surface.onKey((e: ClientKeyEvent) => {
@@ -132,7 +152,7 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
       const s = surface.state
       const c = live.get(surface)
       if (s === undefined || c === undefined) return
-      const painted = paint(c.scene, c.columns, viewOf(c.scene, s, c, surface.isMotionReduced))
+      const painted = skin.paint(c.scene as S, c.columns, viewOf(c.scene, s, c, surface.isMotionReduced), c.ms, surface)
       const id = hitAt(painted, e.x, e.y - HEAD_ROWS)
       if (e.type === 'down' && e.button === 'left') {
         if (id !== s.sel) surface.setState({ ...s, sel: id })
@@ -150,21 +170,27 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
 
   const s = surface.state ?? FIRST
   const view = viewOf(props, s, clock, surface.isMotionReduced)
-  const painted = paint(props, columns, view)
+  const painted = skin.paint(props, columns, view, clock.ms, surface)
   const focusNode = props.nodes.find(n => n.id === (view.focus ?? 'main')) ?? props.nodes[0]
   const line = (runs: readonly Run[], key: string) => (
     <Text key={key}>
       {runs.map((r, i) => (
-        <Text key={String(i)} color={r.color} dimColor={r.isDim === true} bold={r.isBold === true}>
+        <Text key={String(i)} {...propsOf(r)}>
           {r.text}
         </Text>
       ))}
     </Text>
   )
+  const figure = [line(skin.legend(columns, surface.isMotionReduced, props), 'legend'), ...painted.rows.map((runs, i) => line(runs, `g${i}`))]
   return (
     <Box flexDirection="column">
-      {line(legend(columns, surface.isMotionReduced), 'legend')}
-      {painted.rows.map((runs, i) => line(runs, `g${i}`))}
+      {skin.background === undefined ? (
+        figure
+      ) : (
+        <Box key="figure" flexDirection="column" backgroundColor={skin.background}>
+          {figure}
+        </Box>
+      )}
       {props.notes.map((note, i) => (
         <Text key={`n${i}`} dimColor>
           {note}
@@ -176,6 +202,16 @@ export default function Graph(props: Scene, surface: ClientSurface<State>): Rend
       {focusNode === undefined ? null : inspector(focusNode, columns).map((runs, i) => line(runs, `i${i}`))}
     </Box>
   )
+}
+
+/** 文字の見た目。1 回の描画は 10 万字までなので、付けないものは書かない（R183） */
+function propsOf(r: Run) {
+  return {
+    ...(r.color === undefined ? {} : { color: r.color }),
+    ...(r.bg === undefined ? {} : { backgroundColor: r.bg }),
+    ...(r.isDim === true ? { dimColor: true } : {}),
+    ...(r.isBold === true ? { bold: true } : {}),
+  }
 }
 
 /** 光らせている線のうち、まだ 1 秒経っていないもの */

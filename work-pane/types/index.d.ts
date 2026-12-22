@@ -42,6 +42,12 @@ export type Touch = { path: string; kind: 'read' | 'write'; at: number }
 /** ノードが直近のステップでしたこと（R124〜R126）。said はそのステップの発話の先頭 1 文、tool・arg はそのステップで呼んだツールと一文に使う引数 */
 export type Now = { said: string; tool: string; arg: string }
 
+/** ネオンの演出が反応する出来事の種類（R161 の表） */
+export type FxKind = 'read' | 'look' | 'write' | 'run' | 'peer-read' | 'peer-write' | 'send' | 'press' | 'spawn' | 'done' | 'task' | 'turn' | 'fail'
+
+/** 起きた出来事 1 件（R161）。seq は 1 から増える番号、who は起こしたノードの id、file は触ったファイルの絶対パス、at は時刻 */
+export type Fx = { seq: number; kind: FxKind; who: string; file?: string; at: number }
+
 /** エージェントの欄に出すもの（R60） */
 export type PaneView = 'tree' | 'map'
 
@@ -120,6 +126,8 @@ declare module 'claude-code' {
       now: Shaped<Record<string, Now>>
       /** main のターンが始まった時刻（ミリ秒）。ターンの途中でなければ null。R106・R111 */
       turnAt: Shaped<number | null>
+      /** ネオンの演出が反応する出来事の、直近の 16 件（R161）。seq は最後に振った番号 */
+      fx: Shaped<{ seq: number; list: Fx[] }>
     }
   }
 }

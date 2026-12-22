@@ -46,7 +46,10 @@ import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, T
 import type { MapNode, Part } from './map'
 import { BEAT } from './beat'
 import { buildScene } from './scene'
-import { BAND_MIN_ROWS, seatFromDock, seatOf } from './seat'
+import { coverWith, installNeon, noteEnd, noteFx, noteStart, recentFx } from './neon/layer'
+import { litDigits, partsOf } from './neon/parts'
+import { place } from './neon/place'
+import { BAND_MIN_ROWS, BAND_SHARE, seatFromDock, seatOf } from './seat'
 import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, toolUsesIn, Transcript } from './transcript'
 
 const PANE = 'work-pane'
@@ -139,7 +142,13 @@ let herdrGone = false
 /** 読み取りが前の周期から続いているもの。重ねて走らせない */
 const running = new Set<string>()
 
-export const register: Register = on => {
+/** ネオンの演出を出すか（R159）。オフならフックも足さず、出来事も記録しない（R160） */
+let isNeon = false
+
+export const register: Register = (on, options) => {
+  isNeon = options.neon !== false
+  if (isNeon) installNeon(on)
+
   on('session.start', async ($, e, next) => {
     loadedAt = await $.clock.now()
     const started = await next(e)
@@ -190,6 +199,7 @@ export const register: Register = on => {
     await update($, nowOf, all => ({ ...all, [who]: { ...(all[who] ?? EMPTY_NOW), ...stepOf(e.tool, input) } })) // R125・R126
     count($, who, 'calls') // R46
     noteCall(who, await $.clock.now()) // R134
+    if (isNeon) noteStart($, who, e.tool)
     const ran = await next(e)
     const failed = ran.deny !== undefined || ran.isError === true // R8
     const touched = failed ? null : touchOf(e.tool, input) // R63・R64
@@ -212,12 +222,16 @@ export const register: Register = on => {
       }
     }
     if (WRITERS.has(e.tool) && (await read($, isOpen))) refreshDiff($) // R16
+    if (isNeon) noteEnd($, who, { tool: e.tool, input }, ran, touched)
     return ran
   }).catch(($, e, next) => next(e)) // 見ているだけなので、記録に失敗しても呼び出しはそのまま通す
 
   // R14・R65: 人が送った依頼を覚えておき、それで始まる main のターンで、終わったエージェントを外し地図の記録を区切る
   on('prompt.submit', async ($, e, next) => {
-    if (isHumanAsk(e.origin.kind)) asked = true
+    if (isHumanAsk(e.origin.kind)) {
+      asked = true
+      if (isNeon) noteFx($, 'send', MAIN)
+    }
     return next(e)
   })
 
@@ -248,6 +262,7 @@ export const register: Register = on => {
     const result = await next(e)
     if (e.agentId === undefined) await update($, turnAt, () => null) // R107: 中断で終わったときも止める
     if (e.agentId === undefined && (await read($, isOpen))) refreshDiff($)
+    if (isNeon && e.agentId === undefined && e.reason === 'answer') noteFx($, 'turn', MAIN) // R163
     return result
   })
 
@@ -302,6 +317,11 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   const width = Math.max(24, bodyColumns)
   /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
   const inner = width - 4
+  const isBusy = (await read($, turnAt)) !== null
+  /** ネオンの部品（R159）。オフの設定と、端末でない画面では null（R160・R193） */
+  const glow = isNeon && e.surface === 'terminal' && 'Client' in ui ? partsOf(ui, width, isBusy) : null
+  coverWith(isBand ? 0 : width)
+  const costOf = (usd: number | null) => glow?.cost(usd) ?? <Text dimColor>{costText(usd)}</Text>
 
   // R23・R26・R30・R31: 作業中の印。Client があれば回し、無ければ止まったコマ
   const spinner = (key: string) =>
@@ -330,9 +350,11 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   // R22: 角丸の枠と、見出しの右端の添え書き。R89: scroll はペインに収まらない分をスクロールさせる部分（描画全体で 1 つ）。
   // foot はスクロールの外の最下行（R121）
   const card = (title: string, aside: RenderElement | null, body: RenderElement | null, scroll: RenderElement | null = null, foot: RenderElement | null = null) => (
-    <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
+    // R187: ネオンの枠は余白に重ねる 4 辺で描くので、枠の 1 マスを余白に置き換える
+    <Box flexDirection="column" {...(glow === null ? { borderStyle: 'round' as const, borderColor: 'subtle', paddingX: 1 } : { paddingX: 2, paddingY: 1 })}>
+      {glow?.edges(title)}
       <Box flexDirection="row" justifyContent="space-between">
-        <Text bold>{title}</Text>
+        {glow?.title(title, title) ?? <Text bold>{title}</Text>}
         {aside ?? <Text> </Text>}
       </Box>
       {body}
@@ -356,6 +378,15 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       </Box>
     ) : null
 
+  // R189〜R191: 右のペインだけ、タスクの進み具合とターンのゲージを足す
+  const bars =
+    glow === null || isBand ? null : (
+      <Box flexDirection="column" key="bars">
+        {view.total > 0 && shownTab !== 'tasks' ? glow.bar('overall', view.done / view.total, Math.max(4, inner - 6 - cellsOf(`${view.done}/${view.total}`)), `${view.done}/${view.total}`) : null}
+        {glow.gauge(inner)}
+      </Box>
+    )
+
   // ---- タスク（R9・R10・R23・R25・R29）: 進捗バーを上に置き、全件の一覧をスクロールさせる ----
   let taskBody: RenderElement
   let taskList: RenderElement | null = null
@@ -363,7 +394,9 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   else {
     const ratio = view.done / view.total
     taskBody =
-      Client !== null ? (
+      glow !== null ? (
+        glow.bar('progress', ratio, Math.max(4, inner - 5))
+      ) : Client !== null ? (
         <Client key="progress" module="./bar.tsx" props={{ ratio, cells: Math.max(4, inner - 5) }} />
       ) : (
         <Progress label="完了" value={view.done} max={view.total} valueText={`${view.done}/${view.total}`} color="success" />
@@ -689,23 +722,18 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
         {p.text}
       </Text>
     )
-  const mapBody =
-    Client !== null ? (
-      <Client
-        key="graph"
-        module="./graph.tsx"
-        props={buildScene(
-          mainNode,
-          otherNodes,
-          inner,
-          now,
-          mapSlots,
-          state.kind === 'files' ? { root: state.root, files: state.files } : null,
-          // R104: 流し続ける点のコマは、描いた時刻のコマから数える
-          Math.floor(now / TRUNK_MS),
-        )}
-      />
-    ) : (
+  // R104: 流し続ける点のコマは、描いた時刻のコマから数える
+  const scene = Client === null ? null : buildScene(mainNode, otherNodes, inner, now, mapSlots, state.kind === 'files' ? { root: state.root, files: state.files } : null, Math.floor(now / TRUNK_MS))
+  let mapBody: RenderElement
+  if (scene !== null && Client !== null && glow !== null) {
+    // R168・R169: 図に使える行数は、ほかの行（枠・見出し・ボタン・凡例・区切り線・インスペクタ・ヒント）を引いた残り
+    const taken = 10 + scene.notes.length + (isBand ? 0 : 3 + 1 + (asking > 0 ? 1 : 0) + (view.total > 0 ? 1 : 0))
+    const room = e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows
+    const placed = place(scene, mapSlots, { rows: room - taken, isFill: !isBand })
+    mapBody = <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, fx: await recentFx($) }} />
+  } else if (scene !== null && Client !== null) mapBody = <Client key="graph" module="./graph.tsx" props={scene} />
+  else
+    mapBody = (
       <Box flexDirection="column">
         {drawList(mainNode, otherNodes, inner).map((parts, i) => (
           <Box flexDirection="row" key={`map:${i}`}>
@@ -765,7 +793,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
           {tabs}
           <Box flexDirection="row" gap={1}>
             {statusBody}
-            <Text dimColor>{costText(used.usd)}</Text>
+            {costOf(used.usd)}
           </Box>
         </Box>
         {selected}
@@ -773,7 +801,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     )
   return (
     <Box flexDirection="column">
-      {card('状況', <Text dimColor>{costText(used.usd)}</Text>, statusBody)}
+      {card('状況', costOf(used.usd), glow === null ? statusBody : <Box flexDirection="column">{[statusBody, bars]}</Box>)}
       {tabs}
       {selected}
     </Box>
@@ -797,10 +825,21 @@ async function drawLine($: EngineInterface, e: RenderInput<'AbovePrompt'>, bodyC
     costText((await read($, usage)).usd),
     ...(current === undefined ? [] : [current.subject]), // 長い件名で件数が切れないよう最後に置く
   ].join(' · ')
+  const line = fit(rest, Math.max(4, bodyColumns - cellsOf(alert)))
   return (
     <Box flexDirection="row">
       {alert === '' ? null : <Text color="permission">{alert}</Text>}
-      <Text dimColor>{fit(rest, Math.max(4, bodyColumns - cellsOf(alert)))}</Text>
+      {!isNeon || e.surface !== 'terminal' ? (
+        <Text dimColor>{line}</Text>
+      ) : (
+        <Text key="line">
+          {litDigits(line).map((p, i) => (
+            <Text key={String(i)} {...(p.color === undefined ? { dimColor: true } : { color: p.color, bold: true })}>
+              {p.text}
+            </Text>
+          ))}
+        </Text>
+      )}
     </Box>
   )
 }
@@ -916,6 +955,7 @@ async function pollAgents($: EngineInterface) {
     await update($, doneAt, m => ({ ...m, ...Object.fromEntries(fresh.map(id => [id, at])) }))
   }
   await update($, agents, () => merged)
+  if (isNeon) for (const id of fresh) noteFx($, merged.find(a => a.id === id)?.status === 'completed' ? 'done' : 'fail', id) // R165
 }
 
 // R38・R39: 費用とコンテキストの使用率。取れない値は null（— で出す）
@@ -947,6 +987,8 @@ async function takeTouches($: EngineInterface, peerId: string, body: string, isF
   const key = `peer:${peerId}`
   const now = await $.clock.now()
   let last = 0
+  /** 読み込んだあとの、最後の読み書き（R166） */
+  let latest: { path: string; touch: Touch['kind'] } | null = null
   let seen = new Set(peerSeen.get(peerId) ?? [])
   const prompts = new Set(peerPrompts.get(peerId) ?? [])
   let list = (await read($, touches))[key] ?? []
@@ -967,10 +1009,12 @@ async function takeTouches($: EngineInterface, peerId: string, body: string, isF
     const at = raw > 0 ? Math.max(raw, last + 1) : 0
     if (at > 0) last = at
     list = addTouch(list, { path: ev.path, kind: ev.touch, at })
+    if (!isBefore) latest = { path: ev.path, touch: ev.touch }
   }
   peerSeen.set(peerId, seen)
   peerPrompts.set(peerId, prompts)
   await update($, touches, all => ({ ...all, [key]: list }))
+  if (isNeon && latest !== null) noteFx($, latest.touch === 'write' ? 'peer-write' : 'peer-read', key, latest.path)
 }
 
 /**

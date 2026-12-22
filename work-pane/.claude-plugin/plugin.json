@@ -2,5 +2,13 @@
   "name": "work-pane",
   "version": "0.1.0",
   "description": "A pane beside the chat with this session's tasks (now, next, done), its agent tree and a summary of the diff.",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "neon": {
+      "type": "boolean",
+      "title": "Neon effects",
+      "description": "Draws the agent graph as neon pixel art and answers what happens (reads, writes, commands, agents, failures) with beams, sparks, shakes and fireworks. Off: the plain pane.",
+      "default": true
+    }
+  }
 }

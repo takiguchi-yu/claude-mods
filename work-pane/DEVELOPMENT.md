@@ -34,7 +34,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 ## 仕組み
 
-フックするイベントは 9 つ。
+フックするイベントは 9 つ。ネオンの演出がオンのときは、`ui.press` と、`ui.render` の `Underlay`（会話の余白の背景）が加わる。
 
 - `session.start`: `/work` を登録し、このセッションの ID を覚えて、出し始める（場所は最初の描画で決める）
 - `command.run`: `/work` を受けて、ペインを閉じる・開く
@@ -46,9 +46,29 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 - `turn.start`: 人の依頼で始まった main のターンで、終わったエージェントを外し、main とサブエージェントの記録を消し、差分の固定を解く
 - `turn.complete`: main のターンが終わったら、流し続ける線を止めて差分を取り直す
 
-使うエンジンの機能: `$.agent.list`（エージェントの木。2 秒ごと）、`$.vcs.detect`・`$.vcs.diff`（ファイル一覧と 1 ファイルの中身）、`$.session.usage`（費用）、`$.session.id`・`$.session.info`（サブセッションとログの置き場を探す）、`$.session.cwd`（作業コピーを探す）、`$.process.run`（`herdr agent list`。2 秒ごと）、`$.fs.read`・`$.fs.list`・`$.fs.exists`・`$.fs.stat`（サブセッションのログとタスクのファイル）、`$.clock`（2 秒ごとの読み取りと時刻）、`$.ui.open`・`$.ui.close`・`$.ui.resolve`（ペイン）、`$.command.register`（`/work`）、`$.state`（タスク・欄・比較の基準などの記録。契約は `types/index.d.ts`）。
+使うエンジンの機能: `$.agent.list`（エージェントの木。2 秒ごと）、`$.vcs.detect`・`$.vcs.diff`（ファイル一覧と 1 ファイルの中身）、`$.session.usage`（費用）、`$.session.id`・`$.session.info`（サブセッションとログの置き場を探す）、`$.session.cwd`（作業コピーを探す）、`$.process.run`（`herdr agent list`。2 秒ごと）、`$.fs.read`・`$.fs.list`・`$.fs.exists`・`$.fs.stat`（サブセッションのログとタスクのファイル）、`$.clock`（2 秒ごとの読み取りと時刻）、`$.ui.open`・`$.ui.close`・`$.ui.resolve`（ペイン）、`$.ui.blit`（会話の余白の背景。ネオンの演出だけ）、`$.command.register`（`/work`）、`$.state`（タスク・欄・比較の基準などの記録。契約は `types/index.d.ts`）。
 
-グラフは 1 つの `Client`（`hooks/graph.tsx`）が描く。出すノードとファイルの選び方・エージェントの置き場は `hooks/map.ts`、ノードの位置・円の大きさ・タグ・線の場面は `hooks/scene.ts` が決める。`Client` は点字に塗り（`hooks/raster.ts`）、点を流し、選択とマウスを受ける。タグの下のフェーズとインスペクタの一文は `hooks/doing.ts` が、作業中のタスク・発話・ツールと引数・サブエージェントの説明から作る。
+グラフは 1 つの `Client` が描く。選択・キー・マウス・時計は `hooks/graph.tsx` が持ち、見た目だけを `Skin`（点字の `dots` か、`hooks/neon/graph.tsx` の `neon`）で差し替える。出すノードとファイルの選び方・エージェントの置き場は `hooks/map.ts`、ノードの位置・円の大きさ・タグ・線の場面は `hooks/scene.ts` が決める。`Client` は点字に塗り（`hooks/raster.ts`）、点を流し、選択とマウスを受ける。タグの下のフェーズとインスペクタの一文は `hooks/doing.ts` が、作業中のタスク・発話・ツールと引数・サブエージェントの説明から作る。
+
+### ネオンの演出（`hooks/neon/`）
+
+設定 `neon`（`plugin.json` の `userConfig`）がオンのときだけ働く、見た目だけの層。出すノード・ファイル・数値は、オフのときと同じものを使う。
+
+| ファイル | 役割 |
+| --- | --- |
+| `layer.ts` | 入口。出来事を `$.state` の `fx` に記録し、会話の余白の背景を `$.ui.blit` で書き換える |
+| `fx.ts` | 出来事の段階（小・中・大・失敗）と、演出の時計 `Stage`。明滅の間隔もここで抑える |
+| `graph.tsx`・`paint.ts`・`place.ts`・`sprites.ts` | ネオンのグラフ。`place.ts` が `scene.ts` の場面をドット絵の並びに置き直し、`paint.ts` が塗る |
+| `burst.ts`・`grid.ts`・`backdrop.ts` | 花火・方眼・会話の余白の背景 |
+| `parts.tsx` と `edge.tsx`・`title.tsx`・`cost.tsx`・`bar.tsx`・`gauge.tsx` | 欄の枠・見出し・費用・進捗バー・ゲージ |
+| `canvas.ts`・`color.ts`・`flow.ts` | 図の面、色の計算、色を流す時計 |
+
+変えるときに当たるエンジンの制約:
+
+- 同じイベントに、matcher の無いフックを 2 つ登録できない。ツール・送信・ターンの出来事は、`register.tsx` のフックから `noteStart`・`noteEnd`・`noteFx` を呼んで知らせる
+- `on` と `$` は、最上位の関数にしか渡せない（クラスやオブジェクトのメソッドには渡せない）。`read`・`update` に渡す atom は、同じファイルで宣言する。`fx`・`isOpen`・`turnAt` は `layer.ts` にも同じ宣言があり、`shape` を上げるときは両方を上げる
+- `Client` は 1 回の描画が 10 万字を超えると外れる。`paint.ts` が 9 万字で方眼、火花と花火の順に省く
+- `Underlay` は全画面の端末でだけ出て、文字の無いマスにだけ見える。右のペインは不透明なので、グラフの中の方眼は `paint.ts` が別に描く
 
 ## しないこと
 

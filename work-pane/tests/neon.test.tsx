@@ -1,0 +1,477 @@
+// ネオンの演出の、フックを通した振る舞いのテスト。名前の R 番号は .scratch/work-pane/spec.md を指す。
+// 図の計算だけを見るテストは neon-paint.test.ts に置く。
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { On, RenderElement } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
+import type { NeonScene } from '../hooks/neon/graph'
+import { MAX_CHARS } from '../hooks/neon/paint'
+import { agentInfo, bytes, engine, PANE, ROOT, WORK } from './engine'
+
+const T0 = 1_000_000
+/** 全画面の端末の、広い右のペイン */
+const WIDE = { ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 89, scroll: { offset: 0, bodyRows: 85 } } } as const
+
+async function start($: Engine) {
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+}
+type Ui = Awaited<ReturnType<typeof openPane>>
+const openPane = ($: Engine) => $.ui.mount(WIDE)
+const sceneIn = async (ui: Ui) => (await ui.find({ type: 'Client', key: 'neon' }))?.props.props as NeonScene
+/** 記録された出来事を「種類 ノード」で並べる */
+const events = async (ui: Ui) => (await sceneIn(ui)).fx.map(f => `${f.kind} ${f.who}`)
+const textIn = async (ui: Ui, key: string) => (await ui.findAll({ type: 'Text', in: key })).map(t => t.text).join('\n')
+/** ツールの結果を差し替えられる、下のエンジン */
+function tools(on: On) {
+  const answer: { ran: Record<string, unknown> } = { ran: { result: {} } }
+  on('tool.call', () => answer.ran as never)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('prompt.submit', (_, e) => ({ text: e.text }) as never)
+  return answer
+}
+const endTurn = ($: Engine, reason: 'answer' | 'aborted' | 'error') => $.turn.complete({ answer: '', turnId: 't1', reason } as never)
+const SKY = { plugin: 'work-pane', component: 'Underlay', requestId: 'site:underlay', surface: 'terminal', props: { columns: 120, rows: 30, isWorking: false, view: {} } } as const
+
+describe('切り替え', () => {
+  test('R159: 設定が無ければ、端末にネオンのグラフを出す', async ($, on) => {
+    engine(on)
+    mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openPane($)
+    expect(await ui.find({ type: 'Client', key: 'neon' })).toBeDefined()
+    expect(await ui.find({ type: 'Client', key: 'graph' })).toBeUndefined()
+    await ui.unmount()
+  })
+
+  test('R160: オフなら今のグラフと枠のままで、背景も出さない', { options: { neon: false } }, async ($, on) => {
+    engine(on)
+    on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
+    mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openPane($)
+    expect(await ui.find({ type: 'Client', key: 'graph' })).toBeDefined()
+    expect(await ui.find({ type: 'Client', key: 'neon' })).toBeUndefined()
+    expect(await ui.find({ type: 'Client', key: 'edge:状況:top' })).toBeUndefined()
+    await ui.unmount()
+    const sky = await $.ui.mount(SKY as never)
+    expect(await sky.find({ type: 'Raster' })).toBeUndefined()
+    await sky.unmount()
+  })
+
+  test('R193: 端末でない画面では、オンでも今のとおりに出す', async ($, on) => {
+    engine(on)
+    mock.clock(on, { now: T0 })
+    await start($)
+    const desktop = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await desktop.find({ type: 'Client', key: 'graph' })).toBeDefined()
+    await desktop.unmount()
+    const plain = await $.ui.mount({ ...PANE, surface: 'vscode' })
+    expect(await plain.find({ type: 'Client' })).toBeUndefined()
+    await plain.unmount()
+  })
+})
+
+describe('出来事の記録', () => {
+  test('R161・R163: ツールの結果ごとに出来事を記録し、拒否された呼び出しの結果は記録しない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const answer = tools(on)
+    await start($)
+    const ui = await openPane($)
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'WebFetch', url: 'https://example.com', prompt: 'x' })
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p' } as never)
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'in_progress' })
+    await clock.settle()
+    expect(await events(ui)).toEqual(['read main', 'write main', 'look main', 'run main', 'spawn main', 'task main', 'look main'])
+    expect((await sceneIn(ui)).fx[1]).toMatchObject({ seq: 2, file: '/repo/a.ts' })
+    answer.ran = { result: {}, isError: true }
+    await $.tool.call({ tool: 'Read', file_path: '/repo/b.ts' })
+    answer.ran = { deny: 'no' }
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/c.ts', old_string: 'a', new_string: 'b' })
+    await clock.settle()
+    expect((await events(ui)).slice(7)).toEqual(['fail main'])
+    await ui.unmount()
+  })
+
+  test('R161: 記録は直近の 16 件までで、番号は増え続ける', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    tools(on)
+    await start($)
+    const ui = await openPane($)
+    for (let i = 0; i < 20; i += 1) await $.tool.call({ tool: 'WebFetch', url: 'https://example.com', prompt: 'x' })
+    await clock.settle()
+    const { fx } = await sceneIn(ui)
+    expect([fx.length, fx[0]?.seq, fx[15]?.seq]).toEqual([16, 5, 20])
+    await ui.unmount()
+  })
+
+  test('R161・R163: 依頼の送信・ボタン・ターンの終わりを記録し、中断とエラーでは記録しない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    tools(on)
+    await start($)
+    const ui = await openPane($)
+    await $.prompt.submit({ text: 'x', origin: { kind: 'composer' } } as never)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await endTurn($, 'answer')
+    await clock.settle()
+    expect(await events(ui)).toEqual(['send main', 'turn main'])
+    await endTurn($, 'aborted')
+    await endTurn($, 'error')
+    await ui.press({ key: 'tab:agents' })
+    await clock.settle()
+    expect((await events(ui)).slice(2)).toEqual(['press main'])
+    await ui.unmount()
+  })
+
+  test('R162: 出来事の記録に失敗しても、ツールの結果はそのまま返る', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const answer = tools(on)
+    on('state.set', (_, e, next) => {
+      if ((e as unknown as { key?: string }).key === 'fx') throw new Error('refused')
+      return next(e)
+    })
+    await start($)
+    answer.ran = { result: { ok: 1 } }
+    expect(await $.tool.call({ tool: 'Bash', command: 'ls' })).toMatchObject({ result: { ok: 1 } })
+    await clock.settle()
+  })
+
+  test('R164: 閉じている間は、出来事を記録せず、背景も出さない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    tools(on)
+    on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
+    let blits = 0
+    on('ui.blit', () => {
+      blits += 1
+      return { value: {} } as never
+    })
+    await start($)
+    const sky = await $.ui.mount(SKY as never)
+    expect(await sky.find({ type: 'Raster', key: 'sky' })).toBeDefined()
+    await clock.advance(1000)
+    expect(blits).toBeGreaterThan(0)
+    await $.command.run(WORK) // 閉じる
+    await clock.advance(1000)
+    const was = blits
+    await $.tool.call({ tool: 'Bash', command: 'ls' })
+    await clock.advance(5000)
+    expect(blits).toBe(was)
+    expect(await sky.find({ type: 'Raster' })).toBeUndefined()
+    await sky.unmount()
+    await $.command.run(WORK) // 開き直す
+    const ui = await openPane($)
+    expect(await events(ui)).toEqual([])
+    await ui.unmount()
+  })
+
+  test('R165: サブエージェントの完了と失敗を、一覧で見つけたときに 1 回だけ記録する', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.agents = [agentInfo('running'), { ...agentInfo('running'), id: 'a2' }]
+    await start($)
+    await clock.settle()
+    const ui = await openPane($)
+    world.agents = [agentInfo('completed'), { ...agentInfo('failed'), id: 'a2' }]
+    await clock.advance(6000)
+    expect(await events(ui)).toEqual(['done a1', 'fail a2'])
+    await ui.unmount()
+  })
+
+  test('R166: サブセッションの読み書きは、1 回の読み取りで最後の 1 件だけを記録し、読み込む前のものは記録しない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const log = `${ROOT}/-repo/s-0002.jsonl`
+    const call = (id: string, tool: string, at: number) =>
+      `${JSON.stringify({ type: 'assistant', timestamp: new Date(at).toISOString(), message: { id: `m${id}`, content: [{ type: 'tool_use', id, name: tool, input: { file_path: `/repo/${id}.ts` } }] } })}\n`
+    world.herdr = { exitCode: 0, stdout: JSON.stringify({ result: { agents: [
+      { agent: 'claude', agent_status: 'working', cwd: '/repo', tab_id: 'tA', title: 'self', agent_session: { value: 'self-0001' } },
+      { agent: 'claude', agent_status: 'working', cwd: '/repo', tab_id: 'tA', title: 'sub', agent_session: { value: 's-0002' } },
+    ] } }) }
+    world.files[log] = call('old', 'Read', T0 - 5000)
+    await start($)
+    await clock.settle()
+    const ui = await openPane($)
+    expect((await sceneIn(ui)).nodes.some(n => n.id === 'peer:s-0002')).toBe(true)
+    expect(await events(ui)).toEqual([])
+    world.files[log] += call('x1', 'Read', T0 + 100) + call('x2', 'Edit', T0 + 200)
+    await clock.advance(2000)
+    expect(bytes(world.files[log]!).length).toBeGreaterThan(0)
+    expect(await events(ui)).toEqual(['peer-write peer:s-0002'])
+    await ui.unmount()
+  })
+})
+
+describe('グラフ', () => {
+  test('R168: 狭い欄や低いペインでは、R68 の置き場のまま 1 文字の印で描く', async ($, on) => {
+    const world = engine(on)
+    mock.clock(on, { now: T0 })
+    world.agents = [agentInfo('running')]
+    await start($)
+    const at = async (bodyColumns: number, bodyRows: number) => {
+      const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } } })
+      const got = { isSprite: (await sceneIn(ui)).isSprite, text: await textIn(ui, 'neon') }
+      await ui.unmount()
+      return got
+    }
+    expect((await at(89, 60)).isSprite).toBe(true)
+    expect((await at(89, 20)).isSprite).toBe(false)
+    const narrow = await at(60, 60)
+    expect(narrow.isSprite).toBe(false)
+    expect(narrow.text).toContain('◈')
+    expect(narrow.text).toContain('▲')
+  })
+
+  test('R170: クリックとキーで選んだノードの詳細を出し、ほかを暗くする', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    tools(on)
+    await start($)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    await clock.settle()
+    const ui = await openPane($)
+    const scene = await sceneIn(ui)
+    const file = scene.nodes.find(n => n.kind === 'file')!
+    const main = scene.nodes.find(n => n.kind === 'main')!
+    const inspected = async () => (await textIn(ui, 'neon')).split('─────').pop()!
+    await ui.pointer({ type: 'down', button: 'left', x: file.col, y: file.row + 1, in: 'neon' })
+    expect(await inspected()).toContain('Write')
+    // ドット絵の端の桁でも、そのノードを選ぶ
+    await ui.pointer({ type: 'down', button: 'left', x: main.col - 6, y: main.row + 1 + 1, in: 'neon' })
+    expect(await inspected()).toContain('入力待ち')
+    await ui.key({ key: 'n', in: 'neon' })
+    expect(await inspected()).toContain('a.ts')
+    await ui.unmount()
+  })
+
+  test('R180: 描き始めるまでに起きた出来事には反応せず、描き始めたあとの出来事に反応する', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const answer = tools(on)
+    await start($)
+    answer.ran = { result: {}, isError: true }
+    await $.tool.call({ tool: 'Bash', command: 'false' })
+    await clock.settle()
+    const ui = await openPane($)
+    await ui.advance(200)
+    expect(await textIn(ui, 'neon')).not.toMatch(/[╲╱]/)
+    await $.tool.call({ tool: 'Bash', command: 'false' })
+    await clock.settle()
+    await ui.advance(200)
+    expect(await textIn(ui, 'neon')).toMatch(/[╲╱]/)
+    await ui.unmount()
+  })
+
+  test('R182: 動きを減らす設定では、出来事に反応せず、線に ✦ も流さず、時間が経っても図・枠・ゲージが変わらない', async ($, on) => {
+    engine(on).agents = [agentInfo('running')] // main からの線に ✦ が流れ続ける場面
+    const clock = mock.clock(on, { now: T0 })
+    const answer = tools(on)
+    await start($)
+    await $.turn.start({ text: '', turnId: 't1' })
+    const ui = await openPane($)
+    expect(await textIn(ui, 'neon')).toContain('✦')
+    await ui.setMotionReduced(true)
+    const all = async () => JSON.stringify(await Promise.all(['neon', 'edge:状況:top', 'title:状況', 'cost', 'gauge'].map(k => ui.drawn({ in: k }))))
+    answer.ran = { result: {}, isError: true }
+    await $.tool.call({ tool: 'Bash', command: 'false' })
+    await clock.settle()
+    const was = await all()
+    await ui.advance(700)
+    expect(await all()).toBe(was)
+    expect(await textIn(ui, 'neon')).not.toMatch(/[╲╱✦]|Live/)
+    expect((await textIn(ui, 'gauge')).replace(/\s/g, '')).toMatch(/^▱+$/)
+    await ui.unmount()
+  })
+
+  test('R183: ノードがいちばん多く、演出が重なったときも、1 回の描画は 9 万字に収まる', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const answer = tools(on)
+    world.agents = Array.from({ length: 6 }, (_, i) => ({ ...agentInfo('running'), id: `a${i}` }))
+    await start($)
+    await $.turn.start({ text: '', turnId: 't1' })
+    for (let i = 0; i < 12; i += 1) await $.tool.call({ tool: 'Edit', file_path: `/repo/file-${i}.ts`, old_string: 'a', new_string: 'b' })
+    await clock.settle()
+    const ui = await openPane($)
+    await endTurn($, 'answer')
+    await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p' } as never)
+    answer.ran = { result: {}, isError: true }
+    await $.tool.call({ tool: 'Bash', command: 'false' })
+    await clock.settle()
+    let most = 0
+    for (let t = 0; t < 3000; t += 100) {
+      await ui.advance(100)
+      const tree: RenderElement = await ui.drawn({ in: 'neon' })
+      most = Math.max(most, JSON.stringify(tree).length)
+    }
+    expect(most).toBeGreaterThan(20_000)
+    expect(most).toBeLessThanOrEqual(MAX_CHARS)
+    await ui.unmount()
+  })
+})
+
+describe('枠・数値・背景', () => {
+  /** 狭い全画面の端末の、入力欄の上の帯 */
+  async function openBand($: Engine, clock: ReturnType<typeof mock.clock>, maxRows: number) {
+    const ui = await $.ui.mount({
+      plugin: 'work-pane',
+      component: 'AbovePrompt',
+      requestId: 'band',
+      surface: 'terminal',
+      viewport: { columns: 120, rows: 79, isFullscreen: true },
+      props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows, bodyColumns: 115, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
+    } as never)
+    await clock.settle()
+    return ui
+  }
+
+  test('R187: 枠は 4 辺とも虹色で、時間とともに色が流れる。内側の幅はオフのときと同じ', async ($, on) => {
+    engine(on)
+    mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openPane($)
+    const inks = async (key: string) => (await ui.findAll({ type: 'Text', in: key })).map(t => t.props.color as string | undefined).filter(c => c !== undefined)
+    for (const side of ['top', 'bottom'] as const) expect(new Set(await inks(`edge:状況:${side}`)).size).toBeGreaterThan(10)
+    const was = [await inks('edge:状況:top'), await inks('title:状況')]
+    await ui.advance(500)
+    const now = [await inks('edge:状況:top'), await inks('title:状況')]
+    expect(now[0]).not.toEqual(was[0])
+    expect(now[1]).not.toEqual(was[1])
+    // グラフの場面は、オフのときと同じ「欄の幅から枠と余白の 4 桁を引いた」幅で作る
+    expect((await sceneIn(ui)).columns).toBe(WIDE.props.bodyColumns - 4)
+    await ui.unmount()
+  })
+
+  test('R188: 費用が変わると前の値から新しい値まで数字を転がし、着いたら止まる', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.usage = { cost: { usd: 1 }, context: { window: 200000 } }
+    await start($)
+    await clock.settle()
+    const ui = await openPane($)
+    const cost = async () => (await ui.findAll({ type: 'Text', in: 'cost' })).map(t => t.text)[0]
+    expect(await cost()).toBe('$1.00')
+    world.usage = { cost: { usd: 3 }, context: { window: 200000 } }
+    await clock.advance(6000)
+    await ui.advance(300)
+    const mid = Number((await cost())!.slice(1))
+    expect(mid > 1 && mid < 3).toBe(true)
+    await ui.advance(900)
+    expect(await cost()).toBe('$3.00')
+    await ui.unmount()
+  })
+
+  test('R189・R190: 右のペインではバーとゲージを出し、ゲージはターンの間だけ動く', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    let n = 0
+    on('tool.call', (_, e) => (e.tool === 'TaskCreate' ? { result: { task: { id: String((n += 1)), subject: 'x' } } } : { result: {} }) as never)
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    await start($)
+    const ui = await openPane($)
+    expect(await ui.find({ type: 'Client', key: 'overall' })).toBeUndefined() // タスクが無い
+    await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
+    await $.tool.call({ tool: 'TaskCreate', subject: 'B', description: '' })
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
+    await clock.settle()
+    await ui.advance(1000)
+    expect(await textIn(ui, 'overall')).toMatch(/50% 1\/2/)
+    const gauge = async () => JSON.stringify(await ui.drawn({ in: 'gauge' }))
+    const rest = await gauge()
+    expect((await textIn(ui, 'gauge')).replace(/\s/g, '')).toMatch(/^▱+$/) // 光の帯を残さず、目盛りだけにする
+    await ui.advance(300)
+    expect(await gauge()).toBe(rest)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    await ui.advance(100)
+    const moving = await gauge()
+    await ui.advance(100)
+    expect(await gauge()).not.toBe(moving)
+    await ui.press({ key: 'tab:tasks' })
+    expect(await ui.find({ type: 'Client', key: 'overall' })).toBeUndefined() // タスクの欄のバーだけを出す
+    expect(await ui.find({ type: 'Client', key: 'progress' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('R191: 帯では、状況のバーとゲージを出さず、ほかの mod の分を空けた行数に収める', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    world.agents = [agentInfo('running'), { ...agentInfo('running'), id: 'a2' }]
+    await start($)
+    await clock.settle()
+    const open = async (maxRows: number) => {
+      const ui = await openBand($, clock, maxRows)
+      const got = await Promise.all([
+        ui.find({ type: 'Client', key: 'gauge' }),
+        ui.find({ type: 'Client', key: 'overall' }),
+        ui.find({ type: 'Client', key: 'edge:エージェント:top' }),
+        ui.find({ type: 'Client', key: 'neon' }),
+      ])
+      await ui.unmount()
+      return { gauge: got[0], bar: got[1], edge: got[2], scene: got[3]?.props.props as NeonScene }
+    }
+    const tall = await open(33)
+    expect([tall.gauge, tall.bar]).toEqual([undefined, undefined])
+    expect(tall.edge).toBeDefined()
+    expect(tall.scene.isSprite).toBe(true)
+    // 図と注記のほかに 10 行（ボタン・枠 2・見出し・凡例・区切り線・インスペクタ 3・ヒント）を使い、4 行をほかの mod に空ける
+    const enough = tall.scene.rows + tall.scene.notes.length + 10 + 4
+    expect((await open(enough)).scene.isSprite).toBe(true)
+    expect((await open(enough - 1)).scene.isSprite).toBe(false)
+  })
+
+  for (const neon of [true, false])
+    test(`R192: 帯が 20 行未満なら 1 行の要約を出し、文字は設定で変わらない（neon: ${neon}）`, { options: { neon } }, async ($, on) => {
+      const world = engine(on)
+      const clock = mock.clock(on, { now: T0 })
+      world.usage = { cost: { usd: 1.25 }, context: { window: 200000 } }
+      world.agents = [agentInfo('running')]
+      await start($)
+      await clock.settle()
+      const ui = await openBand($, clock, 19)
+      const texts = await ui.findAll({ type: 'Text' })
+      expect(await ui.find({ type: 'Client' })).toBeUndefined()
+      const line = texts[0]!.text
+      expect(line).toContain('エージェント 1')
+      expect(line).toContain('$1.25')
+      const inks = texts.map(t => t.props.color as string | undefined).filter(c => c?.startsWith('#') === true)
+      expect(inks.length > 0).toBe(neon)
+      await ui.unmount()
+    })
+
+  test('R186: 背景を書き換えられない間は 1 秒ごとに試し、書き換えられるようになったら元の速さに戻す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
+    let blits = 0
+    let isRefused = false
+    on('ui.blit', () => {
+      blits += 1
+      return (isRefused ? { deny: 'hidden' } : { value: {} }) as never
+    })
+    await start($)
+    const sky = await $.ui.mount(SKY as never)
+    /** ms 進める間に背景を書き換えた回数 */
+    const during = async (ms: number) => {
+      const was = blits
+      for (let t = 0; t < ms; t += 50) await clock.advance(50)
+      return blits - was
+    }
+    expect(await during(2000)).toBeGreaterThanOrEqual(6) // ターンの外では 0.25 秒ごと
+    isRefused = true
+    await during(1000)
+    expect(await during(4000)).toBeLessThanOrEqual(4)
+    isRefused = false
+    await during(1000)
+    expect(await during(2000)).toBeGreaterThanOrEqual(6)
+    await sky.unmount()
+  })
+})

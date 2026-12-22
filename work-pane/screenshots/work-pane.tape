@@ -1,6 +1,7 @@
 # README の work-pane.gif と work-pane.png を撮り直す vhs のスクリプト。リポジトリ直下で実行する。
 #   vhs work-pane/screenshots/work-pane.tape
-#   ffmpeg -y -i /tmp/work-pane.mp4 -filter_complex "fps=10,scale=1400:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" work-pane/screenshots/work-pane.gif
+#   ffmpeg -y -ss 12 -t 24 -i /tmp/work-pane.mp4 -filter_complex "fps=6,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" work-pane/screenshots/work-pane.gif
+# 背景と枠がいつも動くので、GIF は長さ・大きさ・色数を抑えないと 10 MB を超える。切り出す秒数は、エージェントの呼び出しからターンの終わりまでに合わせる。
 # ペインが自動で開くのは 144 桁から（Claude Code の既定）なので、幅を広く取る。
 # サブセッションは herdr の中でしか出ないので、この録画にはサブエージェントだけが映る。
 Output "/tmp/work-pane.mp4"
@@ -20,7 +21,7 @@ Type `printf 'export function getOrders() {\n  return db.query(1)\n}\n' > src/ap
 Enter
 Type `printf '# design\n\n- ui calls api\n- api calls db\n' > docs/design.md && printf 'test(1)\n' > tests/api.test.ts && clear`
 Enter
-Type `claude --plugin-dir "$OLDPWD/work-pane" --model sonnet --settings '{"statusLine":{"type":"command","command":"true"}}' --allowedTools "Bash(sleep:*)" Read Edit Glob Grep TaskCreate TaskUpdate Agent`
+Type `claude --plugin-dir "$OLDPWD/work-pane" --model sonnet --settings '{"statusLine":{"type":"command","command":"true"}}' --allowedTools "Bash(sleep:*)" "Bash(node:*)" Read Edit Glob Grep TaskCreate TaskUpdate Agent`
 Enter
 Sleep 6s
 # 初めてのフォルダを信頼するかの確認で「Yes, I trust this folder」を選ぶ（既定は No）
@@ -29,8 +30,8 @@ Enter
 Sleep 6s
 Show
 
-# タスク・サブエージェント 2 体・ファイルの読み書きを一度に映す
-Type "Reply in Japanese. Create a task 'Review the order API' with TaskCreate and set it in_progress. Then launch 2 Explore agents in the background: one reads src/api.ts and src/db.ts, then runs `sleep 15`; the other reads docs/design.md and tests/api.test.ts, then runs `sleep 15`. While they run, read src/ui.tsx, append the line '// reviewed' to src/api.ts with Edit, and run `sleep 25` yourself. Finish by marking the task completed and a one-line summary."
+# タスク・サブエージェント 2 体・ファイルの読み書き・失敗するコマンドを一度に映す
+Type "Reply in Japanese. Create a task 'Review the order API' with TaskCreate and set it in_progress. Then launch 2 Explore agents in the background: one reads src/api.ts and src/db.ts, then runs `sleep 8`; the other reads docs/design.md and tests/api.test.ts, then runs `sleep 8`. While they run, read src/ui.tsx, append the line '// reviewed' to src/api.ts with Edit, run `node -e 'process.exit(1)'` (it fails on purpose), and run `sleep 12` yourself. Finish by marking the task completed and a one-line summary."
 Sleep 500ms
 Enter
 # 静止画は、サブエージェントが動いていて、タグの下に説明が出ている間に撮る

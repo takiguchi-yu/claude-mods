@@ -43,7 +43,7 @@ export function colorOf(n: SceneNode): string {
   return looksOf(n).color
 }
 
-export type Run = { text: string; color?: string; isDim?: boolean; isBold?: boolean }
+export type Run = { text: string; color?: string; bg?: string; isDim?: boolean; isBold?: boolean }
 
 /**
  * 描くときの状態。focus は強調するノード（R118）、frame は流し続ける点のコマ（R104・R106）、

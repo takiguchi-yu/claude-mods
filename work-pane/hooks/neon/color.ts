@@ -1,0 +1,52 @@
+// ネオンの色（R167・R172・R187）: 演出の層だけが使う固定の色と、虹色・濃淡の計算。
+// 虹色と光の濃淡はテーマの色名では作れないので、値で持つ。
+
+export type Rgb = readonly [number, number, number]
+
+/** 図の下地。空いたマスもこの色にし、テーマが明るくてもネオンの色が読めるようにする */
+export const NIGHT = '#0d0a1c'
+
+export const INK = {
+  cyan: [40, 240, 255],
+  pink: [255, 45, 170],
+  yellow: [255, 225, 60],
+  orange: [255, 130, 30],
+  green: [80, 255, 150],
+  red: [255, 40, 60],
+  violet: [165, 90, 255],
+  white: [255, 255, 255],
+  sub: [130, 132, 162],
+  /** 終わったもの・止まったものの紫（R172） */
+  ash: [86, 78, 112],
+  /** 方眼とゲージの下地 */
+  grid: [34, 24, 74],
+} as const satisfies Record<string, Rgb>
+
+export const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
+
+/** 色相・彩度・明るさ（0〜1）から色を作る。色相は 1 で 1 周する */
+export function hsv(h: number, s: number, v: number): Rgb {
+  const turn = (((h % 1) + 1) % 1) * 6
+  const f = (n: number) => {
+    const k = (n + turn) % 6
+    return 255 * v * (1 - s * clamp(Math.min(k, 4 - k), 0, 1))
+  }
+  return [f(5), f(3), f(1)]
+}
+
+export const mix = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+export const dim = (c: Rgb, k: number): Rgb => [c[0] * k, c[1] * k, c[2] * k]
+
+/** 16 段に丸めた #rrggbb。近い色が同じ値になり、同じ色の続くマスを 1 つの文字列にまとめられる（R183） */
+export function hexOf(c: Rgb): string {
+  return `#${c.map(v => (Math.round(clamp(v, 0, 255) / 17) * 17).toString(16).padStart(2, '0')).join('')}`
+}
+
+/** 枠・見出し・費用・バーに流す虹色（R187）。x・y は桁と行、sec は秒 */
+export const rainbow = (x: number, y: number, sec: number, v = 1): Rgb => hsv(x * 0.012 + y * 0.03 - sec * 0.18, 0.85, v)
+
+/** 同じ組にはいつも同じ値を返す 0〜1 の乱数。コマごとに粒の飛ぶ向きが変わらないようにする */
+export function hash(a: number, b: number): number {
+  const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453
+  return s - Math.floor(s)
+}

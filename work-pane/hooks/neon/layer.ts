@@ -1,0 +1,144 @@
+// ネオンの演出の入口（R159〜R166・R177・R184〜R186）: 出来事の記録と、会話の余白の背景。
+// エンジンは同じイベントのフックを 2 つ登録させないので、ツール・送信・ターンの出来事は register.tsx のフックが note〜 を呼んで知らせる。
+// on と $ をオブジェクトのメソッドに渡すのも拒むので、クラスにせず、状態をこのファイルの変数に持つ。
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
+
+import type { Fx, FxKind } from '../../types'
+import { MAIN } from '../model'
+import { encode, paintSky } from './backdrop'
+import { launch } from './burst'
+import type { Burst } from './burst'
+import { burstsFor, driftSpeed, endOf, push, startOf } from './fx'
+import type { FxLog } from './fx'
+
+/** 背景の Raster の key */
+const SKY = 'sky'
+/** 背景を描き直す間隔（ms）。花火の間・ターンの間・それ以外・書き換えられないとき（R184・R186） */
+const PACE = { burst: 66, busy: 100, rest: 250, denied: 1000 } as const
+/** 時計がこれより長く止まっていたら、終わったものとみなして始め直す */
+const STALL_MS = 3000
+
+const fx = atom({ plugin: 'work-pane', key: 'fx' } as const, { seq: 0, list: [] } as FxLog, { shape: 'fx-1' })
+// register.tsx が書く値。ここでは読むだけだが、エンジンは読む値の宣言が同じファイルにあることを求めるので、
+// 同じ宣言をここにも置く（shape を上げるときは両方を上げる）
+const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
+const turnAt = atom({ plugin: 'work-pane', key: 'turnAt' } as const, null as number | null, { shape: 'turn-at-1' })
+
+/** 背景を描く場所。出していなければ null */
+type Stand = { requestId: string; columns: number; rows: number; isBusy: boolean }
+let stand: Stand | null = null
+/** 背景の時計（ms）と方眼の流れた量、上げている花火 */
+let ms = 0
+let drift = 0
+let bursts: Burst[] = []
+/** 最後に背景を描いた時刻と、いま動いている時計の番号。番号が変わったら、前の時計は次の回で終わる */
+let beat = Number.NEGATIVE_INFINITY
+let loop = 0
+/** 右のペインの幅。ペインの下の背景は見えないので、花火を会話の側に上げるために覚える */
+let paneColumns = 0
+
+/** 出来事を記録する（R161）。呼び出し元を待たせず、失敗しても投げない（R162） */
+export function noteFx($: EngineInterface, kind: FxKind, who: string, file?: string): void {
+  void record($, { kind, who, ...(file === undefined ? {} : { file }) }).catch(() => undefined)
+}
+
+/** ツールの呼び出しが始まった（R161） */
+export function noteStart($: EngineInterface, who: string, tool: string): void {
+  const kind = startOf(tool)
+  if (kind !== null) noteFx($, kind, who)
+}
+
+/** ツールの呼び出しが終わった（R161・R163）。touched は触ったファイル（ファイルのツールでなければ null） */
+export function noteEnd(
+  $: EngineInterface,
+  who: string,
+  call: { tool: string; input: Readonly<Record<string, unknown>> },
+  ran: { deny?: unknown; isError?: boolean },
+  touched: { path: string; kind: 'read' | 'write' } | null,
+): void {
+  if (ran.deny !== undefined) return
+  const kind = ran.isError === true ? 'fail' : endOf(call.tool, call.input, touched?.kind ?? null)
+  if (kind !== null) noteFx($, kind, who, touched?.path)
+}
+
+async function record($: EngineInterface, ev: Omit<Fx, 'seq' | 'at'>): Promise<void> {
+  if (!(await read($, isOpen))) return // R164
+  const at = await $.clock.now()
+  const log = await update($, fx, prev => push(prev, { ...ev, at }))
+  const count = burstsFor(ev.kind)
+  if (count === 0 || stand === null) return
+  bursts = launch(bursts, log.seq, count, ms)
+}
+
+/** 直近の出来事。描画のフックから読む */
+export async function recentFx($: EngineInterface): Promise<Fx[]> {
+  return (await read($, fx)).list
+}
+
+/** 右のペインの幅を覚える。帯に出しているときは 0 */
+export function coverWith(columns: number): void {
+  paneColumns = columns
+}
+
+/** 背景の時計が止まっていたら始める */
+async function wake($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  if (now - beat < STALL_MS) return
+  beat = now
+  loop += 1
+  schedule($, loop, PACE.busy)
+}
+
+function schedule($: EngineInterface, mine: number, wait: number): void {
+  $.clock.after(wait, () => {
+    void tick($, mine, wait).catch(() => undefined)
+  })
+}
+
+async function tick($: EngineInterface, mine: number, waited: number): Promise<void> {
+  const at = stand
+  if (mine !== loop || at === null) return
+  beat = await $.clock.now()
+  ms += waited
+  drift += (waited / 1000) * driftSpeed(at.isBusy)
+  bursts = launch(bursts, 0, 0, ms) // 終わった花火を捨てる
+  const isDenied = await $.ui.blit({ requestId: at.requestId, key: SKY, columns: at.columns, rows: at.rows, cells: cellsAt(at) }).then(
+    out => out.deny !== undefined,
+    () => true,
+  )
+  schedule($, mine, isDenied ? PACE.denied : bursts.length > 0 ? PACE.burst : at.isBusy ? PACE.busy : PACE.rest)
+}
+
+function cellsAt(at: Stand): string {
+  const visible = Math.max(20, at.columns - (paneColumns === 0 ? 0 : paneColumns + 3))
+  return encode(paintSky({ columns: at.columns, rows: at.rows, visible, ms, drift, bursts }))
+}
+
+/** 背景を下げる。動いている時計は番号が合わずに終わる */
+function lower(): void {
+  stand = null
+  loop += 1
+  beat = Number.NEGATIVE_INFINITY
+  bursts = []
+}
+
+/** 演出のフックを登録する。設定がオンのときだけ呼ぶ（R160） */
+export function installNeon(on: On): void {
+  on('ui.press', { plugin: 'work-pane' }, async ($, e, next) => {
+    noteFx($, 'press', MAIN)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Underlay' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || !(await read($, isOpen))) {
+      lower() // R164: 閉じると isOpen が変わって描き直されるので、時計もここで止まる
+      return next(e)
+    }
+    const { Raster } = $.ui.resolve(e)
+    const { columns, rows } = e.props
+    stand = { requestId: e.requestId, columns, rows, isBusy: (await read($, turnAt)) !== null }
+    await wake($)
+    return Raster({ key: SKY, columns, rows, cells: cellsAt(stand) })
+  }).catch(($, e, next) => next(e))
+}
