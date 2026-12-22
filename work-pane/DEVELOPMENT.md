@@ -25,7 +25,7 @@ commit の前には `.githooks/pre-commit` が、stage したファイルのあ�
 `scripts/work-pane-demo/` に、herdr の中でデモを見せる道具がある（リポジトリ直下から実行する）。
 
 - `start.sh`: 架空の注文アプリ（`fixture/`）を `/tmp/work-pane-demo-herdr` に広げ、呼んだペインの下にペインを 2 つ開いて、サブセッション `demo-a`・`demo-b` の claude を起動する。作業は `herdr agent prompt demo-a "…"` で渡す
-- `peek.sh`: 呼んだペインの画面から、右の work-pane の欄だけを切り出して出す（`--format ansi` で色も）
+- `peek.sh`: 呼んだペインの画面から、右の work-pane の欄だけを切り出して出す（`--format ansi` で色も）。端末の幅が 160 桁未満だと帯に出るので使えない
 - `stop.sh`: `start.sh` で開いたペインを閉じる
 
 AskUserQuestion・タスク・ファイルの編集・バックグラウンドのサブエージェントを順に頼むと、タグの下のフェーズ（待機・計画中・実行中など）と線が一通り出る。確認中・検索中は一瞬で終わるので、`sleep` を挟むと見やすい。
@@ -36,10 +36,10 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 フックするイベントは 9 つ。
 
-- `session.start`: `/work` を登録し、このセッションの ID を覚えて、ペインを開く
+- `session.start`: `/work` を登録し、このセッションの ID を覚えて、出し始める（場所は最初の描画で決める）
 - `command.run`: `/work` を受けて、ペインを閉じる・開く
 - `ui.close`: 人がペインを閉じたら、取りに行く読み取りを止める
-- `ui.render`: ペイン「作業のいま」を描く
+- `ui.render`: 右のペイン（`Pane`）か入力欄の上の帯（`AbovePrompt`）に「作業のいま」を描き、端末の幅が境目をまたいだら席を移す（判定は `hooks/seat.ts`）。描画の処理中は `$.state` に書けないので、移すのは `$.clock.after` で描画の後にする
 - `tool.call`: 直近のツールと呼び出し数を数え（インスペクタの一文に使うツールと引数も覚える）、TaskCreate・TaskUpdate でタスクを、Read・Edit・Write・NotebookEdit・Grep で触ったファイルを記録する。Edit・Write・NotebookEdit・Bash のあとは差分を取り直す
 - `turn.step`: エージェントごとにステップ数を数え、ステップの発話の先頭 1 文を覚える（インスペクタの一文。ステップの始まりで前の発話とツールを捨てる）
 - `prompt.submit`: 人が送った依頼か（`origin.kind` が `composer`・`bridge`・`slack-ping`）を覚える

@@ -45,6 +45,9 @@ export type Now = { said: string; tool: string; arg: string }
 /** エージェントの欄に出すもの（R60） */
 export type PaneView = 'tree' | 'map'
 
+/** 描く場所。dock は右のペイン（全画面でない端末では、エンジンが入力欄の上に置くペイン）、band は入力欄のすぐ上の帯。R151 */
+export type Seat = 'dock' | 'band'
+
 /** 出している欄（R85〜R87） */
 export type PaneTab = 'tasks' | 'agents' | 'diff'
 
@@ -91,7 +94,9 @@ declare module 'claude-code' {
       hidden: Shaped<string[]>
       base: Shaped<DiffBase>
       diff: Shaped<DiffState>
+      /** 右のペインか帯のどちらかに出しているか */
       isOpen: Shaped<boolean>
+      seat: Shaped<Seat | null>
       /** エージェントが終わったのを見つけた時刻（ミリ秒）。R27 */
       doneAt: Shaped<Record<string, number>>
       usage: Shaped<UsageNow>

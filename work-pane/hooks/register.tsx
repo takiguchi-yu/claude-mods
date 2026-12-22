@@ -1,11 +1,11 @@
-// work-pane: チャットの横のペインに、このセッションの状況と、切り替えて見るタスク・エージェントの木と地図・差分を出す。
+// work-pane: チャットの横のペイン（狭い端末では入力欄の上の帯）に、このセッションの状況と、切り替えて見るタスク・エージェントの木と地図・差分を出す。
 // 仕様は ~/git/dev/claude-mods/.scratch/work-pane/spec.md（コメントの R 番号はそこを指す）。
 // 中身の組み立ては model.ts、ここは Claude Code のイベントと $.state をつなぐだけ。
 
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderElement, Timer } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, RenderInput, Timer } from 'claude-code'
 
-import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, Now, PaneTab, PaneView, PatchState, Peer, Task, Touch, UsageNow } from '../types'
+import type { AgentSnap, Counts, DiffBase, DiffState, LastWords, Now, PaneTab, PaneView, PatchState, Peer, Seat, Task, Touch, UsageNow } from '../types'
 import { argOf, descOf, doingOf, EMPTY_NOW, firstSentence } from './doing'
 import type { NodeState } from './doing'
 import { herdrResult, nextPeers, sameTab, withAsking } from './herdr'
@@ -46,6 +46,7 @@ import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, T
 import type { MapNode, Part } from './map'
 import { BEAT } from './beat'
 import { buildScene } from './scene'
+import { BAND_MIN_ROWS, seatFromDock, seatOf } from './seat'
 import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, toolUsesIn, Transcript } from './transcript'
 
 const PANE = 'work-pane'
@@ -66,6 +67,8 @@ const hidden = atom({ plugin: 'work-pane', key: 'hidden' } as const, [] as strin
 const base = atom({ plugin: 'work-pane', key: 'base' } as const, 'head' as DiffBase, { shape: 'base-1' })
 const diff = atom({ plugin: 'work-pane', key: 'diff' } as const, { kind: 'pending' } as DiffState, { shape: 'diff-2' })
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
+/** どこに描いているか。null はまだ決めていない（最初の描画で端末の幅を見て決める。R1） */
+const seat = atom({ plugin: 'work-pane', key: 'seat' } as const, null as Seat | null, { shape: 'seat-1' })
 const doneAt = atom({ plugin: 'work-pane', key: 'doneAt' } as const, {} as Record<string, number>, { shape: 'done-1' })
 const usage = atom({ plugin: 'work-pane', key: 'usage' } as const, { usd: null, percent: null } as UsageNow, { shape: 'usage-1' })
 const words = atom({ plugin: 'work-pane', key: 'words' } as const, {} as Record<string, LastWords>, { shape: 'words-1' })
@@ -86,6 +89,11 @@ const RETRY_MS = 30_000
 
 /** 一覧を読み直すタイマー。再読み込みで消えるので、session.start で張り直す */
 let polling: Timer | null = null
+/** 移りたい席と、移している最中か。移している間に幅がまた変わったら、最後の席に合わせる（R153） */
+let wantedSeat: Seat | null = null
+let isMoving = false
+/** エンジンのペインを開いているか。読み直しではエンジンがペインを閉じるので、false から始めてよい */
+let isPaneOpen = false
 /** ペインを開いてから一覧を読んだか。開いた時点ですでに終わっていたエージェントは「終わったばかり」に数えない（R27） */
 let primed = false
 /** 差分を取っている最中か、その間にもう一度頼まれたか */
@@ -137,7 +145,7 @@ export const register: Register = on => {
     const started = await next(e)
     await $.command.register({ name: COMMAND, description: '作業のいま（状況・タスク・エージェント・差分）のペインを開閉する' })
     await learnSession($).catch(() => undefined) // 取れなくてもペインは開く（サブセッションが見えなくなるだけ）
-    await openPane($) // R1
+    await show($) // R1: 置き場所は、最初の描画で端末の幅を見て決める
     return started
   })
 
@@ -154,20 +162,24 @@ export const register: Register = on => {
   })
 
   // R2
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e) => {
     if (await read($, isOpen)) {
       await $.ui.close({ id: PANE })
       await closed($)
       return { text: `${TITLE}を閉じました` }
     }
-    await openPane($)
+    await show($)
+    // 人に頼まれた open として開く（頼まれていない open は、狭い端末でエンジンが待たせる）
+    if (seatOf(e.presentation) === 'dock') moveTo($, 'dock')
     return { text: `${TITLE}を開きました` }
   }).catch(() => ({ text: `${TITLE}を開閉できませんでした` }))
 
-  // 人がペインを閉じたとき（R3）
+  // 人がペインを閉じたとき（R3）。この mod が閉じるのは、帯へ移るとき（出したまま。R153）と /work（自分で closed を呼ぶ）
   on('ui.close', async ($, e, next) => {
     const result = await next(e)
-    if (e.id === PANE) await closed($)
+    if (e.id !== PANE) return result
+    isPaneOpen = false
+    if (e.origin.kind !== 'plugin') await closed($)
     return result
   }).catch(($, e, next) => next(e)) // 記録に失敗しても閉じる操作は止めない
 
@@ -240,154 +252,160 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const ui = $.ui.resolve(e)
-    const { Box, Text, Button, Progress, Code } = ui
-    // R31: Client を描けるのは端末とデスクトップだけ。vscode・mobile では空の箱になるので、画面の種類で決める
-    const Client = (e.surface === 'terminal' || e.surface === 'desktop') && 'Client' in ui ? ui.Client : null
-    const view = taskView(await read($, tasks))
-    const allTools = await read($, tools)
-    const rows = tree(await read($, agents), allTools, await read($, hidden))
-    const agentById = new Map((await read($, agents)).map(a => [a.id, a]))
-    const finishedAt = await read($, doneAt)
-    const now = await $.clock.now()
-    const which = await read($, base)
-    const state = await read($, diff)
-    const used = await read($, usage)
-    const said = await read($, words)
-    const tally = await read($, counts)
-    const subs = await read($, peers)
-    const shownView = await read($, paneView)
-    const allTouches = await read($, touches)
-    const shownTab = await read($, tab)
-    const pin = await read($, pinned)
-    const editedPath = await read($, edited)
-    const content = await read($, patch)
-    const peerTasks = await read($, doing)
-    const width = Math.max(24, e.props.bodyColumns)
-    /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
-    const inner = width - 4
-
-    // R23・R26・R30・R31: 作業中の印。Client があれば回し、無ければ止まったコマ
-    const spinner = (key: string) =>
-      Client !== null ? (
-        <Client key={key} module="./spinner.tsx" props={{ color: 'claude' }} />
-      ) : (
-        <Text color="claude">{STILL}</Text>
-      )
-
-    // R57: 経過の時計。Client があれば 1 秒ごとに進め、無ければ描いた時点の値
-    // anchor は数え始めの時刻。経過は now - anchor
-    const clock = (key: string, anchor: number, mode: 'elapsed' | 'ago', opts: { color?: string; isDim?: boolean; before?: string; after?: string } = {}) => {
-      const ms = Math.max(0, now - anchor)
-      return Client !== null ? (
-        <Client key={key} module="./clock.tsx" props={{ anchor, ms, mode, ...opts }} />
-      ) : (
-        <Text color={opts.color} dimColor={opts.isDim}>
-          {`${opts.before ?? ''}${mode === 'elapsed' ? hms(ms) : ago(ms)}${opts.after ?? ''}`}
-        </Text>
-      )
+    // R152: 右にいる間の viewport は会話の幅なので、全幅に戻して比べる
+    if (e.surface === 'terminal' && e.props.placement === 'dock' && e.viewport !== undefined) {
+      if (seatFromDock(e.viewport, e.props.bodyColumns) === 'band') moveAfterDraw($, 'band')
     }
+    return draw($, e, e.props.bodyColumns)
+  })
 
-    // 状態の印。スピナーか、止まった記号
-    const markOf = (key: string, look: Look) => (look.isSpinning ? spinner(key) : <Text color={look.color}>{look.mark}</Text>)
+  // R151〜R155: 狭い端末では、入力欄のすぐ上の帯に出す。帯はペインが無くても描かれるので、広がったときに右へ戻すのもここ
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const now = await read($, seat)
+    if (!(await read($, isOpen))) return next(e)
+    if (now !== 'dock' && (e.surface === 'terminal' || now === null)) {
+      const want = e.surface === 'terminal' ? seatOf(e.viewport) : 'dock'
+      if (want !== now) moveAfterDraw($, want)
+      if (want === 'dock') return next(e)
+    }
+    if (now === 'dock' || e.props.hasSurvey) return next(e)
+    return e.props.maxRows < BAND_MIN_ROWS ? drawLine($, e, e.props.bodyColumns) : draw($, e, e.props.bodyColumns)
+  })
+}
 
-    // R22: 角丸の枠と、見出しの右端の添え書き。R89: scroll はペインに収まらない分をスクロールさせる部分（描画全体で 1 つ）。
-    // foot はスクロールの外の最下行（R121）
-    const card = (title: string, aside: RenderElement | null, body: RenderElement | null, scroll: RenderElement | null = null, foot: RenderElement | null = null) => (
-      <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text bold>{title}</Text>
-          {aside ?? <Text> </Text>}
-        </Box>
-        {body}
-        {scroll === null ? null : (
-          <Box flexDirection="column" overflowY="scroll" key="scroll">
-            {scroll}
-          </Box>
-        )}
-        {foot}
-      </Box>
+/** 状況・切り替えのボタン・選んだ欄を描く。右のペインと帯で共用する */
+async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'AbovePrompt'>, bodyColumns: number) {
+  const isBand = e.component === 'AbovePrompt'
+  const ui = $.ui.resolve(e)
+  const { Box, Text, Button, Progress, Code } = ui
+  // R31: Client を描けるのは端末とデスクトップだけ。vscode・mobile では空の箱になるので、画面の種類で決める
+  const Client = (e.surface === 'terminal' || e.surface === 'desktop') && 'Client' in ui ? ui.Client : null
+  const view = taskView(await read($, tasks))
+  const allTools = await read($, tools)
+  const rows = tree(await read($, agents), allTools, await read($, hidden))
+  const agentById = new Map((await read($, agents)).map(a => [a.id, a]))
+  const finishedAt = await read($, doneAt)
+  const now = await $.clock.now()
+  const which = await read($, base)
+  const state = await read($, diff)
+  const used = await read($, usage)
+  const said = await read($, words)
+  const tally = await read($, counts)
+  const subs = await read($, peers)
+  const shownView = await read($, paneView)
+  const allTouches = await read($, touches)
+  const shownTab = await read($, tab)
+  const pin = await read($, pinned)
+  const editedPath = await read($, edited)
+  const content = await read($, patch)
+  const peerTasks = await read($, doing)
+  const width = Math.max(24, bodyColumns)
+  /** カードの内側の幅（枠 2 と左右の余白 2 を引く） */
+  const inner = width - 4
+
+  // R23・R26・R30・R31: 作業中の印。Client があれば回し、無ければ止まったコマ
+  const spinner = (key: string) =>
+    Client !== null ? (
+      <Client key={key} module="./spinner.tsx" props={{ color: 'claude' }} />
+    ) : (
+      <Text color="claude">{STILL}</Text>
     )
 
-    // ---- 状況（R33・R38・R43）: このセッションの状態と一文はセッションの画面に出ているので、ここでは出さない ----
-    const asking = subs.filter(isAsking).length
-    const statusBody =
-      asking > 0 ? (
-        <Box flexDirection="row" key="asking">
-          <Text color="permission">{`◆ サブ ${asking} 件 返事待ち`}</Text>
-        </Box>
-      ) : null
+  // R57: 経過の時計。Client があれば 1 秒ごとに進め、無ければ描いた時点の値
+  // anchor は数え始めの時刻。経過は now - anchor
+  const clock = (key: string, anchor: number, mode: 'elapsed' | 'ago', opts: { color?: string; isDim?: boolean; before?: string; after?: string } = {}) => {
+    const ms = Math.max(0, now - anchor)
+    return Client !== null ? (
+      <Client key={key} module="./clock.tsx" props={{ anchor, ms, mode, ...opts }} />
+    ) : (
+      <Text color={opts.color} dimColor={opts.isDim}>
+        {`${opts.before ?? ''}${mode === 'elapsed' ? hms(ms) : ago(ms)}${opts.after ?? ''}`}
+      </Text>
+    )
+  }
 
-    // ---- タスク（R9・R10・R23・R25・R29）: 進捗バーを上に置き、全件の一覧をスクロールさせる ----
-    let taskBody: RenderElement
-    let taskList: RenderElement | null = null
-    if (view.total === 0) taskBody = <Text dimColor>タスク一覧なし</Text>
-    else {
-      const ratio = view.done / view.total
-      taskBody =
-        Client !== null ? (
-          <Client key="progress" module="./bar.tsx" props={{ ratio, cells: Math.max(4, inner - 5) }} />
-        ) : (
-          <Progress label="完了" value={view.done} max={view.total} valueText={`${view.done}/${view.total}`} color="success" />
-        )
-      taskList = (
-        <Box flexDirection="column">
-          {view.list.map((t: Task) =>
-            t.status === 'in_progress' ? (
-              <Box flexDirection="row" key={`task-row:${t.id}`}>
-                {spinner(`task:${t.id}`)}
-                <Text> {fit(t.subject, inner - 2)}</Text>
-              </Box>
-            ) : (
-              <Text key={`task-row:${t.id}`}>
-                <Text color={t.status === 'completed' ? 'success' : 'subtle'}>{t.status === 'completed' ? '✓' : '○'}</Text>
-                <Text dimColor={t.status === 'completed'}> {fit(t.subject, inner - 2)}</Text>
-              </Text>
-            ),
-          )}
+  // 状態の印。スピナーか、止まった記号
+  const markOf = (key: string, look: Look) => (look.isSpinning ? spinner(key) : <Text color={look.color}>{look.mark}</Text>)
+
+  // R22: 角丸の枠と、見出しの右端の添え書き。R89: scroll はペインに収まらない分をスクロールさせる部分（描画全体で 1 つ）。
+  // foot はスクロールの外の最下行（R121）
+  const card = (title: string, aside: RenderElement | null, body: RenderElement | null, scroll: RenderElement | null = null, foot: RenderElement | null = null) => (
+    <Box flexDirection="column" borderStyle="round" borderColor="subtle" paddingX={1}>
+      <Box flexDirection="row" justifyContent="space-between">
+        <Text bold>{title}</Text>
+        {aside ?? <Text> </Text>}
+      </Box>
+      {body}
+      {scroll === null || isBand ? (
+        scroll // 帯では overflowY を使えない（ペイン専用）。収まらない分は、エンジンが帯ごとスクロールさせる（R154）
+      ) : (
+        <Box flexDirection="column" overflowY="scroll" key="scroll">
+          {scroll}
         </Box>
+      )}
+      {foot}
+    </Box>
+  )
+
+  // ---- 状況（R33・R38・R43）: このセッションの状態と一文はセッションの画面に出ているので、ここでは出さない ----
+  const asking = subs.filter(isAsking).length
+  const statusBody =
+    asking > 0 ? (
+      <Box flexDirection="row" key="asking">
+        <Text color="permission">{`◆ サブ ${asking} 件 返事待ち`}</Text>
+      </Box>
+    ) : null
+
+  // ---- タスク（R9・R10・R23・R25・R29）: 進捗バーを上に置き、全件の一覧をスクロールさせる ----
+  let taskBody: RenderElement
+  let taskList: RenderElement | null = null
+  if (view.total === 0) taskBody = <Text dimColor>タスク一覧なし</Text>
+  else {
+    const ratio = view.done / view.total
+    taskBody =
+      Client !== null ? (
+        <Client key="progress" module="./bar.tsx" props={{ ratio, cells: Math.max(4, inner - 5) }} />
+      ) : (
+        <Progress label="完了" value={view.done} max={view.total} valueText={`${view.done}/${view.total}`} color="success" />
       )
-    }
+    taskList = (
+      <Box flexDirection="column">
+        {view.list.map((t: Task) =>
+          t.status === 'in_progress' ? (
+            <Box flexDirection="row" key={`task-row:${t.id}`}>
+              {spinner(`task:${t.id}`)}
+              <Text> {fit(t.subject, inner - 2)}</Text>
+            </Box>
+          ) : (
+            <Text key={`task-row:${t.id}`}>
+              <Text color={t.status === 'completed' ? 'success' : 'subtle'}>{t.status === 'completed' ? '✓' : '○'}</Text>
+              <Text dimColor={t.status === 'completed'}> {fit(t.subject, inner - 2)}</Text>
+            </Text>
+          ),
+        )}
+      </Box>
+    )
+  }
 
-    // ---- エージェント（R12〜R14・R23・R28・R44・R47・R49〜R51） ----
-    const indentOf = (depth: number) => (depth > 0 ? `${'  '.repeat(depth - 1)}└ ` : '')
-    const peerRow = (r: PeerRow) => {
-      const indent = indentOf(r.depth)
-      const pl = peerLook(r.peer.status)
-      const room = Math.max(4, inner - cellsOf(indent) - 2)
-      const pw = said[r.peer.id]
-      const line = pw === undefined ? null : isAtRest(r.peer.status) ? pw.first : pw.last // R41・R53
-      const pad = ' '.repeat(cellsOf(indent) + 2)
-      const head = `${pl.word} `
-      const clockText = pl.clock === 'elapsed' ? hms(now - r.peer.since) : ago(now - r.peer.since)
-      const left = room - cellsOf(head) - cellsOf(clockText) - 3
-      // R99: 稼働中で作業中のタスクか直近のツールが読めれば「タスク · ツール · 経過」（T1〜T3）、無ければ状態の言葉の形（T4・T5）
-      const now2 = peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[`peer:${r.peer.id}`] ?? null)
-      if (now2 !== null) {
-        const avail = room - cellsOf(clockText) - 3
-        const task = now2.task === null ? null : fit(now2.task, Math.max(4, avail))
-        const toolRoom = avail - (task === null ? 0 : cellsOf(task) + 3)
-        const tool = now2.tool === null || toolRoom < 4 ? null : fit(now2.tool, toolRoom)
-        return (
-          <Box flexDirection="column" key={`row:${r.id}`}>
-            <Box flexDirection="row">
-              <Text>{indent}</Text>
-              {markOf(`peer:${r.peer.id}`, pl)}
-              <Text>
-                {' '}
-                <Text dimColor>セッション</Text> {fit(r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title, Math.max(4, room - 6))}
-              </Text>
-            </Box>
-            <Box flexDirection="row">
-              <Text>{pad}</Text>
-              {task === null ? null : <Text>{task}</Text>}
-              {tool === null ? null : <Text dimColor>{`${task === null ? '' : ' · '}${tool}`}</Text>}
-              <Text dimColor> · </Text>
-              {clock(`peer-clock:${r.peer.id}`, r.peer.since, 'elapsed', { isDim: true })}
-            </Box>
-          </Box>
-        )
-      }
+  // ---- エージェント（R12〜R14・R23・R28・R44・R47・R49〜R51） ----
+  const indentOf = (depth: number) => (depth > 0 ? `${'  '.repeat(depth - 1)}└ ` : '')
+  const peerRow = (r: PeerRow) => {
+    const indent = indentOf(r.depth)
+    const pl = peerLook(r.peer.status)
+    const room = Math.max(4, inner - cellsOf(indent) - 2)
+    const pw = said[r.peer.id]
+    const line = pw === undefined ? null : isAtRest(r.peer.status) ? pw.first : pw.last // R41・R53
+    const pad = ' '.repeat(cellsOf(indent) + 2)
+    const head = `${pl.word} `
+    const clockText = pl.clock === 'elapsed' ? hms(now - r.peer.since) : ago(now - r.peer.since)
+    const left = room - cellsOf(head) - cellsOf(clockText) - 3
+    // R99: 稼働中で作業中のタスクか直近のツールが読めれば「タスク · ツール · 経過」（T1〜T3）、無ければ状態の言葉の形（T4・T5）
+    const now2 = peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[`peer:${r.peer.id}`] ?? null)
+    if (now2 !== null) {
+      const avail = room - cellsOf(clockText) - 3
+      const task = now2.task === null ? null : fit(now2.task, Math.max(4, avail))
+      const toolRoom = avail - (task === null ? 0 : cellsOf(task) + 3)
+      const tool = now2.tool === null || toolRoom < 4 ? null : fit(now2.tool, toolRoom)
       return (
         <Box flexDirection="column" key={`row:${r.id}`}>
           <Box flexDirection="row">
@@ -400,344 +418,450 @@ export const register: Register = on => {
           </Box>
           <Box flexDirection="row">
             <Text>{pad}</Text>
-            <Text color={pl.color === 'subtle' ? undefined : pl.color} dimColor={pl.color === 'subtle'}>
-              {head}
-            </Text>
-            {clock(`peer-clock:${r.peer.id}`, r.peer.since, pl.clock === 'elapsed' ? 'elapsed' : 'ago', { isDim: true })}
-            {line !== null && left >= 4 ? <Text dimColor>{` · ${fit(line, left)}`}</Text> : null}
+            {task === null ? null : <Text>{task}</Text>}
+            {tool === null ? null : <Text dimColor>{`${task === null ? '' : ' · '}${tool}`}</Text>}
+            <Text dimColor> · </Text>
+            {clock(`peer-clock:${r.peer.id}`, r.peer.since, 'elapsed', { isDim: true })}
           </Box>
         </Box>
       )
     }
-    const agentBody = (
-      <Box flexDirection="column">
-        {withPeers(rows, subs).map(r => {
-          if ('peer' in r) return peerRow(r)
-          const indent = indentOf(r.depth)
-          // 印と空白の 2 マスを除いた幅に、件名、残りに直近のツールを収める
-          const room = Math.max(4, inner - cellsOf(indent) - 2)
-          const label = fit(r.label, room)
-          if (r.depth === 0) {
-            const left = room - cellsOf(label) - 2
-            const tool = r.tool !== null && left >= 4 ? <Text dimColor>  {fit(r.tool, left)}</Text> : null
-            return (
-              <Text key="row:main">
-                <Text color="claude">●</Text> {label}
-                {tool}
-              </Text>
-            )
-          }
-          if (r.mark === '') {
-            // R44: 動いているサブエージェントは 2 行。2 行目に経過・⟳・⚒・直近のツール・トークン
-            const info = agentById.get(r.id)
-            const c = tally[r.id] ?? { steps: 0, calls: 0 }
-            const pad = ' '.repeat(cellsOf(indent) + 2)
-            const startedAt = info === undefined || info.startTime === 0 ? null : info.startTime
-            const tail = `⟳${c.steps} ⚒${c.calls}`
-            const tok = info === undefined || info.tokenCount <= 0 ? '' : `  ${tokens(info.tokenCount)}` // 0 は「まだ読めていない」
-            const toolRoom = room - 2 - 8 - cellsOf(tail) - cellsOf(tok) - 2
-            const tool = r.tool !== null && toolRoom >= 4 ? `  ${fit(r.tool, toolRoom)}` : ''
-            return (
-              <Box flexDirection="column" key={`row:${r.id}`}>
-                <Box flexDirection="row">
-                  <Text>{indent}</Text>
-                  {spinner(`agent:${r.id}`)}
-                  <Text> {label}</Text>
-                </Box>
-                <Box flexDirection="row">
-                  <Text>{pad}</Text>
-                  {startedAt === null ? null : clock(`agent-clock:${r.id}`, startedAt, 'elapsed', { isDim: true, after: ' ' })}
-                  <Text dimColor>{`${tail}${tool}${tok}`}</Text>
-                </Box>
-              </Box>
-            )
-          }
-          const mark = r.mark
+    return (
+      <Box flexDirection="column" key={`row:${r.id}`}>
+        <Box flexDirection="row">
+          <Text>{indent}</Text>
+          {markOf(`peer:${r.peer.id}`, pl)}
+          <Text>
+            {' '}
+            <Text dimColor>セッション</Text> {fit(r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title, Math.max(4, room - 6))}
+          </Text>
+        </Box>
+        <Box flexDirection="row">
+          <Text>{pad}</Text>
+          <Text color={pl.color === 'subtle' ? undefined : pl.color} dimColor={pl.color === 'subtle'}>
+            {head}
+          </Text>
+          {clock(`peer-clock:${r.peer.id}`, r.peer.since, pl.clock === 'elapsed' ? 'elapsed' : 'ago', { isDim: true })}
+          {line !== null && left >= 4 ? <Text dimColor>{` · ${fit(line, left)}`}</Text> : null}
+        </Box>
+      </Box>
+    )
+  }
+  const agentBody = (
+    <Box flexDirection="column">
+      {withPeers(rows, subs).map(r => {
+        if ('peer' in r) return peerRow(r)
+        const indent = indentOf(r.depth)
+        // 印と空白の 2 マスを除いた幅に、件名、残りに直近のツールを収める
+        const room = Math.max(4, inner - cellsOf(indent) - 2)
+        const label = fit(r.label, room)
+        if (r.depth === 0) {
+          const left = room - cellsOf(label) - 2
+          const tool = r.tool !== null && left >= 4 ? <Text dimColor>  {fit(r.tool, left)}</Text> : null
           return (
-            <Box flexDirection="row" key={`row:${r.id}`}>
-              <Text>{indent}</Text>
-              {Client !== null ? (
-                <Client
-                  key={`done:${r.id}`}
-                  module="./flash.tsx"
-                  props={{ mark, label, isFresh: isFresh(finishedAt[r.id], now) }}
-                />
-              ) : (
-                <Text>
-                  <Text color={mark === '✓' ? 'success' : 'error'}>{mark}</Text> <Text dimColor>{label}</Text>
-                </Text>
-              )}
+            <Text key="row:main">
+              <Text color="claude">●</Text> {label}
+              {tool}
+            </Text>
+          )
+        }
+        if (r.mark === '') {
+          // R44: 動いているサブエージェントは 2 行。2 行目に経過・⟳・⚒・直近のツール・トークン
+          const info = agentById.get(r.id)
+          const c = tally[r.id] ?? { steps: 0, calls: 0 }
+          const pad = ' '.repeat(cellsOf(indent) + 2)
+          const startedAt = info === undefined || info.startTime === 0 ? null : info.startTime
+          const tail = `⟳${c.steps} ⚒${c.calls}`
+          const tok = info === undefined || info.tokenCount <= 0 ? '' : `  ${tokens(info.tokenCount)}` // 0 は「まだ読めていない」
+          const toolRoom = room - 2 - 8 - cellsOf(tail) - cellsOf(tok) - 2
+          const tool = r.tool !== null && toolRoom >= 4 ? `  ${fit(r.tool, toolRoom)}` : ''
+          return (
+            <Box flexDirection="column" key={`row:${r.id}`}>
+              <Box flexDirection="row">
+                <Text>{indent}</Text>
+                {spinner(`agent:${r.id}`)}
+                <Text> {label}</Text>
+              </Box>
+              <Box flexDirection="row">
+                <Text>{pad}</Text>
+                {startedAt === null ? null : clock(`agent-clock:${r.id}`, startedAt, 'elapsed', { isDim: true, after: ' ' })}
+                <Text dimColor>{`${tail}${tool}${tok}`}</Text>
+              </Box>
             </Box>
+          )
+        }
+        const mark = r.mark
+        return (
+          <Box flexDirection="row" key={`row:${r.id}`}>
+            <Text>{indent}</Text>
+            {Client !== null ? (
+              <Client
+                key={`done:${r.id}`}
+                module="./flash.tsx"
+                props={{ mark, label, isFresh: isFresh(finishedAt[r.id], now) }}
+              />
+            ) : (
+              <Text>
+                <Text color={mark === '✓' ? 'success' : 'error'}>{mark}</Text> <Text dimColor>{label}</Text>
+              </Text>
+            )}
+          </Box>
+        )
+      })}
+    </Box>
+  )
+
+  // ---- 差分（R17〜R20・R24・R92〜R98）: ファイル一覧はスクロールさせず、1 ファイルの中身をスクロールさせる ----
+  const shown = state.kind === 'files' ? shownFile(state.files, keptPin(pin, state.files), editedPath === null ? null : relativeTo(state.root, editedPath)) : null
+  const isPinned = shown !== null && shown === pin
+  let diffBody: RenderElement
+  let diffScroll: RenderElement | null = null
+  if (state.kind === 'pending') diffBody = <Text dimColor>差分を取得中…</Text>
+  else if (state.kind === 'none') diffBody = <Text dimColor>差分なし（{state.reason}）</Text>
+  else if (state.files.length === 0) diffBody = <Text dimColor>変更なし</Text>
+  else {
+    const { shown: rowsShown, rest } = diffRows(state.files, shown)
+    diffBody = (
+      <Box flexDirection="column">
+        {rowsShown.map(f => {
+          const bar = ratioBar(f.added, f.removed)
+          const isShown = f.path === shown
+          const tag = isShown && isPinned ? '（固定）' : ''
+          // ボタンの中に Box を置くと、端末は左に 1 桁を取る（焦点の印の場所）。
+          // カードのボタンは中身の幅に縮むので、行数を右端に寄せる空白は自分で数えて入れる
+          const name = fit(f.path, Math.max(4, inner - 25 - cellsOf(tag)))
+          const left = 2 + cellsOf(name) + cellsOf(tag) + (f.isUntracked ? 5 : 0) + (f.isBinary ? 9 : 0)
+          const right = cellsOf(`+${f.added} -${f.removed} ${bar.plus}${bar.minus}${bar.empty}`)
+          const gap = Math.max(1, inner - 1 - left - right)
+          return (
+            <Button
+              key={`file:${f.path}`}
+              label={f.path}
+              onPress={async () => {
+                await update($, pinned, () => f.path) // R94（S2・S6）
+                refreshPatch($)
+              }}
+            >
+              <Box flexDirection="row">
+                <Text>
+                  <Text color="claude">{isShown ? '▸ ' : '  '}</Text>
+                  {name}
+                  {tag === '' ? '' : <Text dimColor>{tag}</Text>}
+                  {f.isUntracked ? <Text color="success"> 新規</Text> : ''}
+                  {f.isBinary ? <Text dimColor> バイナリ</Text> : ''}
+                </Text>
+                <Text>{' '.repeat(gap)}</Text>
+                <Text>
+                  <Text color="diffAdded">+{f.added}</Text> <Text color="diffRemoved">-{f.removed}</Text>{' '}
+                  <Text color="diffAdded">{bar.plus}</Text>
+                  <Text color="diffRemoved">{bar.minus}</Text>
+                  <Text color="subtle">{bar.empty}</Text>
+                </Text>
+              </Box>
+            </Button>
           )
         })}
+        {rest > 0 && <Text dimColor>… 他 {rest} 件</Text>}
       </Box>
     )
-
-    // ---- 差分（R17〜R20・R24・R92〜R98）: ファイル一覧はスクロールさせず、1 ファイルの中身をスクロールさせる ----
-    const shown = state.kind === 'files' ? shownFile(state.files, keptPin(pin, state.files), editedPath === null ? null : relativeTo(state.root, editedPath)) : null
-    const isPinned = shown !== null && shown === pin
-    let diffBody: RenderElement
-    let diffScroll: RenderElement | null = null
-    if (state.kind === 'pending') diffBody = <Text dimColor>差分を取得中…</Text>
-    else if (state.kind === 'none') diffBody = <Text dimColor>差分なし（{state.reason}）</Text>
-    else if (state.files.length === 0) diffBody = <Text dimColor>変更なし</Text>
-    else {
-      const { shown: rowsShown, rest } = diffRows(state.files, shown)
-      diffBody = (
-        <Box flexDirection="column">
-          {rowsShown.map(f => {
-            const bar = ratioBar(f.added, f.removed)
-            const isShown = f.path === shown
-            const tag = isShown && isPinned ? '（固定）' : ''
-            // ボタンの中に Box を置くと、端末は左に 1 桁を取る（焦点の印の場所）。
-            // カードのボタンは中身の幅に縮むので、行数を右端に寄せる空白は自分で数えて入れる
-            const name = fit(f.path, Math.max(4, inner - 25 - cellsOf(tag)))
-            const left = 2 + cellsOf(name) + cellsOf(tag) + (f.isUntracked ? 5 : 0) + (f.isBinary ? 9 : 0)
-            const right = cellsOf(`+${f.added} -${f.removed} ${bar.plus}${bar.minus}${bar.empty}`)
-            const gap = Math.max(1, inner - 1 - left - right)
-            return (
-              <Button
-                key={`file:${f.path}`}
-                label={f.path}
-                onPress={async () => {
-                  await update($, pinned, () => f.path) // R94（S2・S6）
-                  refreshPatch($)
-                }}
-              >
-                <Box flexDirection="row">
-                  <Text>
-                    <Text color="claude">{isShown ? '▸ ' : '  '}</Text>
-                    {name}
-                    {tag === '' ? '' : <Text dimColor>{tag}</Text>}
-                    {f.isUntracked ? <Text color="success"> 新規</Text> : ''}
-                    {f.isBinary ? <Text dimColor> バイナリ</Text> : ''}
-                  </Text>
-                  <Text>{' '.repeat(gap)}</Text>
-                  <Text>
-                    <Text color="diffAdded">+{f.added}</Text> <Text color="diffRemoved">-{f.removed}</Text>{' '}
-                    <Text color="diffAdded">{bar.plus}</Text>
-                    <Text color="diffRemoved">{bar.minus}</Text>
-                    <Text color="subtle">{bar.empty}</Text>
-                  </Text>
-                </Box>
-              </Button>
-            )
-          })}
-          {rest > 0 && <Text dimColor>… 他 {rest} 件</Text>}
-        </Box>
-      )
-      if (shown !== null) {
-        const isCurrent = content.kind !== 'none' && content.path === shown && content.base === which
-        diffScroll =
-          isCurrent && content.kind === 'text' ? (
-            <Box flexDirection="column">
-              <Code key="patch" source={content.text} format="diff" path={shown} wrap="truncate-end" />
-              {content.isCut ? <Text dimColor>… 以降は省略</Text> : null}
-            </Box>
-          ) : isCurrent && content.kind === 'missing' ? (
-            <Text dimColor>中身を出せません（{content.reason}）</Text>
-          ) : (
-            <Text dimColor>中身を取得中…</Text>
-          )
-      }
+    if (shown !== null) {
+      const isCurrent = content.kind !== 'none' && content.path === shown && content.base === which
+      diffScroll =
+        isCurrent && content.kind === 'text' ? (
+          <Box flexDirection="column">
+            <Code key="patch" source={content.text} format="diff" path={shown} wrap="truncate-end" />
+            {content.isCut ? <Text dimColor>… 以降は省略</Text> : null}
+          </Box>
+        ) : isCurrent && content.kind === 'missing' ? (
+          <Text dimColor>中身を出せません（{content.reason}）</Text>
+        ) : (
+          <Text dimColor>中身を取得中…</Text>
+        )
     }
+  }
 
-    const toggle = (
-      <Button
-        key="base"
-        hotkey="b"
-        onPress={async () => {
-          await update($, base, b => (b === 'head' ? 'default' : 'head')) // R17
-          refreshDiff($)
-        }}
-      >
-        {which === 'head' ? 'vs HEAD' : 'vs main'}
-      </Button>
-    )
+  const toggle = (
+    <Button
+      key="base"
+      hotkey="b"
+      onPress={async () => {
+        await update($, base, b => (b === 'head' ? 'default' : 'head')) // R17
+        refreshDiff($)
+      }}
+    >
+      {which === 'head' ? 'vs HEAD' : 'vs main'}
+    </Button>
+  )
 
-    // ---- 地図（R60〜R75） ----
-    // R60: 木（ツリー）と地図（グラフ）のボタンを並べ、出している方を強調する。キー m はもう一方に付け、押すたびに入れ替わるようにする
-    const viewButton = (id: PaneView, label: string) => (
-      <Button
-        key={`view:${id}`}
-        {...(id === shownView ? { variant: 'primary' as const } : { dimColor: true, hotkey: 'm' })}
-        onPress={async () => void (await update($, paneView, () => id))}
-      >
-        {label}
-      </Button>
-    )
-    const viewToggle = (
-      <Box flexDirection="row" gap={1}>
-        {viewButton('tree', 'ツリー')}
-        {viewButton('map', 'グラフ')}
-      </Box>
-    )
-    const startedTurn = await read($, turnAt)
-    const allNow = await read($, nowOf)
-    const mainTask = view.list.find(t => t.status === 'in_progress')?.subject
-    const mainDoing = doingOf({ kind: 'main', state: startedTurn !== null ? 'running' : 'idle', now: allNow[MAIN] ?? EMPTY_NOW, ...(mainTask === undefined ? {} : { task: mainTask }) }) // R122・R130
-    const mainNode: MapNode = {
-      id: MAIN,
-      mark: { kind: 'text', text: '●', color: 'claude' },
-      label: 'main',
-      kind: 'main',
-      title: 'このセッション',
-      doing: mainDoing,
-      ...(startedTurn === null ? {} : { badge: mainDoing.phase, calls: callTimes.get(MAIN) ?? [] }), // R129・R132
-      word: startedTurn !== null ? '稼働中' : '入力待ち',
-      detail: rows[0]?.tool ?? '',
-      isRunning: startedTurn !== null,
-      ...(startedTurn === null ? {} : { since: startedTurn }),
-      touches: allTouches[MAIN] ?? [],
-    }
-    const otherNodes: MapNode[] = withPeers(rows, subs).flatMap((r): MapNode[] => {
-      if ('peer' in r) {
-        const pl = peerLook(r.peer.status)
-        const key = `peer:${r.peer.id}`
-        const peerTask = peerTasks[r.peer.id]
-        const doing = doingOf({ kind: 'session', state: peerState(r.peer.status), now: allNow[key] ?? EMPTY_NOW, ...(peerTask === undefined ? {} : { task: peerTask }) }) // R122・R130
-        return [
-          {
-            id: key,
-            mark: pl.isSpinning ? { kind: 'spin' } : { kind: 'text', text: pl.mark, color: pl.color },
-            label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
-            kind: 'session',
-            title: r.peer.title === '' ? r.peer.id : r.peer.title,
-            doing,
-            ...(r.peer.status === 'working' || r.peer.status === 'blocked' ? { badge: doing.phase } : {}), // R129
-            ...(r.peer.status === 'working' ? { calls: callTimes.get(key) ?? [] } : {}), // R132: 稼働中だけ鼓動させる（返事待ちは打たない）
-            word: pl.word,
-            detail: Object.values(peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[key] ?? null) ?? {})
-              .filter(x => x !== null)
-              .join(' · '),
-            isDim: !pl.isSpinning && r.peer.status !== 'blocked', // R113: 止まったものは dim
-            since: r.peer.since, // R106: 稼働中になったのを見つけた時刻（R52 の経過の起点）
-            touches: allTouches[key] ?? [],
-          },
-        ]
-      }
-      if (r.depth === 0) return []
-      const mark = r.mark
-      const desc = descOf(r.label)
-      // R130: 動いているサブエージェントは、起動時の説明をタスクの代わりにする
-      const doing = doingOf({ kind: 'agent', state: mark === '' ? 'running' : mark === '✓' ? 'done' : 'failed', now: allNow[r.id] ?? EMPTY_NOW, desc, ...(mark === '' ? { task: desc } : {}) }) // R122
+  // ---- 地図（R60〜R75） ----
+  // R60: 木（ツリー）と地図（グラフ）のボタンを並べ、出している方を強調する。キー m はもう一方に付け、押すたびに入れ替わるようにする
+  const viewButton = (id: PaneView, label: string) => (
+    <Button
+      key={`view:${id}`}
+      {...(id === shownView ? { variant: 'primary' as const } : { dimColor: true, hotkey: 'm' })}
+      onPress={async () => void (await update($, paneView, () => id))}
+    >
+      {label}
+    </Button>
+  )
+  const viewToggle = (
+    <Box flexDirection="row" gap={1}>
+      {viewButton('tree', 'ツリー')}
+      {viewButton('map', 'グラフ')}
+    </Box>
+  )
+  const startedTurn = await read($, turnAt)
+  const allNow = await read($, nowOf)
+  const mainTask = view.list.find(t => t.status === 'in_progress')?.subject
+  const mainDoing = doingOf({ kind: 'main', state: startedTurn !== null ? 'running' : 'idle', now: allNow[MAIN] ?? EMPTY_NOW, ...(mainTask === undefined ? {} : { task: mainTask }) }) // R122・R130
+  const mainNode: MapNode = {
+    id: MAIN,
+    mark: { kind: 'text', text: '●', color: 'claude' },
+    label: 'main',
+    kind: 'main',
+    title: 'このセッション',
+    doing: mainDoing,
+    ...(startedTurn === null ? {} : { badge: mainDoing.phase, calls: callTimes.get(MAIN) ?? [] }), // R129・R132
+    word: startedTurn !== null ? '稼働中' : '入力待ち',
+    detail: rows[0]?.tool ?? '',
+    isRunning: startedTurn !== null,
+    ...(startedTurn === null ? {} : { since: startedTurn }),
+    touches: allTouches[MAIN] ?? [],
+  }
+  const otherNodes: MapNode[] = withPeers(rows, subs).flatMap((r): MapNode[] => {
+    if ('peer' in r) {
+      const pl = peerLook(r.peer.status)
+      const key = `peer:${r.peer.id}`
+      const peerTask = peerTasks[r.peer.id]
+      const doing = doingOf({ kind: 'session', state: peerState(r.peer.status), now: allNow[key] ?? EMPTY_NOW, ...(peerTask === undefined ? {} : { task: peerTask }) }) // R122・R130
       return [
         {
-          id: r.id,
-          mark: mark === '' ? { kind: 'spin' } : { kind: 'text', text: mark, color: mark === '✓' ? 'success' : 'error' },
-          label: r.label,
-          kind: 'agent',
-          type: r.label.split(' ')[0] ?? '',
+          id: key,
+          mark: pl.isSpinning ? { kind: 'spin' } : { kind: 'text', text: pl.mark, color: pl.color },
+          label: `セッション ${r.peer.title === '' ? r.peer.id.slice(0, 8) : r.peer.title}`,
+          kind: 'session',
+          title: r.peer.title === '' ? r.peer.id : r.peer.title,
           doing,
-          word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
-          ...(mark === '' ? { badge: doing.phase, calls: callTimes.get(r.id) ?? [] } : {}), // R129・R132
-          detail: r.tool ?? '',
-          isDim: mark === '✓', // R113: 完了は dim。失敗は error の色で出す（R69）
-          touches: allTouches[r.id] ?? [],
+          ...(r.peer.status === 'working' || r.peer.status === 'blocked' ? { badge: doing.phase } : {}), // R129
+          ...(r.peer.status === 'working' ? { calls: callTimes.get(key) ?? [] } : {}), // R132: 稼働中だけ鼓動させる（返事待ちは打たない）
+          word: pl.word,
+          detail: Object.values(peerDoing(r.peer.status, peerTasks[r.peer.id] ?? null, allTools[key] ?? null) ?? {})
+            .filter(x => x !== null)
+            .join(' · '),
+          isDim: !pl.isSpinning && r.peer.status !== 'blocked', // R113: 止まったものは dim
+          since: r.peer.since, // R106: 稼働中になったのを見つけた時刻（R52 の経過の起点）
+          touches: allTouches[key] ?? [],
         },
       ]
-    })
-    // R79: 置き場は初めて見えた順で当て、木の並びが入れ替わっても動かさない
-    mapSlots = assignSlots(
-      mapSlots,
-      otherNodes.slice(0, MAX_MAP_AGENTS).map(n => n.id),
+    }
+    if (r.depth === 0) return []
+    const mark = r.mark
+    const desc = descOf(r.label)
+    // R130: 動いているサブエージェントは、起動時の説明をタスクの代わりにする
+    const doing = doingOf({ kind: 'agent', state: mark === '' ? 'running' : mark === '✓' ? 'done' : 'failed', now: allNow[r.id] ?? EMPTY_NOW, desc, ...(mark === '' ? { task: desc } : {}) }) // R122
+    return [
+      {
+        id: r.id,
+        mark: mark === '' ? { kind: 'spin' } : { kind: 'text', text: mark, color: mark === '✓' ? 'success' : 'error' },
+        label: r.label,
+        kind: 'agent',
+        type: r.label.split(' ')[0] ?? '',
+        doing,
+        word: mark === '' ? '稼働中' : mark === '✓' ? '完了' : '失敗',
+        ...(mark === '' ? { badge: doing.phase, calls: callTimes.get(r.id) ?? [] } : {}), // R129・R132
+        detail: r.tool ?? '',
+        isDim: mark === '✓', // R113: 完了は dim。失敗は error の色で出す（R69）
+        touches: allTouches[r.id] ?? [],
+      },
+    ]
+  })
+  // R79: 置き場は初めて見えた順で当て、木の並びが入れ替わっても動かさない
+  mapSlots = assignSlots(
+    mapSlots,
+    otherNodes.slice(0, MAX_MAP_AGENTS).map(n => n.id),
+  )
+  // R68〜R73・R103〜R119: 点字の図は Client 1 つが描き、選択とマウスを受ける。Client の無い画面はファイルごとの 1 行（R74）
+  const partOf = (p: Part, j: number) =>
+    p.kind === 'spin' ? (
+      spinner(p.key)
+    ) : (
+      <Text key={`t${j}`} color={p.color} dimColor={p.isDim}>
+        {p.text}
+      </Text>
     )
-    // R68〜R73・R103〜R119: 点字の図は Client 1 つが描き、選択とマウスを受ける。Client の無い画面はファイルごとの 1 行（R74）
-    const partOf = (p: Part, j: number) =>
-      p.kind === 'spin' ? (
-        spinner(p.key)
-      ) : (
-        <Text key={`t${j}`} color={p.color} dimColor={p.isDim}>
-          {p.text}
-        </Text>
-      )
-    const mapBody =
-      Client !== null ? (
-        <Client
-          key="graph"
-          module="./graph.tsx"
-          props={buildScene(
-            mainNode,
-            otherNodes,
-            inner,
-            now,
-            mapSlots,
-            state.kind === 'files' ? { root: state.root, files: state.files } : null,
-            // R104: 流し続ける点のコマは、描いた時刻のコマから数える
-            Math.floor(now / TRUNK_MS),
-          )}
-        />
-      ) : (
-        <Box flexDirection="column">
-          {drawList(mainNode, otherNodes, inner).map((parts, i) => (
-            <Box flexDirection="row" key={`map:${i}`}>
-              {parts.map(partOf)}
-            </Box>
-          ))}
-        </Box>
-      )
-
-    const others = rows.length - 1 + subs.length
-    // ---- 欄の切り替え（R85〜R87・R90）: 選んだ欄のボタンを強調し、ほかは控えめにする ----
-    const tabButton = (id: PaneTab, hotkey: string, label: string) => (
-      <Button
-        key={`tab:${id}`}
-        hotkey={hotkey}
-        {...(id === shownTab ? { variant: 'primary' as const } : { dimColor: true })}
-        onPress={async () => {
-          await update($, tab, () => id) // R86
-          if (id === 'diff') refreshPatch($) // R92: 中身は差分の欄を出している間だけ取る
-        }}
-      >
-        {label}
-      </Button>
-    )
-    const tabs = (
-      <Box flexDirection="row" gap={1} key="tabs">
-        {tabButton('tasks', 't', view.total === 0 ? 'タスク' : `タスク ${view.done}/${view.total}`)}
-        {tabButton('agents', 'a', `エージェント ${others} 体`)}
-        {tabButton('diff', 'd', state.kind === 'files' ? `差分 ${state.files.length} 件` : '差分')}
+  const mapBody =
+    Client !== null ? (
+      <Client
+        key="graph"
+        module="./graph.tsx"
+        props={buildScene(
+          mainNode,
+          otherNodes,
+          inner,
+          now,
+          mapSlots,
+          state.kind === 'files' ? { root: state.root, files: state.files } : null,
+          // R104: 流し続ける点のコマは、描いた時刻のコマから数える
+          Math.floor(now / TRUNK_MS),
+        )}
+      />
+    ) : (
+      <Box flexDirection="column">
+        {drawList(mainNode, otherNodes, inner).map((parts, i) => (
+          <Box flexDirection="row" key={`map:${i}`}>
+            {parts.map(partOf)}
+          </Box>
+        ))}
       </Box>
     )
-    const selected =
-      shownTab === 'tasks'
-        ? card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody, taskList)
-        : shownTab === 'diff'
-          ? card('差分', toggle, diffBody, diffScroll)
-          : card(
-              'エージェント',
-              <Box flexDirection="row">
-                {viewToggle}
-                <Text dimColor>{` ${others} 体`}</Text>
-              </Box>,
-              null,
-              shownView === 'map' ? mapBody : agentBody,
-              // R121: キーとクリックを受けるのは Client だけなので、Client のある画面でだけ操作のヒントを出す
-              shownView === 'map' && Client !== null ? (
-                <Text key="hint" dimColor>
-                  {fit(MAP_HINT, inner)}
-                </Text>
-              ) : null,
-            )
+
+  const others = rows.length - 1 + subs.length
+  // ---- 欄の切り替え（R85〜R87・R90）: 選んだ欄のボタンを強調し、ほかは控えめにする ----
+  const tabButton = (id: PaneTab, hotkey: string, label: string) => (
+    <Button
+      key={`tab:${id}`}
+      hotkey={hotkey}
+      {...(id === shownTab ? { variant: 'primary' as const } : { dimColor: true })}
+      onPress={async () => {
+        await update($, tab, () => id) // R86
+        if (id === 'diff') refreshPatch($) // R92: 中身は差分の欄を出している間だけ取る
+      }}
+    >
+      {label}
+    </Button>
+  )
+  const tabs = (
+    <Box flexDirection="row" gap={1} key="tabs">
+      {tabButton('tasks', 't', view.total === 0 ? 'タスク' : `タスク ${view.done}/${view.total}`)}
+      {tabButton('agents', 'a', `エージェント ${others} 体`)}
+      {tabButton('diff', 'd', state.kind === 'files' ? `差分 ${state.files.length} 件` : '差分')}
+    </Box>
+  )
+  const selected =
+    shownTab === 'tasks'
+      ? card('タスク', view.total === 0 ? null : <Text dimColor>{`${view.done}/${view.total}`}</Text>, taskBody, taskList)
+      : shownTab === 'diff'
+        ? card('差分', toggle, diffBody, diffScroll)
+        : card(
+            'エージェント',
+            <Box flexDirection="row">
+              {viewToggle}
+              <Text dimColor>{` ${others} 体`}</Text>
+            </Box>,
+            null,
+            shownView === 'map' ? mapBody : agentBody,
+            // R121: キーとクリックを受けるのは Client だけなので、Client のある画面でだけ操作のヒントを出す
+            shownView === 'map' && Client !== null ? (
+              <Text key="hint" dimColor>
+                {fit(MAP_HINT, inner)}
+              </Text>
+            ) : null,
+          )
+  // R154: 帯では会話の行数を減らさないよう、状況の欄を枠で囲まず、ボタンの行の右端に置く
+  if (isBand)
     return (
       <Box flexDirection="column">
-        {card('状況', <Text dimColor>{costText(used.usd)}</Text>, statusBody)}
-        {tabs}
+        <Box flexDirection="row" justifyContent="space-between">
+          {tabs}
+          <Box flexDirection="row" gap={1}>
+            {statusBody}
+            <Text dimColor>{costText(used.usd)}</Text>
+          </Box>
+        </Box>
         {selected}
       </Box>
     )
-  })
+  return (
+    <Box flexDirection="column">
+      {card('状況', <Text dimColor>{costText(used.usd)}</Text>, statusBody)}
+      {tabs}
+      {selected}
+    </Box>
+  )
 }
 
-async function openPane($: EngineInterface) {
+/** R155: 帯が低くて欄が入らないときの 1 行。返事待ち・作業中のタスク・件数・費用 */
+async function drawLine($: EngineInterface, e: RenderInput<'AbovePrompt'>, bodyColumns: number) {
+  const { Box, Text } = $.ui.resolve(e)
+  const view = taskView(await read($, tasks))
+  const subs = await read($, peers)
+  const others = tree(await read($, agents), await read($, tools), await read($, hidden)).length - 1 + subs.length
+  const state = await read($, diff)
+  const asking = subs.filter(isAsking).length
+  const current = view.list.find(t => t.status === 'in_progress')
+  const alert = asking > 0 ? `◆ サブ ${asking} 件 返事待ち · ` : ''
+  const rest = [
+    ...(view.total === 0 ? [] : [`タスク ${view.done}/${view.total}`]),
+    `エージェント ${others} 体`,
+    ...(state.kind === 'files' ? [`差分 ${state.files.length} 件`] : []),
+    costText((await read($, usage)).usd),
+    ...(current === undefined ? [] : [current.subject]), // 長い件名で件数が切れないよう最後に置く
+  ].join(' · ')
+  return (
+    <Box flexDirection="row">
+      {alert === '' ? null : <Text color="permission">{alert}</Text>}
+      <Text dimColor>{fit(rest, Math.max(4, bodyColumns - cellsOf(alert)))}</Text>
+    </Box>
+  )
+}
+
+/** 出し始める。どこに描くかは、描画のフックか /work が決める */
+async function show($: EngineInterface) {
+  wantedSeat = null
+  await update($, seat, () => null)
   await update($, isOpen, () => true)
-  void $.ui.open({ id: PANE, title: TITLE })
   startPolling($)
   refreshDiff($)
 }
 
+/**
+ * 席を移す（R153）。エンジンのペインを開くのは dock のときだけで、帯へ移るときは閉じる。
+ * 出したまま移るので isOpen と読み取りは変えない
+ */
+function moveTo($: EngineInterface, to: Seat) {
+  wantedSeat = to
+  if (isMoving) return
+  isMoving = true
+  void settle($)
+    .catch(() => undefined) // 失敗しても、次の読み取り（2 秒ごと）でまた移す（R158）
+    .finally(() => {
+      isMoving = false
+    })
+}
+
+/** 描画のフックから席を移す。描画の処理中は $.state に書けない（エンジンが拒む）ので、終わってから移す */
+function moveAfterDraw($: EngineInterface, to: Seat) {
+  $.clock.after(0, () => moveTo($, to))
+}
+
+/**
+ * 記録（seat）とエンジンのペインを、移りたい席に合わせる。先に記録を書く: 開閉するとすぐ描画が始まり、
+ * その間の記録はエンジンが拒むため（帯へ移るときに実機で起きた）
+ */
+async function settle($: EngineInterface) {
+  while (wantedSeat !== null) {
+    if (!(await read($, isOpen))) {
+      // 移す前や移している間に /work で閉じられた
+      wantedSeat = null
+      if (isPaneOpen) await $.ui.close({ id: PANE })
+      isPaneOpen = false
+      return
+    }
+    const to: Seat = wantedSeat
+    const isSeated = (await read($, seat)) === to
+    if (isSeated && isPaneOpen === (to === 'dock')) return
+    if (!isSeated) await update($, seat, () => to)
+    if (to === 'band') await $.ui.close({ id: PANE })
+    else await $.ui.open({ id: PANE, title: TITLE })
+    isPaneOpen = to === 'dock'
+  }
+}
+
 async function closed($: EngineInterface) {
+  wantedSeat = null
+  isPaneOpen = false
   await update($, isOpen, () => false)
+  await update($, seat, () => null)
   polling?.cancel()
   polling = null
 }
@@ -747,6 +871,7 @@ function startPolling($: EngineInterface) {
   polling?.cancel()
   primed = false
   const poll = () => {
+    if (wantedSeat !== null) moveTo($, wantedSeat) // R158
     once('agents', () => pollAgents($))
     once('usage', () => pollUsage($))
     once('peers', () => pollPeers($))

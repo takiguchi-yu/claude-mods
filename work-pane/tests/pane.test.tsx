@@ -45,6 +45,8 @@ type World = {
   isStrict: boolean
   opened: number
   closed: number
+  /** ペインを閉じる操作を失敗させるか */
+  isCloseBroken: boolean
   agentLists: number
   diffs: { base: string; paths?: readonly string[]; isStatOnly?: boolean }[]
   /** ファイルごとの中身（vcs.diff を isStatOnly: false で呼ばれたときに返す） */
@@ -68,6 +70,7 @@ function engine(on: On): World {
     isStrict: false,
     opened: 0,
     closed: 0,
+    isCloseBroken: false,
     agentLists: 0,
     diffs: [],
     patches: {},
@@ -80,7 +83,8 @@ function engine(on: On): World {
     world.opened += 1
     return { value: { isPlaced: true } }
   })
-  on('ui.close', () => {
+  on('ui.close', (_, e) => {
+    if (world.isCloseBroken) throw new Error('busy')
     world.closed += 1
     return { value: undefined }
   })
@@ -164,21 +168,185 @@ async function treeView($: Engine) {
   await ui.unmount()
 }
 
-describe('ペインの開閉', () => {
-  test('R1: セッションが始まったらペインを開く', async ($, on) => {
+type Clock = ReturnType<typeof mock.clock>
+
+/** 入力欄の上の帯を描かせ、席の移動が落ち着いてからの文字を返す。何も描かなければ空 */
+async function band($: Engine, clock: Clock, at: { columns: number; isFullscreen?: boolean; maxRows?: number; hasSurvey?: boolean; press?: string }): Promise<string[]> {
+  const site = {
+    plugin: 'work-pane',
+    component: 'AbovePrompt',
+    requestId: 'band',
+    surface: 'terminal',
+    viewport: { columns: at.columns, rows: 79, isFullscreen: at.isFullscreen ?? true },
+    props: {
+      hasSurvey: at.hasSurvey ?? false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: at.maxRows ?? 33,
+      bodyColumns: at.columns - 5,
+      scroll: { offset: 0, bodyRows: 33 },
+      view: {},
+    },
+  } as const
+  const ui = await $.ui.mount(site as never)
+  await clock.settle()
+  if (at.press !== undefined) await ui.press({ key: at.press })
+  const all = await ui.findAll({ type: 'Text' })
+  await ui.unmount()
+  return all.map(t => t.text)
+}
+
+/** 右のペインを、会話の幅 conversation・中身の幅 body で描かせる */
+async function dock($: Engine, clock: Clock, conversation: number, body: number) {
+  const ui = await $.ui.mount({
+    ...PANE,
+    surface: 'terminal',
+    viewport: { columns: conversation, rows: 79, isFullscreen: true },
+    props: { ...PANE.props, bodyColumns: body },
+  })
+  await clock.settle()
+  await ui.unmount()
+}
+
+describe('出す場所', () => {
+  test('R151: 全画面で 160 桁未満なら帯、160 桁以上ならペイン（T1・T2）', async ($, on) => {
     const world = engine(on)
-    mock.clock(on)
+    const clock = mock.clock(on)
     await start($)
+    expect((await band($, clock, { columns: 159 })).join()).toContain('エージェント')
+    expect(world.opened).toBe(0)
+    expect(await band($, clock, { columns: 160 })).toEqual([])
+    expect(world.opened).toBe(1)
+  })
+
+  test('R151: 全画面でない端末は、狭くてもペイン（T3）', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    expect(await band($, clock, { columns: 120, isFullscreen: false })).toEqual([])
+    expect(world.opened).toBe(1)
+  })
+
+  test('R152: 右のペインで会話が 160 桁未満に縮んでも、全幅が広ければ移らない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 200 })
+    await dock($, clock, 118, 81) // 全幅 200
+    expect(await band($, clock, { columns: 118 })).toEqual([])
+    expect([world.opened, world.closed]).toEqual([1, 0])
+  })
+
+  test('R152: 右にいる間は、足し戻した全幅が境目より 4 桁狭くなるまで移らない（境目で往復しない）', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 160 })
+    await dock($, clock, 98, 60) // 足し戻すと 159
+    await dock($, clock, 95, 60) // 156
+    expect(world.closed).toBe(0)
+    await dock($, clock, 94, 60) // 155
+    expect(world.closed).toBe(1)
+  })
+
+  test('R153・R154: 帯のボタンで欄を切り替えられる', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 139 })
+    expect(await band($, clock, { columns: 139, press: 'tab:tasks' })).toContain('タスク一覧なし')
+  })
+
+  test('R2・R153: 狭くなったら帯へ、広がったら右へ移り、読み取りは続く。帯でも /work で閉じる', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 282 })
+    await dock($, clock, 77, 61) // 全幅 139
+    expect(world.closed).toBe(1)
+    expect((await band($, clock, { columns: 139 })).join()).toContain('エージェント')
+    const lists = world.agentLists
+    await clock.advance(4000)
+    expect(world.agentLists).toBeGreaterThan(lists)
+    expect(await band($, clock, { columns: 282 })).toEqual([])
+    expect(world.opened).toBe(2)
+    await dock($, clock, 77, 61)
+    await $.command.run(WORK)
+    expect(await band($, clock, { columns: 139 })).toEqual([])
+  })
+
+  test('R154: 帯では状況の欄を出さず、費用をボタンの行に置く', async ($, on) => {
+    const world = engine(on)
+    world.usage = { cost: { usd: 4.12 }, context: { window: 200000 } }
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 139 }) // 使用量は最初の描画のあとに読み終わる
+    const shown = await band($, clock, { columns: 139 })
+    expect(shown).not.toContain('状況')
+    expect(shown).toContain('$4.12')
+  })
+
+  test('R155: 帯が 20 行未満なら 1 行にする', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    expect(await band($, clock, { columns: 139, maxRows: 19 })).toHaveLength(1)
+    expect((await band($, clock, { columns: 139, maxRows: 20 })).length).toBeGreaterThan(1)
+  })
+
+  test('R156: /work で閉じたら、幅が変わっても出さない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 282 })
+    await $.command.run(WORK)
+    expect(await band($, clock, { columns: 139 })).toEqual([])
+    expect(await band($, clock, { columns: 282 })).toEqual([])
+    expect(world.opened).toBe(1)
+  })
+
+  test('R157: アンケートが出ている間は帯に出さない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 139 })
+    expect(await band($, clock, { columns: 139, hasSurvey: true })).toEqual([])
+  })
+
+  test('R158: 閉じるのに失敗したら、次の読み取りでもう一度移す', async ($, on) => {
+    const world = engine(on)
+    world.isCloseBroken = true
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 282 })
+    await dock($, clock, 77, 61)
+    expect(world.closed).toBe(0)
+    world.isCloseBroken = false
+    await clock.advance(2000)
+    await clock.settle()
+    expect(world.closed).toBe(1)
+    expect((await band($, clock, { columns: 139 })).join()).toContain('エージェント')
+  })
+})
+
+describe('ペインの開閉', () => {
+  test('R1: セッションが始まったら、最初の描画でペインを開く', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 282 })
     expect(world.opened).toBe(1)
   })
 
   test('R2: /work で開いていれば閉じ、閉じていれば開く', async ($, on) => {
     const world = engine(on)
-    mock.clock(on)
+    const clock = mock.clock(on)
     await start($)
+    await band($, clock, { columns: 282 })
     await $.command.run(WORK)
     expect(world.closed).toBe(1)
     await $.command.run(WORK)
+    await clock.settle()
     expect(world.opened).toBe(2)
   })
 
