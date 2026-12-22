@@ -9,19 +9,19 @@
 // ときどき仲間が本体のあとを一列についていく（lineUp。.scratch/parade/spec.md）。
 // 本体がひとりのときは、ときどきひとり遊び（波乗り・蝶々）をする（startPlay・playStep。.scratch/play/spec.md）。
 // 本体は作業中にたまにふわっと消えて、飾りを付けて現れ直し、数秒したらまた消えて、飾りなしで現れ直す（beginSwap・outfitSwapStep。.scratch/outfit-fade/spec.md）。
-// テストが通ると紙吹雪を降らせ（celebrate。.scratch/cheer/spec.md）、会話の圧縮の間はぺしゃんこになる（squeeze・unsqueeze。.scratch/squash/spec.md）。
+// テストが通ると紙吹雪を降らせ（celebrate）、タスクが終わると跳ねて紙吹雪を降らせる（rejoice。どちらも .scratch/cheer/spec.md）。会話の圧縮の間はぺしゃんこになる（squeeze・unsqueeze。.scratch/squash/spec.md）。
 // 先頭は常に本体（MAIN）。本体は消えても顔ぶれに残り、次に作業が始まると同じ場所に戻る。
 // Claude Code の API は知らない。
 
 import { FRIENDS, type MascotId, MASCOTS } from './mascots'
 import { begin, type Heading, type Parade, record, slot } from './parade'
 import { appear, elapse, fadeOut, GONE, look, type Presence, retreat } from './presence'
-import { decay, grab, type Grip, PROP_FRAMES, propFor, type PropId, reach, relax } from './props'
+import { ACT_FRAMES, decay, grab, type Grip, PROP_FRAMES, propFor, type PropId, reach, relax, SWAP_FRAMES } from './props'
 import { type Actor, type Emote, emoteReach, ORANGE } from './sprite'
 import { catchWave, ebb, fadeOf, recede, surge, SURF_PACE } from './surf'
 import { flutter, GAP, launch, scare, WIDTH as BUTTERFLY_WIDTH } from './butterfly'
 import { type Play, PLAY_CHANCE, type PlayKind, playable } from './play'
-import { CHEER_FRAMES } from './cheer'
+import { CHEER_FRAMES, HOP_FRAMES, hopLift } from './cheer'
 import { liftOf, PRESSED, settle, type Squash, unpress } from './squash'
 import { chooseOutfit, OUTFIT_CHANCE, OUTFIT_HOLD, type OutfitId } from './outfits'
 import { poseOf, start, step, type Wanderer } from './wander'
@@ -54,6 +54,8 @@ export type Member = {
   readonly play: Play | null
   /** 紙吹雪の残りコマ数。0 なら降っていない（.scratch/cheer/spec.md） */
   readonly cheer: number
+  /** 跳ねる残りコマ数。0 なら跳ねていない（.scratch/cheer/spec.md の R8） */
+  readonly hop: number
   /** 会話の圧縮で押しつぶされている・戻っている。null ならふつう（.scratch/squash/spec.md） */
   readonly squash: Squash | null
   /** いま付けている飾り。飾りなしは null。本体だけが付け、仲間は常に null（.scratch/outfits/spec.md の R4） */
@@ -115,7 +117,7 @@ export type OutfitSwap = { readonly to: OutfitId | null; readonly hold: number }
 export type Crew = readonly Member[]
 
 export const assemble = (): Crew => [
-  { id: MAIN, mascot: 'clawd', color: ORANGE, wanderer: start(), presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, squash: null, outfit: null, wear: 0, outfitSwap: null },
+  { id: MAIN, mascot: 'clawd', color: ORANGE, wanderer: start(), presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, hop: 0, squash: null, outfit: null, wear: 0, outfitSwap: null },
 ]
 
 /** 消えかけも含めて、いまいるサブエージェントの数 */
@@ -205,7 +207,7 @@ export function sync(
     usedMascots.add(mascot)
     usedColors.add(color)
     const x = Math.floor(random() * (roomFor(mascot, canvas) + 1))
-    added.push(shown({ id, mascot, color, wanderer: { ...start(), x }, presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, squash: null, outfit: null, wear: 0, outfitSwap: null }))
+    added.push(shown({ id, mascot, color, wanderer: { ...start(), x }, presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, hop: 0, squash: null, outfit: null, wear: 0, outfitSwap: null }))
   }
   // parade-rejoin の R8: 行列の間に来た仲間は、最後尾に続く歩けない仲間より前に入れる
   let at = kept.length
@@ -255,6 +257,7 @@ export function advance(crew: Crew, canvas: number, random: () => number, timing
       prop: presence.kind === 'gone' ? null : decay(m.prop),
       busy: presence.kind === 'gone' ? 0 : m.busy,
       cheer: Math.max(0, m.cheer - 1),
+      hop: Math.max(0, m.hop - 1),
       // squash の R5: 引っ込められたら（跳ねる・消えかけ）押しつぶしをやめる。消えきっている・現れかけの間は続け、戻りを 1 コマ進める
       squash: presence.kind === 'leaping' || presence.kind === 'leaving' ? null : settle(m.squash),
     }
@@ -589,14 +592,17 @@ function actorOf(m: Member, timing: Timing): Actor {
   if (fading === null) {
     const pose = poseOf(m.wanderer)
     const facing = m.wanderer.facing
-    // squash の R3: 戻っている間は浮きを 1・1・0・1・0 にする（ぽよん）
-    const lift = liftOf(m.squash)
+    // squash の R3: 戻っている間は浮きを 1・1・0・1・0 にする（ぽよん）。
+    // cheer の R8・R9: タスクが終わったら跳ねる。浮くと飾りの白を描けず点滅するので、飾りを付けている間は跳ねない
+    const lift = Math.max(liftOf(m.squash), m.outfit === null ? hopLift(m.hop) : 0)
     const spring = lift > 0 ? { lift } : {}
     if (m.prop === null) return { ...base, facing, pose, ...spring }
-    // props の T4: 向いている側に道具を持つ。ハンマーは脚のコマに合わせて上下する（R5・R6）
+    // props の T4: 向いている側に道具を持つ（R5）。動いている間は動きのコマを見せ（R28）、
+    // 止まっているハンマーは脚のコマに合わせて上下する（R6）
     const side = facing === 'left' ? ('left' as const) : ('right' as const)
-    const raised = m.prop.kind === 'hammer' && pose === 'stepB'
-    return { ...base, facing, pose, ...spring, prop: { kind: m.prop.kind, side, raised } }
+    const { kind, swing } = m.prop
+    const prop = swing === null ? { kind, side, raised: kind === 'hammer' && pose === 'stepB' } : { kind, side, raised: false, beat: swing.age }
+    return { ...base, facing, pose, ...spring, prop }
   }
   return { ...base, facing: 'front' as const, pose: 'stand' as const, ...fading }
 }
@@ -604,6 +610,13 @@ function actorOf(m: Member, timing: Timing): Actor {
 /** id の 1 体のテストが通った（cheer の R1）。紙吹雪を CHEER_FRAMES 降らせる。いない id・消えきっている 1 体では何もしない */
 export const celebrate = (crew: Crew, id: string): Crew =>
   crew.map(m => (m.id !== id || m.presence.kind === 'gone' ? m : { ...m, cheer: CHEER_FRAMES }))
+
+/**
+ * タスクが終わった（cheer の R6・R7）。id の 1 体、id が null なら全員が、跳ねて紙吹雪を降らせる。居眠りしていれば起きる。
+ * いない id・消えきっている 1 体では何もしない
+ */
+export const rejoice = (crew: Crew, id: string | null): Crew =>
+  crew.map(m => ((id !== null && m.id !== id) || m.presence.kind === 'gone' ? m : { ...m, cheer: CHEER_FRAMES, hop: HOP_FRAMES, idle: 0 }))
 
 /**
  * id の 1 体のループで会話の圧縮が始まった（squash の R1・S1・S5・S9）。押しつぶす。
@@ -671,3 +684,17 @@ function regrip(crew: Crew, id: string, kind: PropId | null, change: (grip: Grip
   if (kind === null) return crew
   return crew.map(m => (m.id !== id || m.presence.kind === 'gone' ? m : { ...m, idle: 0, prop: change(m.prop, kind) }))
 }
+
+/** 演目で道具を動かすコマ数（3 秒。1.5 秒の動きを 2 回見せる。.scratch/tricks/spec.md の T1） */
+const FLOURISH_FRAMES = ACT_FRAMES * 2
+
+/** 本体に道具 `kind` を使ってみせさせられるか: 歩けて、遊び中・飾りの入れ替え中でなく、すぐその道具に持ち替えられる（tricks の T1） */
+export function canFlourish(crew: Crew, kind: PropId, timing: Timing = DEFAULT_TIMING): boolean {
+  const main = crew[0]
+  if (main === undefined || !canWalk(main, timing) || main.play !== null || main.outfitSwap !== null) return false
+  return main.prop === null || main.prop.kind === kind || main.prop.held >= SWAP_FRAMES
+}
+
+/** 本体に道具 `kind` を持たせて、FLOURISH_FRAMES コマ動かす（tricks の T1）。使っている呼び出しの数は変えない */
+export const flourish = (crew: Crew, kind: PropId, timing: Timing = DEFAULT_TIMING): Crew =>
+  crew.map(m => (m.id !== MAIN ? m : { ...m, prop: relax(grab(m.prop, kind, timing.propFrames, FLOURISH_FRAMES), kind, timing.propFrames) }))

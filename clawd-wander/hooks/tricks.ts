@@ -1,4 +1,4 @@
-// /clawd <演目> で、波乗り・蝶々・飾り・紙吹雪・驚き・居眠り・ぺしゃんこを、偶然を待たずにその場で演じさせる。
+// /clawd <演目> で、波乗り・蝶々・飾り・紙吹雪・驚き・居眠り・ぺしゃんこ・道具の動き・タスクが終わった喜びを、偶然を待たずにその場で演じさせる。
 // 「出番」は 待つ → 演じる → お辞儀 の 3 つの状態で、タイマーの 1 コマごとに perform で進める。
 // 演目ごとの始め方・続いている間・HOLD 後の後始末は ACTS（デシジョンテーブル T1）が持つ。
 // 出番の間は作業中でなくても本体を出す（それを決めるのは register.ts）。
@@ -7,15 +7,18 @@
 import {
   beginPlay,
   canDress,
+  canFlourish,
   canPlay,
   celebrate,
   type Crew,
   DEFAULT_TIMING,
   dress,
+  flourish,
   MAIN,
   type Member,
   nap,
   poke,
+  rejoice,
   squeeze,
   type Timing,
   unsqueeze,
@@ -23,8 +26,12 @@ import {
 import { MASCOTS } from './mascots'
 import type { OutfitId } from './outfits'
 import { playable } from './play'
+import type { PropId } from './props'
 
-export const TRICKS = ['surf', 'butterfly', 'crown', 'shades', 'headphones', 'bird', 'confetti', 'startle', 'doze', 'squash'] as const
+export const TRICKS = [
+  'surf', 'butterfly', 'crown', 'shades', 'headphones', 'bird', 'confetti', 'startle', 'doze', 'squash',
+  'hammer', 'magnifier', 'pencil', 'flag', 'hourglass', 'flask', 'cheer',
+] as const
 export type TrickId = (typeof TRICKS)[number]
 
 /** 始められるまで待つコマ数（R1・R6。10 秒） */
@@ -67,6 +74,13 @@ const outfit = (to: OutfitId): Act => ({
   finish: null,
 })
 
+const tool = (kind: PropId): Act => ({
+  ready: (crew, _canvas, timing) => canFlourish(crew, kind, timing),
+  start: (crew, _canvas, _random, timing) => flourish(crew, kind, timing),
+  running: main => main.prop?.kind === kind && main.prop.swing !== null,
+  finish: null,
+})
+
 const ACTS: Readonly<Record<TrickId, Act>> = {
   surf: play('surf'),
   butterfly: play('butterfly'),
@@ -88,6 +102,13 @@ const ACTS: Readonly<Record<TrickId, Act>> = {
     running: main => main.squash !== null,
     finish: crew => unsqueeze(crew, MAIN),
   },
+  hammer: tool('hammer'),
+  magnifier: tool('magnifier'),
+  pencil: tool('pencil'),
+  flag: tool('flag'),
+  hourglass: tool('hourglass'),
+  flask: tool('flask'),
+  cheer: { ready: isHere, start: crew => rejoice(crew, null), running: main => main.cheer > 0, finish: null },
 }
 
 /** `/clawd` の引数から演目を決める（R2・R3）。空なら乱数で 1 つ選び、知らない名前なら null */

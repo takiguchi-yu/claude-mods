@@ -14,9 +14,11 @@ import {
   DEFAULT_TIMING,
   disengage,
   beginSwap,
+  canFlourish,
   dress,
   DOZE_FRAMES,
   engage,
+  flourish,
   isVisible,
   join,
   lineUp,
@@ -26,6 +28,7 @@ import {
   nap,
   PARADE_CHANCE,
   poke,
+  rejoice,
   release,
   setMain,
   STARTLE_FRAMES,
@@ -38,7 +41,9 @@ import {
   wield,
 } from '../hooks/crew'
 import { begin, record, slot, TRAIL } from '../hooks/parade'
-import { decay, grab, PROP_FRAMES, PROP_GAP, propBitmap, propFor, propPixels, reach, relax, runsTests, SWAP_FRAMES } from '../hooks/props'
+import { ACT_FRAMES, decay, grab, type Grip, PROP_COLORS, PROP_FRAMES, PROP_GAP, propBitmap, propFor, type PropId, propPixels, reach, relax, runsTests, spanOf, SWAP_FRAMES } from '../hooks/props'
+import { MOTIONS } from '../hooks/motions'
+import { follow, newsOf, type TaskNews } from '../hooks/tasks'
 import { FRIENDS, MASCOT_HEIGHT, type MascotId, MASCOTS } from '../hooks/mascots'
 import { appear, elapse, fadeOut, FADE_FRAMES, GONE, HERE, LEAP_FRAMES, retreat } from '../hooks/presence'
 import { type Actor, BANG_COLOR, ORANGE, paint, SPRITE_ROWS } from '../hooks/sprite'
@@ -46,7 +51,7 @@ import { poseOf, setOff, start, step, type Wanderer } from '../hooks/wander'
 import { EBB_FRAMES, MIN_RIDE, SURF_PACE, surfPixels, SWELL_FRAMES } from '../hooks/surf'
 import { PLAY_CHANCE, playable } from '../hooks/play'
 import { butterflyPixels, CHASE_MAX, CHASE_MIN, GAP, launch, MIN_CHASE, WATCH_FRAMES } from '../hooks/butterfly'
-import { CHEER_FRAMES, confettiPixels } from '../hooks/cheer'
+import { CHEER_FRAMES, confettiPixels, HOP_FRAMES, hopLift } from '../hooks/cheer'
 import { flatten, SPRING_FRAMES } from '../hooks/squash'
 import { chooseOutfit, OUTFIT_CHANCE, OUTFIT_COLOR, OUTFIT_HOLD, type OutfitId, outfitLook } from '../hooks/outfits'
 import { BOW_FRAMES, cue, HOLD_FRAMES, parseTrick, perform, PERFORM_CAP, type Show, TRICKS, WAIT_FRAMES } from '../hooks/tricks'
@@ -732,6 +737,9 @@ test('register: ツールの呼び出しが失敗すると、本体が「!」を
 
 // ---- 道具（.scratch/props/spec.md） -------------------------------------------
 
+/** 使い始め・持ち替えたばかりの動き（props の R24・R25） */
+const FRESH = { age: 0, left: ACT_FRAMES }
+
 const litCount = (lines: string[]) => pixels(lines).flat().filter(Boolean).length
 
 test('契約 propFor・R1・R2・R3・R17〜R20: ツール名（と Bash のコマンド）から道具を決める', () => {
@@ -835,12 +843,11 @@ test('R22・契約 propPixels: どの道具も道具の色で塗る', () => {
   expect(colorsOf('flask')).toEqual(new Set([FLASK_GLASS, FLASK_LIQUID]))
   expect(colorsOf('pencil')).toEqual(new Set([0xf08fa8, PENCIL_YELLOW, 0xe8b98a, 0x444444]))
   expect(colorsOf('hourglass')).toEqual(new Set([HOURGLASS_FRAME, 0xf2d27a]))
-  // 高さはどれも 6、左に持つと左右反転、行列の張り出しは 1 + 幅（旗 7・フラスコ 7・鉛筆 3・砂時計 6）
+  // 高さはどれも 6、左に持つと左右反転
   for (const [kind, width] of [['flag', 6], ['flask', 6], ['pencil', 2], ['hourglass', 5]] as const) {
     const right = propPixels(kind, 'right', owner)
     expect({ kind, size: [right.length, right[0]!.length] }).toEqual({ kind, size: [6, width] })
     expect(propPixels(kind, 'left', owner)).toEqual(right.map(row => [...row].reverse()))
-    expect(reach(grab(null, kind))).toBe(1 + width)
   }
 })
 
@@ -863,11 +870,11 @@ test('R1・R2・S1・S5・契約 wield: 呼び出し元だけが持ち、使っ�
   const held = wield(crew, 'a', 'Edit')
   release(crew, 'a', 'Edit')
   expect(JSON.stringify(crew)).toBe(snapshot) // crew を変更しない
-  expect(held[1]!.prop).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null }) // S1
+  expect(held[1]!.prop).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // S1
   expect(held[1]!.idle).toBe(0)
   expect(held[0]!.prop).toBeNull()
   // S5・S14: 持ち替えてから 1.5 秒たつまでは、今の道具のまま持ち替えを待つ（R23）
-  expect(wield(held, 'a', 'Grep')[1]!.prop).toEqual({ kind: 'hammer', using: 2, left: PROP_FRAMES, held: 0, next: 'magnifier' })
+  expect(wield(held, 'a', 'Grep')[1]!.prop).toEqual({ kind: 'hammer', using: 2, left: PROP_FRAMES, held: 0, next: 'magnifier', swing: FRESH })
 })
 
 test('R3・R10: 対応しないツールや、いない id では、始まりも終わりも何も変えない', () => {
@@ -881,53 +888,57 @@ test('R3・R10: 対応しないツールや、いない id では、始まりも
 test('R11・S2・S6・S10・契約 release: 終わると使っている数が減り（0 より下げない）、残りが 100 コマになる', () => {
   expect(PROP_FRAMES).toBe(100)
   const twice = wield(wield(hereMain(), MAIN, 'Read'), MAIN, 'Read')
-  expect(release(twice, MAIN, 'Read')[0]!.prop).toEqual({ kind: 'magnifier', using: 1, left: PROP_FRAMES, held: 0, next: null }) // S6 n ≥ 2
+  expect(release(twice, MAIN, 'Read')[0]!.prop).toEqual({ kind: 'magnifier', using: 1, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // S6 n ≥ 2
   const busy = advanceBy(wield(hereMain(), MAIN, 'Edit'), 30, 200)
   expect(busy[0]!.idle).toBeGreaterThan(0)
   const once = release(busy, MAIN, 'Edit')
-  expect(once[0]!.prop).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES, held: SWAP_FRAMES, next: null }) // S6 n = 1
+  expect(once[0]!.prop).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES, held: SWAP_FRAMES, next: null, swing: { age: 30, left: 0 } }) // S6 n = 1
   expect(once[0]!.idle).toBe(0) // 途切れも 0 に戻る
-  expect(release(hereMain(), MAIN, 'Grep')[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: PROP_FRAMES, held: 0, next: null }) // S2
+  expect(release(hereMain(), MAIN, 'Grep')[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // S2
   const lingering = advanceBy(once, 40, 200)
-  expect(release(lingering, MAIN, 'Read')[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: PROP_FRAMES, held: 0, next: null }) // S10・S16 持ち替えて数え直す
+  expect(release(lingering, MAIN, 'Read')[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // S10・S16 持ち替えて数え直す
 })
 
 test('R12・S7・S9: 使っている間は何コマ進んでも残りが減らず、余韻の途中で始まれば使用中に戻る', () => {
   const using = advanceBy(wield(hereMain(), MAIN, 'WebFetch'), PROP_FRAMES * 3, 200)
-  expect(using[0]!.prop).toEqual({ kind: 'magnifier', using: 1, left: PROP_FRAMES, held: SWAP_FRAMES, next: null }) // S7
+  expect(using[0]!.prop).toEqual({ kind: 'magnifier', using: 1, left: PROP_FRAMES, held: SWAP_FRAMES, next: null, swing: { age: PROP_FRAMES * 3, left: 0 } }) // S7
   const lingering = advanceBy(release(using, MAIN, 'WebFetch'), 60, 200)
-  expect(lingering[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: PROP_FRAMES - 60, held: SWAP_FRAMES, next: null })
-  expect(wield(lingering, MAIN, 'Edit')[0]!.prop).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null }) // S9・S16
+  expect(lingering[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: PROP_FRAMES - 60, held: SWAP_FRAMES, next: null, swing: null })
+  expect(wield(lingering, MAIN, 'Edit')[0]!.prop).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // S9・S16
 })
 
 test('R4・S3・S11: 使い終えてから 100 コマで道具をしまう', () => {
   const done = release(wield(hereMain(), MAIN, 'Read'), MAIN, 'Read')
-  expect(advanceBy(done, PROP_FRAMES - 1, 200)[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: 1, held: SWAP_FRAMES, next: null })
+  expect(advanceBy(done, PROP_FRAMES - 1, 200)[0]!.prop).toEqual({ kind: 'magnifier', using: 0, left: 1, held: SWAP_FRAMES, next: null, swing: null })
   expect(advanceBy(done, PROP_FRAMES, 200)[0]!.prop).toBeNull()
   expect(advanceBy(hereMain(), 1, 200)[0]!.prop).toBeNull() // S3
 })
 
 test('契約 grab・relax・decay・Grip: 数は 0 より下がらず、残りは使い終えてから 1 コマずつ減る', () => {
   const g = grab(null, 'hammer')
-  expect(g).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null })
-  expect(grab(g, 'magnifier')).toEqual({ kind: 'hammer', using: 2, left: PROP_FRAMES, held: 0, next: 'magnifier' })
-  expect(relax(null, 'hammer')).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES, held: 0, next: null })
-  expect(relax(relax(g, 'hammer'), 'hammer')).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES, held: 0, next: null }) // 0 より下げない
+  expect(g).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null, swing: FRESH })
+  expect(grab(g, 'magnifier')).toEqual({ kind: 'hammer', using: 2, left: PROP_FRAMES, held: 0, next: 'magnifier', swing: FRESH })
+  expect(relax(null, 'hammer')).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES, held: 0, next: null, swing: FRESH })
+  expect(relax(relax(g, 'hammer'), 'hammer')).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // 0 より下げない
   expect(grab(g, 'hammer', 30).left).toBe(30) // 残りは frames で決める（config の R2）
   expect(relax(g, 'hammer', 30).left).toBe(30)
-  expect(decay(g)).toEqual({ ...g, held: 1 }) // 使っている間は残りを減らさない
-  const lingering = { kind: 'hammer', using: 0, left: 2, held: SWAP_FRAMES, next: null } as const
+  expect(decay(g)).toEqual({ ...g, held: 1, swing: { age: 1, left: ACT_FRAMES - 1 } }) // 使っている間は残りを減らさない
+  const lingering = { kind: 'hammer', using: 0, left: 2, held: SWAP_FRAMES, next: null, swing: null } as const
   expect(decay(lingering)).toEqual({ ...lingering, left: 1 })
   expect(decay({ ...lingering, left: 1 })).toBeNull()
   expect(decay(null)).toBeNull()
-  expect(g).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null }) // 引数を変更しない
+  expect(g).toEqual({ kind: 'hammer', using: 1, left: PROP_FRAMES, held: 0, next: null, swing: FRESH }) // 引数を変更しない
 })
 
-test('契約 PROP_GAP・reach: 張り出しは、持っていなければ 0、ハンマー 6、虫めがね 7', () => {
+test('R29・契約 PROP_GAP・spanOf・reach: 張り出しは、持っていなければ 0、持っていれば 1 ＋ 動きも含めた最大の幅', () => {
   expect(PROP_GAP).toBe(1)
   expect(reach(null)).toBe(0)
-  expect(reach(grab(null, 'hammer'))).toBe(6)
-  expect(reach(relax(null, 'magnifier'))).toBe(7)
+  for (const [kind, span] of [['hammer', 8], ['magnifier', 9], ['pencil', 8], ['flag', 6], ['flask', 6], ['hourglass', 6]] as const) {
+    expect({ kind, span: spanOf(kind) }).toEqual({ kind, span })
+    // 動いていても、止まっていても同じ
+    expect(reach(grab(null, kind))).toBe(1 + span)
+    expect(reach({ ...grab(null, kind), swing: null })).toBe(1 + span)
+  }
 })
 
 test('R14・R15・S4・S8・S12: 消えきるとしまい、消えきっている 1 体には持たせない', () => {
@@ -980,8 +991,10 @@ test('R21: 向いている側で帯からはみ出すときは、反対の手に
   expect([narrow[0]![19], narrow[0]![0]]).toEqual([true, false])
 })
 
-test('R6・R7: 持ったまま歩き、ハンマーは脚のコマに合わせて上下する', () => {
-  let crew = wield(hereMain(), MAIN, 'Edit')
+test('R6・R7・R30: 持ったまま歩き、止まった絵のハンマーは脚のコマに合わせて上下し、動いている間は上下しない', () => {
+  let crew = release(wield(hereMain(), MAIN, 'Edit'), MAIN, 'Edit')
+  for (let i = 0; i < ACT_FRAMES; i += 1, crew = advanceBy(crew, 1, 200)) expect(actors(crew)[0]!.prop).toMatchObject({ raised: false, beat: i })
+  expect(actors(crew)[0]!.prop!.beat).toBeUndefined()
   const raised = new Set<boolean>()
   for (let i = 0; i < 8; i += 1) {
     const actor = actors(crew)[0]!
@@ -1003,6 +1016,205 @@ test('R6・R7: 持ったまま歩き、ハンマーは脚のコマに合わせ�
   expect(at(true)[3]![handle]).toBe(true)
 })
 
+// 道具の動き（.scratch/props/spec.md の R24〜R30）
+
+const KINDS = Object.keys(MOTIONS) as PropId[]
+
+/** grip を frames コマ進め、コマごとの動きの age（止まっていれば null、しまえば 'none'）を集める */
+function beats(grip: Grip | null, frames: number): (number | null | 'none')[] {
+  const seen: (number | null | 'none')[] = []
+  for (let i = 0, g = decay(grip); i < frames; i += 1, g = decay(g)) seen.push(g === null ? 'none' : g.swing === null ? null : g.swing.age)
+  return seen
+}
+const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+
+test('R24・R27・S19・S21・S25・S26: 1 回使うと 15 コマ動いて止まり、使い終えるだけでは動き始めない', () => {
+  expect(ACT_FRAMES).toBe(15)
+  for (const kind of KINDS) {
+    const once = relax(grab(null, kind), kind)
+    expect(once.swing).toEqual(FRESH)
+    expect({ kind, beats: beats(once, 20) }).toEqual({ kind, beats: [...upTo(14), null, null, null, null, null, null] })
+    // 止まったあとに、並んで動いていた呼び出しが終わっても動かない。もう一度使えば初めから動く
+    const still: Grip = { ...once, held: SWAP_FRAMES, swing: null }
+    expect(relax(still, kind).swing).toBeNull()
+    expect(grab(still, kind).swing).toEqual(FRESH)
+  }
+})
+
+test('R24・S22: 動いている途中で使っても初めに戻らず、3 コマおきに使い続けてもハンマーは打つコマまで進む', () => {
+  let grip: Grip | null = null
+  const ages: number[] = []
+  for (let i = 0; i < 30; i += 1) {
+    if (i % 3 === 0) grip = relax(grab(grip, 'hammer'), 'hammer')
+    grip = decay(grip)
+    ages.push(grip!.swing!.age)
+  }
+  expect(ages).toEqual(upTo(30))
+  // 最後に使ってから 15 コマたったあとの切れ目（5 の倍数）で止まる
+  expect(beats(grip, 15).indexOf(null) + 1 + 30).toBe(45)
+})
+
+test('R25・S20・S23: 見せる道具が替わると初めから動く。待っている間にそのツールが終わっていても 15 コマ動く', () => {
+  // Read のすぐあとに、一瞬で終わる Write。15 コマで鉛筆に替わったときには、もう使い終えている
+  const both = relax(grab(relax(grab(null, 'magnifier'), 'magnifier'), 'pencil'), 'pencil')
+  expect(both).toMatchObject({ kind: 'magnifier', next: 'pencil', using: 0, swing: FRESH })
+  let grip: Grip | null = both
+  for (let i = 0; i < SWAP_FRAMES; i += 1) grip = decay(grip)
+  expect(grip).toMatchObject({ kind: 'pencil', swing: FRESH })
+  expect(beats(grip, 16)).toEqual([...upTo(14), null, null])
+  // すぐ持ち替えるとき（S16）も初めから
+  expect(grab({ ...both, held: SWAP_FRAMES, next: null, swing: null }, 'flag')).toMatchObject({ kind: 'flag', swing: FRESH })
+})
+
+test('R26・R27・S24・S25: 使っている間は 15 コマを超えても動き続け、終わったあとの切れ目で止まる', () => {
+  let grip: Grip | null = grab(null, 'flask')
+  for (let i = 0; i < 62; i += 1) grip = decay(grip)
+  expect(grip!.swing).toEqual({ age: 62, left: 0 })
+  expect(beats(relax(grip, 'flask'), 5)).toEqual([63, 64, null, null, null])
+  // 使っている間は、どの順で始まって終わっても動いている（契約 Grip の不変条件）
+  let seed = 7
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647 // 毎回同じ並びの乱数
+  let state: Grip | null = null
+  for (let i = 0; i < 4000; i += 1) {
+    const kind = KINDS[Math.floor(random() * KINDS.length)]!
+    const dice = random()
+    state = dice < 0.05 ? grab(state, kind) : dice < 0.1 ? relax(state, kind) : decay(state)
+    if (state !== null && state.using > 0) expect(state.swing).not.toBeNull()
+  }
+})
+
+test('R30: 道具をしまう時が来たら、動きの途中でもしまう', () => {
+  expect(beats(relax(grab(null, 'pencil', 10), 'pencil', 10), 11)).toEqual([...upTo(9), 'none', 'none'])
+})
+
+test('R28・契約 MOTIONS・propPixels: 動きのコマは高さ 6・同じ幅で、周期が 15 を割り切り、知っている色だけを使う', () => {
+  for (const kind of KINDS) {
+    const { width, frames } = MOTIONS[kind]
+    expect({ kind, rest: ACT_FRAMES % frames.length }).toEqual({ kind, rest: 0 })
+    frames.forEach((frame, t) => {
+      expect({ kind, t, size: [frame.length, ...frame.map(row => row.length)] }).toEqual({ kind, t, size: [6, ...Array(6).fill(width)] })
+      expect({ kind, t, unknown: [...frame.join('')].filter(c => c !== '.' && !(c in PROP_COLORS)) }).toEqual({ kind, t, unknown: [] })
+      // 何周しても同じコマ。左に持つと左右反転
+      expect(propPixels(kind, 'right', 0, t + frames.length * 3)).toEqual(propPixels(kind, 'right', 0, t))
+      expect(propPixels(kind, 'left', 0, t)).toEqual(propPixels(kind, 'right', 0, t).map(row => [...row].reverse()))
+    })
+    // 動いて見える: 隣り合うコマで絵が 3 回以上変わる
+    expect(frames.filter((frame, t) => frame.join() !== frames[(t + 1) % frames.length]!.join()).length).toBeGreaterThanOrEqual(3)
+  }
+})
+
+test('R28: 火花・光・線・たるみ・砂・泡の色が、位置の偶奇や持つ手によらず、1 周の間に帯へ描かれる', () => {
+  const marks: Record<PropId, string> = { hammer: 'F', magnifier: 'FI', pencil: 'N', flag: 'V', hourglass: 'SUW', flask: 'E' }
+  for (const kind of KINDS) {
+    for (const side of ['left', 'right'] as const) {
+      for (const x of [20, 21]) {
+        const seen = new Set<number>()
+        MOTIONS[kind].frames.forEach((_, beat) =>
+          cellColors(paint([clawd(x, { facing: side, pose: 'stepA', prop: { kind, side, raised: false, beat } })], 30)).forEach(color => seen.add(color)),
+        )
+        const missing = [...marks[kind]].filter(c => !seen.has(PROP_COLORS[c]!))
+        expect({ kind, side, x, missing }).toEqual({ kind, side, x, missing: [] })
+      }
+    }
+  }
+})
+
+/** 塗られているピクセル。2 色で埋まったマスは、文字の色でないほう（背景の色）も塗りとして数える */
+function filled(cells: string, columns: number): boolean[][] {
+  const words = new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)
+  return pixels(decode(cells, columns).lines).map((row, y) =>
+    row.map((on, x) => on || words[(Math.floor(y / 2) * columns + Math.floor(x / 2)) * 3 + 2] !== 0x01000000),
+  )
+}
+
+test('R28: 火花は 1 つも道具の色に埋もれず、書いている鉛筆の色は 1 ピクセル動いても入れ替わらない', () => {
+  const inks = (kind: PropId, beat: number, side: 'left' | 'right', x: number, letters: string) => {
+    const cells = paint([clawd(x, { facing: side, pose: 'stepA', prop: { kind, side, raised: false, beat } })], 30)
+    const words = new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)
+    const shape = pixels(decode(cells, 30).lines)
+    return [...letters].map(c => {
+      const at = (y: number, i: number) => (Math.floor(y / 2) * 30 + Math.floor(i / 2)) * 3
+      return shape.flatMap((row, y) => row.filter((on, i) => words[at(y, i) + (on ? 1 : 2)] === PROP_COLORS[c])).length
+    })
+  }
+  const drawn = (kind: PropId, beat: number, letters: string) => [...letters].map(c => [...MOTIONS[kind].frames[beat]!.join('')].filter(d => d === c).length)
+  for (const side of ['left', 'right'] as const) {
+    for (const x of [20, 21]) {
+      for (const beat of [2, 3]) expect({ side, x, beat, sparks: inks('hammer', beat, side, x, 'F') }).toEqual({ side, x, beat, sparks: drawn('hammer', beat, 'F') })
+      for (let beat = 0; beat < 12; beat += 1) expect({ side, x, beat, inks: inks('pencil', beat, side, x, 'PY') }).toEqual({ side, x, beat, inks: drawn('pencil', beat, 'PY') })
+    }
+  }
+})
+
+test('R29・R21: 帯のどこにいても、動いている間に持つ手が変わらず、帯の端で切れない', { timeoutMs: 60_000 }, () => {
+  const columns = 30
+  const room = columns * 2 - MASCOTS.clawd.width
+  for (const kind of KINDS) {
+    for (const side of ['left', 'right'] as const) {
+      for (let x = 0; x <= room; x += 1) {
+        const body = filled(paint([clawd(x, { facing: side, pose: 'stepA' })], columns), columns)
+        const handOf = (beat?: number) => {
+          const drawn = filled(paint([clawd(x, { facing: side, pose: 'stepA', prop: { kind, side, raised: false, ...(beat === undefined ? {} : { beat }) } })], columns), columns)
+          const extra = drawn.flatMap((row, y) => row.flatMap((on, i) => (on && !body[y]![i] ? [i] : [])))
+          return { hand: extra.every(i => i > x + 9) ? 'right' : extra.every(i => i < x + 9) ? 'left' : 'both', count: extra.length }
+        }
+        const rest = handOf()
+        MOTIONS[kind].frames.forEach((frame, beat) => {
+          const whole = [...frame.join('')].filter(c => c !== '.').length
+          expect({ kind, side, x, beat, ...handOf(beat) }).toEqual({ kind, side, x, beat, hand: rest.hand, count: whole })
+        })
+      }
+    }
+  }
+})
+
+test('R29: 行列の間、仲間の道具が動き始め・動き終わりしても、前の 1 体との間隔が変わらない', () => {
+  let crew = release(advanceBy(lineUp(wield(withFriends(), 'a', 'Edit'), seq(0, 0.9999), 400), 60, 400), 'a', 'Edit')
+  const gaps = new Set<number>()
+  const moving = new Set<boolean>()
+  for (let i = 0; i < 60; i += 1) {
+    if (i === 30) crew = release(wield(crew, 'a', 'Edit'), 'a', 'Edit')
+    crew = advanceBy(crew, 1, 400)
+    gaps.add(crew[0]!.wanderer.x - crew[1]!.wanderer.x)
+    moving.add(crew[1]!.prop!.swing !== null)
+  }
+  expect(moving).toEqual(new Set([true, false]))
+  expect(gaps.size).toBe(1)
+})
+
+test('register・R24・R26: ハンマーは使うと火花を出し、1.5 秒で止まる。終わらない呼び出しの間は動き続ける', STEADY, async ($, on) => {
+  const clock = mock.clock(on)
+  beneath(on)
+  on('agent.list', async () => ({ value: [] }))
+  let finish: (result: unknown) => void = () => undefined
+  let slow = false
+  on('tool.call', async () => (slow ? (new Promise(resolve => (finish = resolve)) as never) : ({ result: 'ok' } as never)))
+  const frames: string[] = []
+  on('ui.blit', async (_$, e) => {
+    if ('cells' in e) frames.push(e.cells)
+    return { value: {} }
+  })
+  const ui = await $.ui.mount({ ...band(true, 60), surface: 'terminal' })
+  await clock.advance(1500) // 現れきる
+  const sparks = async (ms: number) => {
+    const from = frames.length
+    await clock.advance(ms)
+    return frames.slice(from).filter(cells => cellColors(cells).has(PROP_COLORS['F']!)).length
+  }
+  const edit = { tool: 'Edit', file_path: 'a.md', old_string: 'a', new_string: 'b' } as never
+  await $.tool.call(edit)
+  expect(await sparks(1500)).toBe(6) // 0.5 秒に 1 回打ち、火花は 2 コマずつ
+  expect(await sparks(1500)).toBe(0) // 止まった絵で持っている
+  slow = true
+  const running = $.tool.call(edit)
+  expect(await sparks(3000)).toBeGreaterThanOrEqual(11)
+  finish({ result: 'ok' })
+  await running
+  await clock.advance(500)
+  expect(await sparks(1500)).toBe(0)
+  await ui.unmount()
+})
+
 test('R8・T1・T2・T3・T5: 驚き中・居眠り中・出入り中・道具が無いときは描かない', () => {
   expect(actors(poke(wield(hereMain(), MAIN, 'Edit'), MAIN, true))[0]!.prop).toBeUndefined() // T2
   expect(actors(wield(setMain(assemble(), true), MAIN, 'Edit'))[0]!.prop).toBeUndefined() // T1 現れかけ
@@ -1013,7 +1225,7 @@ test('R8・T1・T2・T3・T5: 驚き中・居眠り中・出入り中・道具�
   expect(actors(hereMain())[0]!.prop).toBeUndefined() // T3
   // 驚いている間も、残りは減り続ける
   const startled = advanceBy(poke(release(wield(hereMain(), MAIN, 'Edit'), MAIN, 'Edit'), MAIN, true), 5, 200)
-  expect(startled[0]!.prop).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES - 5, held: 5, next: null })
+  expect(startled[0]!.prop).toEqual({ kind: 'hammer', using: 0, left: PROP_FRAMES - 5, held: 5, next: null, swing: { age: 5, left: ACT_FRAMES - 5 } })
   expect(actors(startled)[0]!.prop).toBeUndefined()
   // T5: 使ったまま 60 秒たつと、道具を持ったまま居眠りし、道具は描かない
   const dozing = advanceBy(wield(hereMain(), MAIN, 'Edit'), DOZE_FRAMES, 200)
@@ -1513,7 +1725,7 @@ test('R7: 驚いている仲間は進まず、驚き終えると追いつく', (
 })
 
 /** 道具の張り出し（絵の端から空ける 1 ピクセル＋道具の幅）。R4 の P */
-const REACH = { hammer: 6, magnifier: 7 } as const
+const REACH = { hammer: 9, magnifier: 10 } as const
 
 /** 1 体だけを描いたピクセル（道具を含む） */
 const alone = (actor: Actor, columns: number) => pixels(decode(paint([actor], columns), columns).lines)
@@ -1576,7 +1788,7 @@ test('R10: 行列の途中で道具を持つと、その仲間と後ろの仲間
 test('R10: 2 体が続けて道具を持ち、張り出し 2 つ分下がるときも振り返らない。本体が止まっていても前を向いて並び直す', () => {
   let crew = advanceBy(lineUp(withFriends(), seq(0, 0.9999), 400), 60, 400) // 並び終えている。誰も持っていない
   crew = poke(crew, MAIN, true) // 本体が驚いて止まる
-  crew = wield(wield(crew, 'a', 'Edit'), 'b', 'Read') // b は 6 + 7 = 13 ピクセル下がる
+  crew = wield(wield(crew, 'a', 'Edit'), 'b', 'Read') // b は 9 + 10 = 19 ピクセル下がる
   for (let i = 0; i < 10; i += 1) {
     crew = advanceBy(crew, 1, 400)
     expect({ i, facings: actors(crew).slice(1).map(x => x.facing) }).toEqual({ i, facings: ['right', 'right'] })
@@ -1594,10 +1806,10 @@ test('R10・R11: 後ずさりは自分と前の仲間の張り出しの合計ま
     crew.map(m => (m.id !== id ? m : { ...m, wanderer: { ...m.wanderer, x: m.wanderer.x + dx, facing: 'right' } }))
   // 道具なし: 目標より 2 ピクセル前にいる a は、振り返って下がる（R11）
   expect(actors(advanceBy(nudge(lined, 'a', 3), 1, 400))[1]!.facing).toBe('left')
-  // a がハンマー（6）、b が虫めがね（7）を持って並び直したあと、a が目標より 9 ピクセル前にいる。
-  // a の上限は自分の 6 だけ（後ろの b の 7 は足さない）なので、振り返って下がる
+  // a がハンマー（9）、b が虫めがね（10）を持って並び直したあと、a が目標より 12 ピクセル前にいる。
+  // a の上限は自分の 9 だけ（後ろの b の 10 は足さない）なので、振り返って下がる
   const holding = advanceBy(wield(wield(lined, 'a', 'Edit'), 'b', 'Read'), 10, 400)
-  expect(actors(advanceBy(nudge(holding, 'a', 10), 1, 400))[1]!.facing).toBe('left')
+  expect(actors(advanceBy(nudge(holding, 'a', 13), 1, 400))[1]!.facing).toBe('left')
 })
 
 test('R5・R10: 道具を持っていても、本体より前から回り込むような長い移動では、進む向きを向く', () => {
@@ -1624,7 +1836,7 @@ test('R1: 道具の分を含めて、後ろに列が収まるときだけ始め�
     calls += 1
     return 0
   }
-  // a がハンマー（6）を持つと、列が line + 6 になって収まらない
+  // a がハンマー（9）を持つと、列が line + 9 になって収まらない
   expect(lineUp(wield(fits, 'a', 'Edit'), counting, 400)[0]!.parade).toBeNull()
   expect(calls).toBe(0)
 })
@@ -2308,6 +2520,13 @@ test('play R1・R5・register: play がオン（既定）なら、10 分ひと�
  */
 const hasConfetti = (cells: string) => cellColors(cells).has(0xf08fa8) || cellColors(cells).has(0x4a90d9)
 
+/** 紙片で埋まったマスの数（5 色。1 体が一度に出すのは 8 枚まで） */
+const confettiCells = (cells: string): number => {
+  const words = new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)
+  const colors = new Set([0xe04f4f, 0xf2c94c, 0x5cd67a, 0x4a90d9, 0xf08fa8])
+  return Array.from({ length: words.length / 3 }, (_, i) => i * 3).filter(at => words[at] === 0x2588 && colors.has(words[at + 1]!)).length
+}
+
 test('cheer R1・契約 celebrate: 呼び出し元に CHEER_FRAMES 降らせ、降っている間なら戻す。いない id・消えきった 1 体では何もしない', () => {
   expect(CHEER_FRAMES).toBe(15)
   const crew = hereMain()
@@ -2383,6 +2602,117 @@ test('cheer R1・R3・register: テストの Bash が成功したときだけ紙
   expect(await confettiAfter({ tool: 'Bash', command: 'npm test' })).toBe(false) // R3: 失敗
   outcome = { result: 'ok' }
   expect(await confettiAfter({ tool: 'Bash', command: 'npm test' })).toBe(true) // R1
+  await ui.unmount()
+})
+
+// タスクの終わり（.scratch/cheer/spec.md の R6〜R13）
+
+/** 実際の TaskUpdate の結果の形 */
+const changed = (taskId: string, from: string, to: string) => ({ success: true, taskId, updatedFields: ['status'], statusChange: { from, to } })
+
+test('cheer R6・R11・契約 newsOf: 結果の状態の変化だけを読み、失敗・変化なし・知らない形では null', () => {
+  expect(newsOf('TaskCreate', { task: { id: '3', subject: 's' } })).toEqual({ kind: 'opened', id: '3' })
+  expect(newsOf('TaskUpdate', changed('3', 'in_progress', 'completed'))).toEqual({ kind: 'finished', id: '3' })
+  expect(newsOf('TaskUpdate', changed('3', 'pending', 'completed'))).toEqual({ kind: 'finished', id: '3' })
+  expect(newsOf('TaskUpdate', changed('3', 'pending', 'deleted'))).toEqual({ kind: 'dropped', id: '3' })
+  expect(newsOf('TaskUpdate', changed('3', 'completed', 'in_progress'))).toEqual({ kind: 'opened', id: '3' })
+  expect(newsOf('TaskList', { tasks: [{ id: '1', status: 'completed' }, { id: '2', status: 'pending' }, { id: '4', status: 'in_progress' }] })).toEqual({
+    kind: 'listed',
+    open: ['2', '4'],
+  })
+  const nothing: [string, unknown][] = [
+    ['TaskUpdate', changed('3', 'pending', 'in_progress')], // 始めた
+    ['TaskUpdate', { success: true, taskId: '3', updatedFields: [] }], // 終わっているものをもう一度
+    ['TaskUpdate', { success: true, taskId: '3', updatedFields: ['subject'] }],
+    ['TaskUpdate', { success: false, taskId: '3', updatedFields: [], error: 'Task not found' }],
+    ['TaskUpdate', { ...changed('3', 'pending', 'completed'), success: false }],
+    ['Read', { task: { id: '3' } }],
+    ...['TaskCreate', 'TaskUpdate', 'TaskList'].flatMap(tool => ['ok', null, undefined, 3, [], {}, { task: 'x', tasks: 'x' }].map((bad): [string, unknown] => [tool, bad])),
+  ]
+  for (const [tool, result] of nothing) expect({ tool, result, news: newsOf(tool, result) }).toEqual({ tool, result, news: null })
+})
+
+test('cheer R6・R7・R10・R11・契約 follow: 最後の 1 件なら all、途中と知らないタスクは one、消しただけでは喜ばない', () => {
+  const run = (...news: TaskNews[]) => {
+    let open: readonly string[] = []
+    return news.map(n => {
+      const next = follow(open, n)
+      open = next.open
+      return next.joy
+    })
+  }
+  const opened = (id: string): TaskNews => ({ kind: 'opened', id })
+  const finished = (id: string): TaskNews => ({ kind: 'finished', id })
+  expect(run(opened('1'), opened('2'), finished('1'), finished('2'))).toEqual([null, null, 'one', 'all'])
+  expect(run(finished('9'))).toEqual(['one']) // R10: 途中から見始めた
+  expect(run({ kind: 'listed', open: ['9'] }, finished('9'))).toEqual([null, 'all']) // 一覧が分かれば all
+  expect(run(opened('1'), opened('2'), finished('1'), { kind: 'dropped', id: '2' })).toEqual([null, null, 'one', null]) // R11
+  expect(run(opened('1'), finished('1'), opened('1'), finished('1'))).toEqual([null, 'all', null, 'all']) // やり直し
+  const open = ['1', '2']
+  follow(open, finished('1'))
+  expect(open).toEqual(['1', '2']) // 引数を変更しない
+})
+
+test('cheer R6・R7・契約 rejoice: id の 1 体だけ、null なら全員が跳ねて紙吹雪を降らせ、居眠りから起きる', () => {
+  const crew = nap(advanceBy(sync(hereMain(), ['a', 'b'], () => 0, 200), FADE_FRAMES, 200), 'b')
+  expect(crew[2]!.idle).toBe(DOZE_FRAMES)
+  const joys = (c: Crew) => c.map(m => [m.cheer, m.hop])
+  expect(joys(rejoice(crew, 'a'))).toEqual([[0, 0], [CHEER_FRAMES, HOP_FRAMES], [0, 0]])
+  expect(rejoice(crew, 'a')[2]!.idle).toBe(DOZE_FRAMES)
+  const all = rejoice(crew, null)
+  expect(joys(all)).toEqual(Array(3).fill([CHEER_FRAMES, HOP_FRAMES]))
+  expect(all[2]!.idle).toBe(0)
+  expect(joys(rejoice(crew, 'nobody'))).toEqual(joys(crew))
+  expect(rejoice(assemble(), null)[0]!.cheer).toBe(0) // 消えきっている本体
+})
+
+test('cheer R8・R9・R12: 跳ねている間は 1・1・0・1・1・0 浮いて歩き続け、飾りを付けている間は浮かない。テストの成功では跳ねない', () => {
+  const lifts = (start: Crew) => {
+    const seen: number[] = []
+    for (let i = 0, c = start; i < 8; i += 1, c = advanceBy(c, 1, 200)) seen.push(actors(c)[0]!.lift ?? 0)
+    return seen
+  }
+  expect(lifts(rejoice(hereMain(), MAIN))).toEqual([1, 1, 0, 1, 1, 0, 0, 0])
+  expect([HOP_FRAMES, hopLift(0)]).toEqual([6, 0])
+  expect(advanceBy(rejoice(hereMain(), MAIN), 6, 200)[0]!.wanderer.x).toBe(advanceBy(hereMain(), 6, 200)[0]!.wanderer.x) // 歩き方は同じ
+  expect(actors(rejoice(wield(hereMain(), MAIN, 'Edit'), MAIN))[0]!.prop).toMatchObject({ kind: 'hammer', beat: 0 })
+  const crowned: Crew = [{ ...hereMain()[0]!, outfit: 'crown', wear: 100 }]
+  expect(lifts(rejoice(crowned, MAIN))).toEqual(Array(8).fill(0)) // R9
+  expect(actors(rejoice(crowned, MAIN))[0]!.confetti).toEqual({ left: CHEER_FRAMES })
+  expect(actors(poke(rejoice(hereMain(), MAIN), MAIN, true))[0]!.lift).toBeUndefined() // R9: 驚いている
+  expect(lifts(celebrate(hereMain(), MAIN))).toEqual(Array(8).fill(0)) // R12
+})
+
+test('cheer R6・R7・R13・register: 1 件終わると終わらせた 1 体に、全部終わると全員に紙吹雪が降る', STEADY, async ($, on) => {
+  const clock = mock.clock(on)
+  beneath(on)
+  on('agent.list', async () => ({ value: [{ id: 'a', status: 'running' }] as never }))
+  let result: unknown = 'ok'
+  on('tool.call', async () => ({ result }) as never)
+  const frames: string[] = []
+  on('ui.blit', async (_$, e) => {
+    if ('cells' in e) frames.push(e.cells)
+    return { value: {} }
+  })
+  const ui = await $.ui.mount({ ...band(true, 60), surface: 'terminal' })
+  await clock.advance(3000) // 本体と a が現れきる
+  /** 呼び出したあと 1.6 秒の間に、同じコマに出た紙吹雪の色のマスの最大数 */
+  const confetti = async (tool: string, answer: unknown, input: object = {}) => {
+    result = answer
+    const from = frames.length
+    expect(((await $.tool.call({ tool, ...input } as never)) as { result: unknown }).result).toEqual(answer) // R13: 結果はそのまま
+    await clock.advance(1600)
+    return Math.max(...frames.slice(from).map(confettiCells))
+  }
+  const done = (id: string) => [changed(id, 'in_progress', 'completed'), { taskId: id, status: 'completed' }] as const
+  for (const id of ['1', '2']) expect(await confetti('TaskCreate', { task: { id, subject: 's' } }, { subject: 's', description: 'd' })).toBe(0)
+  expect(await confetti('TaskUpdate', changed('1', 'pending', 'in_progress'), { taskId: '1', status: 'in_progress' })).toBe(0)
+  expect(await confetti('TaskUpdate', 'ok', { taskId: '1', status: 'completed' })).toBe(0) // 結果の形が違っても落ちない
+  const one = await confetti('TaskUpdate', ...done('1'))
+  const all = await confetti('TaskUpdate', ...done('2'))
+  expect(one).toBeGreaterThan(0)
+  expect(one).toBeLessThanOrEqual(8)
+  expect(all).toBeGreaterThan(8) // 1 体分は 8 枚まで
   await ui.unmount()
 })
 
@@ -3106,6 +3436,26 @@ test('tricks T1: confetti・startle は、いるようになったコマで始�
   const startle = rehearse(hereMain(), cue(hereMain(), null, 'startle').show, 500)
   expect(startle.staged[0]!.startle).toBe(STARTLE_FRAMES)
   expect(startle.show).toBe(null)
+})
+
+test('tricks T1・契約 canFlourish・flourish: 頼んだ道具を 3 秒動かして出番が終わる。持ち替えてすぐは待ち、cheer は全員が喜ぶ', () => {
+  for (const kind of KINDS) {
+    const { phases, staged, show } = rehearse(hereMain(), cue(hereMain(), null, kind).show, 500)
+    expect({ kind, phases: phases.slice(0, 2), shown: staged[0]!.prop }).toMatchObject({ kind, phases: ['performing', 'performing'], shown: { kind, using: 0, swing: { age: 0, left: 30 } } })
+    expect({ kind, acting: count(phases, 'performing'), show }).toEqual({ kind, acting: 30, show: null })
+  }
+  // 作業でハンマーを持ったばかりなら、持ち替えられるまで待ってから始め、使っている呼び出しの数は変えない
+  const busy = wield(hereMain(), MAIN, 'Edit')
+  expect([canFlourish(busy, 'flag'), canFlourish(busy, 'hammer'), canFlourish(hereMain(), 'flag')]).toEqual([false, true, true])
+  const waited = rehearse(busy, cue(busy, null, 'flag').show, 40)
+  expect(waited.phases.indexOf('performing')).toBe(SWAP_FRAMES)
+  expect(waited.staged[SWAP_FRAMES]!.prop).toMatchObject({ kind: 'flag', using: 1 })
+  expect(canFlourish(poke(hereMain(), MAIN, true), 'flag')).toBe(false) // 驚いている
+  expect(canFlourish(flourish(hereMain(), 'flag'), 'hammer')).toBe(false)
+  const crew = advanceBy(sync(hereMain(), ['a'], () => 0, 200), FADE_FRAMES, 200)
+  const cheer = perform(crew, cue(crew, null, 'cheer').show, 200, () => 0.5)
+  expect(cheer.crew.map(m => [m.cheer, m.hop])).toEqual(Array(2).fill([CHEER_FRAMES, HOP_FRAMES]))
+  expect(rehearse(crew, cue(crew, null, 'cheer').show, 100).show).toBe(null)
 })
 
 test('tricks T1・S3 の HOLD 後・契約 nap: doze は 2 秒居眠りして起き、squash は 2 秒つぶれてからぽよんと戻る', () => {

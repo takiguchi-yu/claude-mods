@@ -1,9 +1,16 @@
-// テストが通ったときの紙吹雪。持ち主の真ん中を中心に 8 枚の紙片を上から落とす。
-// いつ降らせるかは register.ts と crew.ts が決め、ここは紙片の絵だけを持つ。
+// 喜びの見え方。テストが通ったとき・タスクが終わったときの紙吹雪（持ち主の真ん中を中心に 8 枚の紙片を上から落とす）と、
+// タスクが終わったときの跳ね。いつ喜ぶかは register.ts と crew.ts が決め、ここは紙片の絵と浮きだけを持つ。
 // 仕様は .scratch/cheer/spec.md。顔ぶれも描画も Claude Code の API も知らない。
 
 /** 紙吹雪を降らせるコマ数（1.5 秒。R1） */
 export const CHEER_FRAMES = 15
+
+/** 跳ねる間の、コマごとの浮き（ピクセル。R8）。2 回跳ねる。2 以上浮かせると、帯の上端で頭が切れる */
+const HOP_LIFTS = [1, 1, 0, 1, 1, 0] as const
+/** 跳ねるコマ数（0.6 秒） */
+export const HOP_FRAMES = HOP_LIFTS.length
+/** 残り `left` コマの浮き。跳ねていなければ（0）0 */
+export const hopLift = (left: number): number => HOP_LIFTS[HOP_FRAMES - left] ?? 0
 
 /** 紙片の色（赤・黄・緑・青・桃。R2） */
 const COLORS = [0xe04f4f, 0xf2c94c, 0x5cd67a, 0x4a90d9, 0xf08fa8]

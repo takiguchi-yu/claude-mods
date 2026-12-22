@@ -5,7 +5,7 @@
 
 import { type Facing, MASCOT_HEIGHT, type MascotId, MASCOTS, type Pose } from './mascots'
 import type { Heading } from './parade'
-import { PROP_GAP, propPixels, type PropId } from './props'
+import { PROP_GAP, propPixels, type PropId, spanOf } from './props'
 import { surfPixels } from './surf'
 import { confettiPixels } from './cheer'
 import { type Butterfly, butterflyPixels } from './butterfly'
@@ -34,8 +34,8 @@ export type Actor = {
   readonly lift?: number
   /** 絵の右横に描く記号。驚き（!）と居眠り（zZ。high で 1 行上） */
   readonly emote?: Emote
-  /** 手に持つ道具。side の側に描き、raised なら 1 ピクセル上げる */
-  readonly prop?: { readonly kind: PropId; readonly side: 'left' | 'right'; readonly raised: boolean }
+  /** 手に持つ道具。side の側に描き、raised なら 1 ピクセル上げる。beat は動き始めてからのコマ数（省略は止まった絵。props の R28） */
+  readonly prop?: { readonly kind: PropId; readonly side: 'left' | 'right'; readonly raised: boolean; readonly beat?: number }
   /** 波乗り（.scratch/surf/spec.md の R9）。1 ピクセル浮かせて脚を描かず、板・水面・波を描く。fade は波と水面の濃さ */
   readonly surf?: { readonly heading: Heading; readonly fade: number; readonly age?: number }
   /** 紙吹雪（.scratch/cheer/spec.md）。left は残りコマ */
@@ -138,15 +138,16 @@ export function paint(actors: readonly Actor[], columns: number): string {
     if (actor.prop !== undefined) {
       // 道具は絵の左右の端の塗りから PROP_GAP（1 ピクセル）空けて置く。向いている側で帯からはみ出し、
       // 反対側なら収まるときは、反対の手に持つ（props の R21）。どちらにも収まらなければ、はみ出す分は切る
-      const { kind } = actor.prop
+      const { kind, beat } = actor.prop
+      // props の R29: 収まるかは、動いているコマも含めた最大の幅で決める（動く途中で持つ手が変わらないように）
+      const span = spanOf(kind)
       const lit = bitmap.flatMap(row => row.flatMap((on, i) => (on ? [i] : [])))
       const right = actor.x + Math.max(...lit) + 1 + PROP_GAP // 右に置くときの左端（ピクセル）
       const left = actor.x + Math.min(...lit) - PROP_GAP // 左に置くときの右端の次（ピクセル）
       const place = (side: 'left' | 'right') => {
-        const tool = propPixels(kind, side, actor.color)
-        const toolWidth = tool[0]!.length
-        const at = side === 'right' ? right : left - toolWidth
-        return { tool, at, fits: at >= 0 && at + toolWidth <= width }
+        const tool = propPixels(kind, side, actor.color, beat)
+        const at = side === 'right' ? right : left - tool[0]!.length
+        return { tool, at, fits: side === 'right' ? right >= 0 && right + span <= width : left - span >= 0 && left <= width }
       }
       const facing = place(actor.prop.side)
       const other = place(actor.prop.side === 'right' ? 'left' : 'right')

@@ -13,15 +13,16 @@
 // 見張り（keepAlive）: タイマーは黙って終わることがある（$.clock.every は 1 回拒否されると終わる）。
 //   タイマーは 1 秒ごとに鼓動（lastBeat）を残す。帯の描き直しとツール呼び出しのたびに、
 //   鼓動が STALL_MS 途絶えていればタイマーを張り直す。
-// tool.call: 呼び出し元の 1 体に活動を知らせる（居眠りから起き、失敗なら驚き、テストが通れば紙吹雪。呼び出しが動いている間は眠らない）。
+// tool.call: 呼び出し元の 1 体に活動を知らせる（居眠りから起き、失敗なら驚き、テストが通れば紙吹雪、タスクが終われば跳ねて紙吹雪。呼び出しが動いている間は眠らない）。
 //   編集系のツールならハンマー、調べる系なら虫めがね、Write は鉛筆、Agent は旗、待ちを始めるツールは砂時計、
 //   テストを走らせる Bash はフラスコを、使っている間と使い終えてから 10 秒（/config で変えられる）持たせる。
-//   持ち替えてから 1.5 秒は次の道具に替えない（.scratch/props/spec.md）。紙吹雪は .scratch/cheer/spec.md。
+//   道具は使うたびに 1.5 秒動く。持ち替えてから 1.5 秒は次の道具に替えない（.scratch/props/spec.md）。
+//   紙吹雪とタスクの終わりは .scratch/cheer/spec.md。開いているタスクの一覧は、読み直しでも消えない $.state に持つ。
 // session.compact: 会話の圧縮の間、そのループのマスコットをぺしゃんこにする（.scratch/squash/spec.md）。
 // 行列: タイマーの 1 コマごとに、ときどき仲間が本体のあとを一列についていく（.scratch/parade/spec.md）。
 // ひとり遊び: 本体がひとりのときは、ときどき波乗りか蝶々を追いかける遊びをする（.scratch/play/spec.md）。
 // 飾り: 本体が作業中にたまに、ふわっと消えて、王冠・サングラス・ヘッドフォン・小鳥のどれかを付けた姿で現れ直し、数秒したらまた消えて飾りなしで戻る（.scratch/outfits/spec.md・.scratch/outfit-fade/spec.md）。
-// /clawd <演目>: 偶然を待たずに演目（波乗り・蝶々・飾り・紙吹雪・驚き・居眠り・ぺしゃんこ）を演じさせる。出番の間は作業中でなくても本体を出す
+// /clawd <演目>: 偶然を待たずに演目（波乗り・蝶々・飾り・紙吹雪・驚き・居眠り・ぺしゃんこ・道具の動き・タスクが終わった喜び）を演じさせる。出番の間は作業中でなくても本体を出す
 //   （出番の進め方は tricks.ts。.scratch/tricks/spec.md）。
 // session.start: /clawd を登録する。このセッションで 2 回目以降の読み込み（読み直し）なら、紙吹雪の出番と回数のトーストで知らせる
 //   （.scratch/reload-fanfare/spec.md。回数は読み直しでも消えない $.state に持つ）。
@@ -47,6 +48,7 @@ import {
   lineUp,
   MAIN,
   poke,
+  rejoice,
   release,
   setMain,
   squeeze,
@@ -59,6 +61,7 @@ import {
   wield,
 } from './crew'
 import { propFor } from './props'
+import { follow, type Joy, newsOf, type OpenTasks } from './tasks'
 import { cue, parseTrick, perform, type Show, type TrickId, TRICKS } from './tricks'
 import { WIDEST } from './mascots'
 import { paint, SPRITE_ROWS } from './sprite'
@@ -68,6 +71,8 @@ const KEY = 'clawd'
 const COMMAND = 'clawd'
 /** このセッションで session.start を受けた回数（.scratch/reload-fanfare/spec.md の R3） */
 const LOADS = atom({ plugin: 'clawd-wander', key: 'loads' } as const, 0)
+/** 開いているタスクの一覧（.scratch/cheer/spec.md の R7） */
+const OPEN_TASKS = atom({ plugin: 'clawd-wander', key: 'openTasks' } as const, [] as OpenTasks)
 const TICK_MS = 100
 /** 何コマごとにエージェントの一覧を見直すか（10 コマ = 1 秒） */
 const POLL_TICKS = 10
@@ -162,6 +167,8 @@ export const register: Register = (on, options) => {
       crew = poke(crew, id, failed)
       // cheer の R1・R3: テストを走らせる Bash が成功したら、紙吹雪を降らせる
       if (!failed && propFor(e.tool, command) === 'flask') crew = celebrate(crew, id)
+      // cheer の R13: 結果を返すのを待たせず、記録に失敗しても呼び出しはそのまま通す
+      if (!failed) followTasks($, id, e.tool, result.result).catch(() => undefined)
       return result
     } finally {
       end()
@@ -246,6 +253,19 @@ function tick($: EngineInterface) {
       result => missed($, result.deny !== undefined),
       () => missed($, true),
     )
+}
+
+/** タスクのツールの結果を一覧に反映し、タスクが終わったら喜ばせる。1 件なら終わらせた 1 体、全部なら全員（cheer の R6・R7） */
+async function followTasks($: EngineInterface, id: string, tool: string, result: unknown) {
+  const news = newsOf(tool, result)
+  if (news === null) return
+  let joy: Joy | null = null
+  await update($, OPEN_TASKS, open => {
+    const next = follow(open, news)
+    joy = next.joy
+    return next.open
+  })
+  if (joy !== null) crew = rejoice(crew, joy === 'all' ? null : id)
 }
 
 /** 演目 `trick` の出番を始め、本体を呼び出して帯を描き直させる（tricks の R1・R7・R8） */
