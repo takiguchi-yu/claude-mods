@@ -1,7 +1,8 @@
 # README の work-pane.gif と work-pane.png を撮り直す vhs のスクリプト。リポジトリ直下で実行する。
 #   vhs work-pane/screenshots/work-pane.tape
-#   ffmpeg -y -ss 9 -t 32 -i /tmp/work-pane.mp4 -filter_complex "fps=4,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" work-pane/screenshots/work-pane.gif
-# 背景がいつも動くので、GIF は長さ・大きさ・コマ数を抑えないと 10 MB を超える。色数は減らさない（64 色では枠とバーの虹色が段になる）。切り出す秒数は、エージェントの呼び出しからターンの終わりまでに合わせる。
+#   ffmpeg -y -ss 9 -t 40 -i /tmp/work-pane.mp4 -filter_complex "fps=5,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" work-pane/screenshots/work-pane.gif
+# コマ数は 1 秒 5 コマにする。方眼が 1 秒に 5 桁進むので、合わないと 1 コマに 2 桁飛ぶ所ができて、カクついて見える。
+# ターンの間は背景がずっと動くので、GIF は長さと大きさを抑えないと 10 MB を超える。色数は減らさない（64 色では枠とバーの虹色が段になる）。切り出す秒数は、エージェントの呼び出しから、ターンが終わって花火が消え、方眼が止まるまでに合わせる。
 # ペインが自動で開くのは 144 桁から（Claude Code の既定）なので、幅を広く取る。
 # サブセッションは herdr の中でしか出ないので、この録画にはサブエージェントだけが映る。
 Output "/tmp/work-pane.mp4"
