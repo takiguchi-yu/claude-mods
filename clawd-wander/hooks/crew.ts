@@ -695,6 +695,11 @@ export function canFlourish(crew: Crew, kind: PropId, timing: Timing = DEFAULT_T
   return main.prop === null || main.prop.kind === kind || main.prop.held >= SWAP_FRAMES
 }
 
-/** 本体に道具 `kind` を持たせて、FLOURISH_FRAMES コマ動かす（tricks の T1）。使っている呼び出しの数は変えない */
-export const flourish = (crew: Crew, kind: PropId, timing: Timing = DEFAULT_TIMING): Crew =>
-  crew.map(m => (m.id !== MAIN ? m : { ...m, prop: relax(grab(m.prop, kind, timing.propFrames, FLOURISH_FRAMES), kind, timing.propFrames) }))
+/**
+ * 本体に道具 `kind` を持たせて、FLOURISH_FRAMES コマ動かす（tricks の T1）。使っている呼び出しの数は変えない。
+ * 道具を持ち続ける時間（/config の prop_seconds）が動きより短くても、演じきるまではしまわない
+ */
+export function flourish(crew: Crew, kind: PropId, timing: Timing = DEFAULT_TIMING): Crew {
+  const frames = Math.max(timing.propFrames, FLOURISH_FRAMES)
+  return crew.map(m => (m.id !== MAIN ? m : { ...m, prop: relax(grab(m.prop, kind, frames, FLOURISH_FRAMES), kind, frames) }))
+}

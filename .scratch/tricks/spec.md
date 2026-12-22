@@ -85,7 +85,7 @@ S2〜S4            --/clawd 演目-->               S2 待つ。いまの演目�
 
 契約: canFlourish(crew, kind, timing) / flourish(crew, kind, timing)（crew.ts。2026-12-22 に新設）
 - canFlourish: 本体が歩けて、ひとり遊び・飾りの入れ替えをしておらず、kind を求めれば待たずにその道具を見せられる
-- flourish: 本体が kind を見せ、30 コマ（3 秒）動く。使っている呼び出しの数は変えない
+- flourish: 本体が kind を見せ、30 コマ（3 秒）動く。timing.propFrames がそれより短くても、動き終わるまでしまわない。使っている呼び出しの数は変えない
 
 契約: canPlay(crew, canvas, timing) / canDress(crew, timing) / dress(crew, to, random) / nap(crew, id, timing)（crew.ts）
 - canPlay: startPlay が乱数を引く前に判定する条件を満たせば、始められる遊びの一覧。満たさなければ []
@@ -108,7 +108,7 @@ S2〜S4            --/clawd 演目-->               S2 待つ。いまの演目�
 - [x] R1・R4・R9・register: 作業していない帯で `/clawd surf` を打つと、play がオフでも本体が現れて波乗りし、終わると消える
 - [x] R3・register: 知らない演目では一覧を返し、本体を呼び出さない
 - [x] R10・register: 出番の間は、ひとりでに飾りの入れ替えを始めない
-- [x] T1（道具・cheer）・契約 canFlourish・flourish: 頼んだ道具を 3 秒動かして出番が終わる。持ち替えてすぐは、持ち替えられるまで待つ。cheer は全員が喜ぶ
+- [x] T1（道具・cheer）・契約 canFlourish・flourish: 頼んだ道具を 3 秒動かして出番が終わる（`prop_seconds` が 1 秒でも同じ）。持ち替えてすぐは、持ち替えられるまで待つ。cheer は全員が喜ぶ
 - [ ] R13: 作業中に打ってすぐ効くこと（immediate）は、テストの道具では確かめられないので実機で確かめる
 
 ## 記録（2026-10-15）

@@ -2716,6 +2716,33 @@ test('cheer R6・R7・R13・register: 1 件終わると終わらせた 1 体に�
   await ui.unmount()
 })
 
+test('cheer R13・register: 一覧の記録に失敗しても、結果をそのまま返し、喜ばせない', STEADY, async ($, on) => {
+  const clock = mock.clock(on)
+  beneath(on)
+  let refused = 0
+  on('state.set', (_, e, next) => {
+    if ((e as unknown as { key?: string }).key !== 'openTasks') return next(e)
+    refused += 1
+    return { deny: 'refused by the test' } as never // 例外を投げると、このフックが飛ばされて書き込みが通ってしまう
+  })
+  const answer = changed('1', 'in_progress', 'completed')
+  on('tool.call', async () => ({ result: answer }) as never)
+  const frames: string[] = []
+  on('ui.blit', async (_$, e) => {
+    if ('cells' in e) frames.push(e.cells)
+    return { value: {} }
+  })
+  const ui = await $.ui.mount({ ...band(true, 60), surface: 'terminal' })
+  await clock.advance(3000)
+  const from = frames.length
+  expect(await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' } as never)).toMatchObject({ result: answer })
+  await clock.advance(1600)
+  expect(refused).toBeGreaterThan(0)
+  expect(frames.length).toBeGreaterThan(from)
+  expect(Math.max(...frames.slice(from).map(confettiCells))).toBe(0)
+  await ui.unmount()
+})
+
 // ---- 会話の圧縮でぺしゃんこ（.scratch/squash/spec.md） --------------------------------
 
 test('squash R2・契約 flatten: 下 3 行に縮み、左右に 1 ピクセル広がる', () => {
@@ -3443,6 +3470,13 @@ test('tricks T1・契約 canFlourish・flourish: 頼んだ道具を 3 秒動か�
     const { phases, staged, show } = rehearse(hereMain(), cue(hereMain(), null, kind).show, 500)
     expect({ kind, phases: phases.slice(0, 2), shown: staged[0]!.prop }).toMatchObject({ kind, phases: ['performing', 'performing'], shown: { kind, using: 0, swing: { age: 0, left: 30 } } })
     expect({ kind, acting: count(phases, 'performing'), show }).toEqual({ kind, acting: 30, show: null })
+  }
+  // /config の prop_seconds が 3 秒より短くても、演じきってからしまう
+  const brief = { ...DEFAULT_TIMING, propFrames: 10 }
+  let shown = flourish(hereMain(), 'hourglass', brief)
+  for (let frame = 1; frame < 30; frame += 1) {
+    shown = advance(shown, 200, () => 0.5, brief)
+    expect({ frame, prop: shown[0]!.prop }).toMatchObject({ frame, prop: { kind: 'hourglass', swing: { age: frame } } })
   }
   // 作業でハンマーを持ったばかりなら、持ち替えられるまで待ってから始め、使っている呼び出しの数は変えない
   const busy = wield(hereMain(), MAIN, 'Edit')
