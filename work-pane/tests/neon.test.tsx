@@ -4,6 +4,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On, RenderElement } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import type { NeonScene } from '../hooks/neon/graph'
+import { hexOf, rainbow } from '../hooks/neon/color'
 import { MAX_CHARS } from '../hooks/neon/paint'
 import { agentInfo, bytes, engine, PANE, ROOT, WORK } from './engine'
 
@@ -446,6 +447,64 @@ describe('枠・数値・背景', () => {
       expect(inks.length > 0).toBe(neon)
       await ui.unmount()
     })
+
+  test('R194: ターンの間も、枠と見出しは 0.25 秒、ゲージは 0.1 秒、背景は 0.2 秒より細かく描き直さない', async ($, on) => {
+    engine(on)
+    tools(on)
+    const clock = mock.clock(on, { now: T0 })
+    let blits = 0
+    on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
+    on('ui.blit', () => {
+      blits += 1
+      return { value: {} } as never
+    })
+    await start($)
+    const ui = await openPane($)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    const keys = ['edge:状況:top', 'edge:状況:bottom', 'title:状況', 'gauge'] // 左右の辺は、テストの道具では高さが 0 になる
+    const drawn = () => Promise.all(keys.map(async key => JSON.stringify(await ui.drawn({ in: key }))))
+    const changes = keys.map(() => 0)
+    let was = await drawn()
+    for (let t = 0; t < 1000; t += 50) {
+      await ui.advance(50)
+      const now = await drawn()
+      now.forEach((d, i) => (changes[i]! += d === was[i] ? 0 : 1))
+      was = now
+    }
+    const [top, bottom, title, gauge] = changes as [number, number, number, number]
+    for (const n of [top, bottom, title]) {
+      expect(n).toBeLessThanOrEqual(4)
+      expect(n).toBeGreaterThanOrEqual(3)
+    }
+    expect(gauge).toBeLessThanOrEqual(10)
+    expect(gauge).toBeGreaterThanOrEqual(8)
+    const sky = await $.ui.mount(SKY as never)
+    await clock.advance(200)
+    blits = 0
+    for (let t = 0; t < 2000; t += 50) await clock.advance(50)
+    expect(blits).toBeLessThanOrEqual(10)
+    expect(blits).toBeGreaterThanOrEqual(8)
+    await sky.unmount()
+    await ui.unmount()
+  })
+
+  test('R195: 描き直しの間隔にかかわらず、1 秒後の虹色とゲージは 1 秒分だけ進んでいる', async ($, on) => {
+    engine(on)
+    tools(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    const ui = await openPane($)
+    await ui.advance(1000)
+    const title = (await ui.findAll({ type: 'Text', in: 'title:状況' })).map(t => t.props.color).filter(c => c !== undefined)
+    expect(title).toEqual([0, 1].map(i => hexOf(rainbow(i * 4, 0, 1))))
+    // 光の帯は 1 秒に 2.2 周するので、1 秒後の頭は左から 2 割の所にある
+    const cells = [...(await textIn(ui, 'gauge')).split('\n')[0]!]
+    expect(Math.abs(cells.indexOf('▱') / cells.length - 0.2)).toBeLessThan(0.03)
+    await ui.unmount()
+  })
 
   test('R186: 背景を書き換えられない間は 1 秒ごとに試し、書き換えられるようになったら元の速さに戻す', async ($, on) => {
     engine(on)

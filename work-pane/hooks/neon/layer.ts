@@ -14,8 +14,8 @@ import type { FxLog } from './fx'
 
 /** 背景の Raster の key */
 const SKY = 'sky'
-/** 背景を描き直す間隔（ms）。花火の間・ターンの間・それ以外・書き換えられないとき（R184・R186） */
-const PACE = { burst: 66, busy: 100, rest: 250, denied: 1000 } as const
+/** 背景を描き直す間隔（ms）。花火の間・ターンの間・それ以外・書き換えられないとき（R184・R186・R194） */
+const PACE = { burst: 66, busy: 200, rest: 250, denied: 1000 } as const
 /** 時計がこれより長く止まっていたら、終わったものとみなして始め直す */
 const STALL_MS = 3000
 

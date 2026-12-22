@@ -2,10 +2,12 @@
 import type { ClientSurface, RenderElement } from 'claude-code'
 
 import { hexOf, hsv, INK, mix } from './color'
-import { TICK_MS } from './flow'
 import type { Flow } from './flow'
 
 type Props = { cells: number; isBusy: boolean }
+
+/** 描き直す間隔（ms。R194） */
+const GAUGE_MS = 100
 
 const busy = new WeakMap<object, boolean>()
 
@@ -14,8 +16,8 @@ export default function Gauge(props: Props, surface: ClientSurface<Flow>): Rende
   busy.set(surface, props.isBusy)
   if (surface.state === undefined) {
     surface.setState({ ms: 0 })
-    surface.every(TICK_MS, () => {
-      if (busy.get(surface) === true && !surface.isMotionReduced) surface.setState({ ms: (surface.state?.ms ?? 0) + TICK_MS })
+    surface.every(GAUGE_MS, () => {
+      if (busy.get(surface) === true && !surface.isMotionReduced) surface.setState({ ms: (surface.state?.ms ?? 0) + GAUGE_MS })
     })
   }
   const sec = (surface.state?.ms ?? 0) / 1000

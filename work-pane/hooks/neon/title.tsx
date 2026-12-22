@@ -5,11 +5,11 @@ import { hexOf, rainbow } from './color'
 import { flowSeconds } from './flow'
 import type { Flow } from './flow'
 
-type Props = { text: string; isBusy: boolean }
+type Props = { text: string }
 
 export default function Title(props: Props, surface: ClientSurface<Flow>): RenderElement {
   const { Text } = surface.elements
-  const sec = flowSeconds(surface, props.isBusy)
+  const sec = flowSeconds(surface)
   return (
     <Text bold>
       {[...props.text].map((ch, i) => (

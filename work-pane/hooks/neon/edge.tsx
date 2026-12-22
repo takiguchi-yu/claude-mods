@@ -14,7 +14,7 @@ const CORNERS = { top: ['┏', '┓'], bottom: ['┗', '┛'] } as const
 
 export default function Edge(props: Props, surface: ClientSurface<Flow>): RenderElement {
   const { Box, Text } = surface.elements
-  const sec = flowSeconds(surface, props.isBusy)
+  const sec = flowSeconds(surface)
   const ink = (x: number, y: number): string => {
     const c: Rgb = rainbow(x, y, sec, props.isBusy ? 1 : 0.65)
     return hexOf(c)

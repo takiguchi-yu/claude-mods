@@ -25,7 +25,7 @@ export function partsOf(ui: Ui, columns: number, isBusy: boolean) {
         <Client key={`edge:${id}:bottom`} module="./edge.tsx" props={{ side: 'bottom', columns, isBusy }} width="100%" height={1} />
       </Box>,
     ],
-    title: (id: string, text: string): RenderElement => <Client key={`title:${id}`} module="./title.tsx" props={{ text, isBusy }} />,
+    title: (id: string, text: string): RenderElement => <Client key={`title:${id}`} module="./title.tsx" props={{ text }} />,
     cost: (usd: number | null): RenderElement => <Client key="cost" module="./cost.tsx" props={{ usd, isBusy }} />,
     bar: (key: string, ratio: number, cells: number, label?: string): RenderElement => (
       <Client key={key} module="./bar.tsx" props={{ ratio, cells, isBusy, ...(label === undefined ? {} : { label }) }} />
