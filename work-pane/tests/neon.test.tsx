@@ -135,7 +135,8 @@ describe('出来事の記録', () => {
     const clock = mock.clock(on, { now: T0 })
     const answer = tools(on)
     on('state.set', (_, e, next) => {
-      if ((e as unknown as { key?: string }).key === 'fx') throw new Error('refused')
+      // 例外を投げると、このフックが飛ばされて書き込みが通ってしまうので、拒否を返す
+      if ((e as unknown as { key?: string }).key === 'fx') return { deny: 'refused' } as never
       return next(e)
     })
     await start($)
