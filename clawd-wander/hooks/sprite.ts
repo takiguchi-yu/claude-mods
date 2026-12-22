@@ -34,8 +34,8 @@ export type Actor = {
   readonly lift?: number
   /** 絵の右横に描く記号。驚き（!）と居眠り（zZ。high で 1 行上） */
   readonly emote?: Emote
-  /** 手に持つ道具。side の側に描き、raised なら 1 ピクセル上げる。beat は動き始めてからのコマ数（省略は止まった絵。props の R28） */
-  readonly prop?: { readonly kind: PropId; readonly side: 'left' | 'right'; readonly raised: boolean; readonly beat?: number }
+  /** 手に持つ道具。side の側に描く。beat は持ち替えてからのコマ数（props の R28） */
+  readonly prop?: { readonly kind: PropId; readonly side: 'left' | 'right'; readonly beat: number }
   /** 波乗り（.scratch/surf/spec.md の R9）。1 ピクセル浮かせて脚を描かず、板・水面・波を描く。fade は波と水面の濃さ */
   readonly surf?: { readonly heading: Heading; readonly fade: number; readonly age?: number }
   /** 紙吹雪（.scratch/cheer/spec.md）。left は残りコマ */
@@ -139,7 +139,7 @@ export function paint(actors: readonly Actor[], columns: number): string {
       // 道具は絵の左右の端の塗りから PROP_GAP（1 ピクセル）空けて置く。向いている側で帯からはみ出し、
       // 反対側なら収まるときは、反対の手に持つ（props の R21）。どちらにも収まらなければ、はみ出す分は切る
       const { kind, beat } = actor.prop
-      // props の R29: 収まるかは、動いているコマも含めた最大の幅で決める（動く途中で持つ手が変わらないように）
+      // props の R29: 収まるかは、動きの 1 周の中の最大の幅で決める（動く途中で持つ手が変わらないように）
       const span = spanOf(kind)
       const lit = bitmap.flatMap(row => row.flatMap((on, i) => (on ? [i] : [])))
       const right = actor.x + Math.max(...lit) + 1 + PROP_GAP // 右に置くときの左端（ピクセル）
@@ -154,12 +154,10 @@ export function paint(actors: readonly Actor[], columns: number): string {
       const swapped = !facing.fits && other.fits
       const { tool, at } = swapped ? other : facing
       propSide = swapped ? (actor.prop.side === 'right' ? 'left' : 'right') : actor.prop.side
-      const dy = actor.prop.raised ? -1 : 0
-      tool.forEach((row, ty) =>
+      tool.forEach((row, y) =>
         row.forEach((color, tx) => {
           const x = at + tx
-          const y = ty + dy
-          if (color === null || x < 0 || x >= width || y < 0 || y >= height) return
+          if (color === null || x < 0 || x >= width) return
           dots.push(y * width + x)
           if (color !== actor.color) tinted.set(y * width + x, color)
         }),

@@ -14,6 +14,7 @@ import {
   DEFAULT_TIMING,
   dress,
   flourish,
+  FLOURISH_FRAMES,
   MAIN,
   type Member,
   nap,
@@ -77,7 +78,7 @@ const outfit = (to: OutfitId): Act => ({
 const tool = (kind: PropId): Act => ({
   ready: (crew, _canvas, timing) => canFlourish(crew, kind, timing),
   start: (crew, _canvas, _random, timing) => flourish(crew, kind, timing),
-  running: main => main.prop?.kind === kind && main.prop.swing !== null,
+  running: main => main.prop?.kind === kind && main.prop.held < FLOURISH_FRAMES,
   finish: null,
 })
 

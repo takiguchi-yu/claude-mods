@@ -16,7 +16,7 @@
 import { FRIENDS, type MascotId, MASCOTS } from './mascots'
 import { begin, type Heading, type Parade, record, slot } from './parade'
 import { appear, elapse, fadeOut, GONE, look, type Presence, retreat } from './presence'
-import { ACT_FRAMES, decay, grab, type Grip, PROP_FRAMES, propFor, type PropId, reach, relax, SWAP_FRAMES } from './props'
+import { decay, grab, type Grip, PROP_FRAMES, propFor, type PropId, reach, relax, retake, SWAP_FRAMES } from './props'
 import { type Actor, type Emote, emoteReach, ORANGE } from './sprite'
 import { catchWave, ebb, fadeOf, recede, surge, SURF_PACE } from './surf'
 import { flutter, GAP, launch, scare, WIDTH as BUTTERFLY_WIDTH } from './butterfly'
@@ -597,12 +597,9 @@ function actorOf(m: Member, timing: Timing): Actor {
     const lift = Math.max(liftOf(m.squash), m.outfit === null ? hopLift(m.hop) : 0)
     const spring = lift > 0 ? { lift } : {}
     if (m.prop === null) return { ...base, facing, pose, ...spring }
-    // props の T4: 向いている側に道具を持つ（R5）。動いている間は動きのコマを見せ（R28）、
-    // 止まっているハンマーは脚のコマに合わせて上下する（R6）
+    // props の T4: 向いている側に道具を持ち（R5）、動きのコマを見せる（R24・R28）
     const side = facing === 'left' ? ('left' as const) : ('right' as const)
-    const { kind, swing } = m.prop
-    const prop = swing === null ? { kind, side, raised: kind === 'hammer' && pose === 'stepB' } : { kind, side, raised: false, beat: swing.age }
-    return { ...base, facing, pose, ...spring, prop }
+    return { ...base, facing, pose, ...spring, prop: { kind: m.prop.kind, side, beat: m.prop.held } }
   }
   return { ...base, facing: 'front' as const, pose: 'stand' as const, ...fading }
 }
@@ -685,8 +682,8 @@ function regrip(crew: Crew, id: string, kind: PropId | null, change: (grip: Grip
   return crew.map(m => (m.id !== id || m.presence.kind === 'gone' ? m : { ...m, idle: 0, prop: change(m.prop, kind) }))
 }
 
-/** 演目で道具を動かすコマ数（3 秒。1.5 秒の動きを 2 回見せる。.scratch/tricks/spec.md の T1） */
-const FLOURISH_FRAMES = ACT_FRAMES * 2
+/** 演目で道具を見せるコマ数（3 秒。どの道具も、動きを 2 周以上見せる。.scratch/tricks/spec.md の T1） */
+export const FLOURISH_FRAMES = 30
 
 /** 本体に道具 `kind` を使ってみせさせられるか: 歩けて、遊び中・飾りの入れ替え中でなく、すぐその道具に持ち替えられる（tricks の T1） */
 export function canFlourish(crew: Crew, kind: PropId, timing: Timing = DEFAULT_TIMING): boolean {
@@ -696,10 +693,10 @@ export function canFlourish(crew: Crew, kind: PropId, timing: Timing = DEFAULT_T
 }
 
 /**
- * 本体に道具 `kind` を持たせて、FLOURISH_FRAMES コマ動かす（tricks の T1）。使っている呼び出しの数は変えない。
- * 道具を持ち続ける時間（/config の prop_seconds）が動きより短くても、演じきるまではしまわない
+ * 本体に道具 `kind` を初めのコマから持たせる（tricks の T1）。使っている呼び出しの数は変えない。
+ * 道具を持ち続ける時間（/config の prop_seconds）が短くても、FLOURISH_FRAMES コマはしまわない
  */
 export function flourish(crew: Crew, kind: PropId, timing: Timing = DEFAULT_TIMING): Crew {
   const frames = Math.max(timing.propFrames, FLOURISH_FRAMES)
-  return crew.map(m => (m.id !== MAIN ? m : { ...m, prop: relax(grab(m.prop, kind, frames, FLOURISH_FRAMES), kind, frames) }))
+  return crew.map(m => (m.id !== MAIN ? m : { ...m, prop: retake(m.prop, kind, frames) }))
 }
