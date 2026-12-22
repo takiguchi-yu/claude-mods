@@ -265,10 +265,10 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
     canvas.flush()
   }
   if (cut === 'none') {
-    const inks = gridInks(sec)
+    const inks = gridInks(shot.flow)
     for (let y = 0; y < scene.rows; y += 1) {
       for (let x = 0; x < width; x += 1) {
-        const cell = gridAt(x, y, shot.drift, sec)
+        const cell = gridAt(x, y, shot.flow)
         if (cell !== null) canvas.put(x, y, cell.ch, inks[cell.step]!)
       }
     }

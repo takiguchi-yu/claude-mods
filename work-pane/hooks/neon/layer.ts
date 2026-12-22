@@ -9,13 +9,14 @@ import { MAIN } from '../model'
 import { encode, paintSky } from './backdrop'
 import { launch } from './burst'
 import type { Burst } from './burst'
-import { burstsFor, driftSpeed, endOf, push, startOf } from './fx'
+import { burstsFor, endOf, push, startOf } from './fx'
 import type { FxLog } from './fx'
+import { COLUMN_MS } from './grid'
 
 /** 背景の Raster の key */
 const SKY = 'sky'
-/** 背景を描き直す間隔（ms）。花火の間・ターンの間・それ以外・書き換えられないとき（R184・R186・R194） */
-const PACE = { burst: 66, busy: 200, rest: 250, denied: 1000 } as const
+/** 背景を描き直す間隔（ms）。花火の間・ターンの間・書き換えられないとき（R186・R194・R199） */
+const PACE = { burst: 66, busy: COLUMN_MS, denied: 1000 } as const
 /** 時計がこれより長く止まっていたら、終わったものとみなして始め直す */
 const STALL_MS = 3000
 
@@ -28,9 +29,9 @@ const turnAt = atom({ plugin: 'work-pane', key: 'turnAt' } as const, null as num
 /** 背景を描く場所。出していなければ null */
 type Stand = { requestId: string; columns: number; rows: number; isBusy: boolean }
 let stand: Stand | null = null
-/** 背景の時計（ms）と方眼の流れた量、上げている花火 */
+/** 花火の時計（ms）と、方眼が流れた時間（ms。ターンの間だけ進む。R200）、上げている花火 */
 let ms = 0
-let drift = 0
+let flow = 0
 let bursts: Burst[] = []
 /** 最後に背景を描いた時刻と、いま動いている時計の番号。番号が変わったら、前の時計は次の回で終わる */
 let beat = Number.NEGATIVE_INFINITY
@@ -69,6 +70,7 @@ async function record($: EngineInterface, ev: Omit<Fx, 'seq' | 'at'>): Promise<v
   const count = burstsFor(ev.kind)
   if (count === 0 || stand === null) return
   bursts = launch(bursts, log.seq, count, ms)
+  await wake($) // ターンの外では時計が止まっている（R200）
 }
 
 /** 直近の出来事。描画のフックから読む */
@@ -87,7 +89,7 @@ async function wake($: EngineInterface): Promise<void> {
   if (now - beat < STALL_MS) return
   beat = now
   loop += 1
-  schedule($, loop, PACE.busy)
+  schedule($, loop, bursts.length > 0 ? PACE.burst : PACE.busy)
 }
 
 function schedule($: EngineInterface, mine: number, wait: number): void {
@@ -101,18 +103,22 @@ async function tick($: EngineInterface, mine: number, waited: number): Promise<v
   if (mine !== loop || at === null) return
   beat = await $.clock.now()
   ms += waited
-  drift += (waited / 1000) * driftSpeed(at.isBusy)
+  if (at.isBusy) flow += waited
   bursts = launch(bursts, 0, 0, ms) // 終わった花火を捨てる
   const isDenied = await $.ui.blit({ requestId: at.requestId, key: SKY, columns: at.columns, rows: at.rows, cells: cellsAt(at) }).then(
     out => out.deny !== undefined,
     () => true,
   )
-  schedule($, mine, isDenied ? PACE.denied : bursts.length > 0 ? PACE.burst : at.isBusy ? PACE.busy : PACE.rest)
+  // 書き換えを待つ間に、ターンや花火が始まったり、背景を下げたりしていることがあるので、いまの値で決める
+  if (mine !== loop) return
+  const wait = isDenied ? PACE.denied : bursts.length > 0 ? PACE.burst : stand?.isBusy === true ? PACE.busy : null
+  if (wait === null) beat = Number.NEGATIVE_INFINITY // R200: 動くものが無ければ時計を止める。次は wake が始める
+  else schedule($, mine, wait)
 }
 
 function cellsAt(at: Stand): string {
   const visible = Math.max(20, at.columns - (paneColumns === 0 ? 0 : paneColumns + 3))
-  return encode(paintSky({ columns: at.columns, rows: at.rows, visible, ms, drift, bursts }))
+  return encode(paintSky({ columns: at.columns, rows: at.rows, visible, ms, flow, bursts }))
 }
 
 /** 背景を下げる。動いている時計は番号が合わずに終わる */

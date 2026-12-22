@@ -61,7 +61,8 @@ export type Hit = Fx & { level: Level; start: number }
 /** ある時点の演出（R175〜R181）。時計はどれも ms */
 export type Shot = {
   ms: number
-  drift: number
+  /** 方眼が流れた時間。ターンの間だけ進む（R200） */
+  flow: number
   hits: readonly Hit[]
   bursts: readonly Burst[]
   /** ノードごとの、赤くし始めた時計と終わり（R178） */
@@ -73,7 +74,7 @@ export type Shot = {
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, drift: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0 }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0 }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -83,7 +84,7 @@ export class Stage {
   private readonly fails = new Map<string, { from: number; until: number }>()
   private readonly whites = new Map<string, number>()
   private shakeAt = Number.NEGATIVE_INFINITY
-  private drift = 0
+  private flow = 0
   private last = 0
 
   /** 記録のうち、まだ見ていないものを時計 ms で始める。初めて受け取った記録には反応しない（R180） */
@@ -116,9 +117,9 @@ export class Stage {
     if (count > 0) this.bursts = launch(this.bursts, ev.seq, count, ms)
   }
 
-  /** 時計を進め、終わった演出を捨てる。方眼はターンの間だけ速く流す（R184） */
+  /** 時計を進め、終わった演出を捨てる。方眼はターンの間だけ流す（R200） */
   advance(ms: number, isBusy: boolean): void {
-    this.drift += ((ms - this.last) / 1000) * driftSpeed(isBusy)
+    if (isBusy) this.flow += ms - this.last
     this.last = ms
     this.hits = this.hits.filter(h => ms - h.start < HIT_MS)
     this.bursts = this.bursts.filter(b => ms - b.at < BURST_MS)
@@ -134,9 +135,6 @@ export class Stage {
   at(ms: number): Shot {
     const age = ms - this.shakeAt
     const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, drift: this.drift, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift }
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift }
   }
 }
-
-/** 方眼の流れる速さ（1 秒あたりの行数。R184） */
-export const driftSpeed = (isBusy: boolean): number => (isBusy ? 3.2 : 1.1)

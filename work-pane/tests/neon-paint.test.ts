@@ -11,7 +11,7 @@ import type { Scene, SceneNode } from '../hooks/scene'
 import { paintSky } from '../hooks/neon/backdrop'
 import { launch } from '../hooks/neon/burst'
 import { hexOf, INK, tint } from '../hooks/neon/color'
-import { driftSpeed, Stage, STILL_SHOT } from '../hooks/neon/fx'
+import { Stage, STILL_SHOT } from '../hooks/neon/fx'
 import type { Shot } from '../hooks/neon/fx'
 import { sizeOf } from '../hooks/neon/canvas'
 import { legendOf, MAX_CHARS, paintNeon } from '../hooks/neon/paint'
@@ -287,26 +287,28 @@ test('R183: 9 万字を超えるときは、方眼を先に省き、それでも
 })
 
 describe('背景', () => {
-  const sky = { columns: 120, rows: 30, visible: 120, ms: 0, drift: 0, bursts: [] }
+  const sky = { columns: 120, rows: 30, visible: 120, ms: 0, flow: 0, bursts: [] }
   const charAt = (w: Uint32Array, i: number) => String.fromCharCode(w[i * 3]!)
 
-  test('R184: 方眼は 10 桁・5 行おきで、流れると動く。ターンの間は速く流す', () => {
+  test('R184: 方眼は 10 桁・5 行おきで、流れると動く', () => {
     const still = paintSky(sky)
     expect(still.length).toBe(120 * 30 * 3)
     const row = Array.from({ length: 120 }, (_, x) => charAt(still, 120 * 2 + x)).join('')
     expect(row.replace(/ /g, '').length).toBe(12)
     expect(row).toMatch(/^( {0,9}│ {0,9})+$/)
-    expect([...paintSky({ ...sky, drift: 1 })]).not.toEqual([...still])
-    expect(driftSpeed(true)).toBeGreaterThan(driftSpeed(false))
+    expect([...paintSky({ ...sky, flow: 1000 })]).not.toEqual([...still])
+    // 花火のために時計だけが進んでも、方眼と光の帯は動かない（R200）
+    expect([...paintSky({ ...sky, ms: 5000 })]).toEqual([...still])
   })
 
-  test('R195: 描き直しの間隔にかかわらず、方眼が 1 秒に進む量は同じ', () => {
-    for (const isBusy of [true, false])
-      for (const step of [50, 200, 250]) {
-        const stage = new Stage()
-        for (let ms = step; ms <= 1000; ms += step) stage.advance(ms, isBusy)
-        expect(Math.abs(stage.at(1000).drift - driftSpeed(isBusy))).toBeLessThan(1e-9)
-      }
+  test('R195・R200: 描き直しの間隔にかかわらず、方眼が 1 秒に進む量は同じ。ターンの外では進まない', () => {
+    for (const step of [50, 200, 250]) {
+      const stage = new Stage()
+      for (let ms = step; ms <= 1000; ms += step) stage.advance(ms, true)
+      expect(stage.at(1000).flow).toBe(1000)
+      for (let ms = 1000 + step; ms <= 3000; ms += step) stage.advance(ms, false)
+      expect(stage.at(3000).flow).toBe(1000)
+    }
   })
 
   test('R185: 花火は背景と同じマスに描き、右のペインに隠れる側には開かせない。背景色は塗らない', () => {

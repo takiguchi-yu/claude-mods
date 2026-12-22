@@ -511,31 +511,97 @@ describe('枠・数値・背景', () => {
     await ui.unmount()
   })
 
-  test('R186: 背景を書き換えられない間は 1 秒ごとに試し、書き換えられるようになったら元の速さに戻す', async ($, on) => {
-    engine(on)
-    const clock = mock.clock(on, { now: T0 })
+  /** 背景だけを出し、書き換えの回数と、最後に描いた縦線の桁（10 桁おきなので 0〜9）を見る */
+  async function skyOf($: Engine, on: On, clock: ReturnType<typeof mock.clock>) {
+    const at = { blits: 0, isRefused: false, column: -1, dots: 0 }
     on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
-    let blits = 0
-    let isRefused = false
-    on('ui.blit', () => {
-      blits += 1
-      return (isRefused ? { deny: 'hidden' } : { value: {} }) as never
+    on('ui.blit', (_, e) => {
+      at.blits += 1
+      const words = new Uint32Array(Uint8Array.from(atob((e as unknown as { cells: string }).cells), c => c.charCodeAt(0)).buffer)
+      const row = Array.from({ length: 120 }, (_, x) => String.fromCharCode(words[(120 * 2 + x) * 3]!))
+      const crossing = Array.from({ length: 120 }, (_, x) => String.fromCharCode(words[(120 * 3 + x) * 3]!))
+      at.column = [row, crossing].map(r => r.findIndex(ch => ch === '│')).find(x => x >= 0) ?? -1
+      at.dots = Array.from({ length: words.length / 3 }, (_, k) => words[k * 3]!).filter(c => c > 0x2800 && c <= 0x28ff).length
+      return (at.isRefused ? { deny: 'hidden' } : { value: {} }) as never
     })
     await start($)
     const sky = await $.ui.mount(SKY as never)
     /** ms 進める間に背景を書き換えた回数 */
     const during = async (ms: number) => {
-      const was = blits
+      const was = at.blits
       for (let t = 0; t < ms; t += 50) await clock.advance(50)
-      return blits - was
+      return at.blits - was
     }
-    expect(await during(2000)).toBeGreaterThanOrEqual(6) // ターンの外では 0.25 秒ごと
-    isRefused = true
+    return { at, during, close: () => sky.unmount() }
+  }
+
+  test('R199: ターンの間、背景の縦線は、1 回の描き直しで必ず 1 桁だけ進む', async ($, on) => {
+    engine(on)
+    tools(on)
+    const clock = mock.clock(on, { now: T0 })
+    const sky = await skyOf($, on, clock)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    await sky.during(400)
+    const steps: number[] = []
+    for (let k = 0; k < 20; k += 1) {
+      const [column, blits] = [sky.at.column, sky.at.blits]
+      while (sky.at.blits === blits) await clock.advance(50)
+      steps.push((column - sky.at.column + 10) % 10)
+    }
+    expect(steps).toEqual(steps.map(() => 1))
+    await sky.close()
+  })
+
+  test('R200: ターンの外では背景を描き直さない。花火は最後まで描いてから止まり、ターンが始まるとまた流れる', async ($, on) => {
+    engine(on)
+    tools(on)
+    const clock = mock.clock(on, { now: T0 })
+    const sky = await skyOf($, on, clock)
+    await sky.during(1000)
+    const still = sky.at.column
+    expect(await sky.during(10_000)).toBe(0)
+    // 長く止まっていたあとでも、花火は上がり、消えてから止まる。その間も方眼は動かない
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
+    await clock.settle()
+    expect(await sky.during(500)).toBeGreaterThan(3)
+    expect(sky.at.dots).toBeGreaterThan(0)
+    await sky.during(6000)
+    expect([sky.at.dots, sky.at.column]).toEqual([0, still])
+    expect(await sky.during(3000)).toBe(0)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    expect(await sky.during(2000)).toBeGreaterThanOrEqual(8)
+    await endTurn($, 'answer')
+    await clock.settle()
+    await sky.during(6000)
+    expect(await sky.during(3000)).toBe(0)
+    await sky.close()
+  })
+
+  test('R186: 背景を書き換えられない間は 1 秒ごとに試し、書き換えられるようになったら元の速さに戻す', async ($, on) => {
+    engine(on)
+    tools(on)
+    const clock = mock.clock(on, { now: T0 })
+    const { at, during, close } = await skyOf($, on, clock)
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    expect(await during(2000)).toBeGreaterThanOrEqual(8)
+    at.isRefused = true
     await during(1000)
     expect(await during(4000)).toBeLessThanOrEqual(4)
-    isRefused = false
+    at.isRefused = false
     await during(1000)
-    expect(await during(2000)).toBeGreaterThanOrEqual(6)
-    await sky.unmount()
+    expect(await during(2000)).toBeGreaterThanOrEqual(8)
+    // 書き換えられないままターンが終わったら、書き換えられるまで試し、1 回描いて止まる
+    at.isRefused = true
+    await during(1000)
+    await endTurn($, 'answer')
+    await during(8000)
+    expect(await during(2000)).toBeGreaterThanOrEqual(1)
+    at.isRefused = false
+    await during(2000)
+    expect(await during(3000)).toBe(0)
+    await close()
   })
 })

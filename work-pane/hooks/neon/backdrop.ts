@@ -15,19 +15,18 @@ const BIT: readonly (readonly number[])[] = [
 /** 16 段に丸めた色。Raster が 1 度に出せる色の組は 1024 までなので、段を減らす */
 const packed = (c: Rgb): number => c.reduce((n, v) => (n << 8) | (Math.round(Math.max(0, Math.min(255, v)) / 17) * 17), 0)
 
-/** visible は花火を開かせる幅（桁）。右のペインの下は見えないので、会話の側にだけ上げる */
-export type Sky = { columns: number; rows: number; visible: number; ms: number; drift: number; bursts: readonly Burst[] }
+/** visible は花火を開かせる幅（桁）。右のペインの下は見えないので、会話の側にだけ上げる。ms は花火の時計、flow は方眼が流れた時間（ms） */
+export type Sky = { columns: number; rows: number; visible: number; ms: number; flow: number; bursts: readonly Burst[] }
 
 /** 背景 1 コマ。返すのは [文字, 文字色, 背景色] を行の順に並べたもの */
 export function paintSky(sky: Sky): Uint32Array {
-  const { columns, rows, ms, drift } = sky
+  const { columns, rows, ms, flow } = sky
   const words = new Uint32Array(columns * rows * 3)
-  const sec = ms / 1000
-  const inks = gridInks(sec).map(packed)
+  const inks = gridInks(flow).map(packed)
   for (let y = 0; y < rows; y += 1) {
     for (let x = 0; x < columns; x += 1) {
       const i = (y * columns + x) * 3
-      const cell = gridAt(x, y, drift, sec)
+      const cell = gridAt(x, y, flow)
       words[i] = cell === null ? SPACE : cell.ch.charCodeAt(0)
       words[i + 1] = cell === null ? DEFAULT : inks[cell.step]!
       words[i + 2] = DEFAULT

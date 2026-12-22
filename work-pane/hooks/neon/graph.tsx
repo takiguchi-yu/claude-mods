@@ -12,8 +12,8 @@ import { legendOf, paintNeon } from './paint'
 /** isSprite はドット絵で描くか（R168）、isBusy は main のターンの間か、fx は直近の出来事（R161） */
 export type NeonScene = Scene & { isSprite: boolean; isBusy: boolean; fx: readonly Fx[] }
 
-/** 方眼と ✦ を流すだけのときに描き直す間隔（ms）。ターンの外では間を空けて、端末の描き直しを減らす */
-const FLOW_MS = { busy: 100, rest: 250 } as const
+/** ターンの間に描き直す間隔（ms）。✦ が 1 マス進む時間に合わせる。間を空けると ✦ が 2 マスずつ飛ぶ */
+const FLOW_MS = 100
 
 const stages = new WeakMap<object, Stage>()
 
@@ -37,7 +37,8 @@ const neon: Skin<NeonScene> = {
     const stage = stageOf(surface)
     const wasActive = stage.isActive() // 演出が終わった回も、元の見た目に戻すために描く
     stage.advance(ms, scene.isBusy)
-    return wasActive || ms % (scene.isBusy ? FLOW_MS.busy : FLOW_MS.rest) === 0
+    // ターンの外では方眼を止める（R200）。動いているサブエージェントやサブセッションの線は、../graph.tsx が描き直す
+    return wasActive || (scene.isBusy && ms % FLOW_MS === 0)
   },
   background: NIGHT,
 }
