@@ -16,7 +16,7 @@ commit の前には `.githooks/pre-commit` が、stage したファイルのあ�
 
 | セッション | 読んでいる場所 | 反映のしかた |
 | --- | --- | --- |
-| ふつうの対話セッション | このフォルダ（`~/.claude/settings.json` の `CLAUDE_CODE_PLUGIN_DIRS`） | 保存のたびに読み直す。何もしない |
+| ふつうの対話セッション | このフォルダ（`~/.claude/settings.json` の `CLAUDE_CODE_PLUGIN_DIRS`） | 保存のたびに読み直す。ターンの途中で保存した分は、ターンが終わってから替わる。何もしない |
 | herdr の新しいペインの claude | 読まない（`~/.claude-personal` の設定で動き、上の env が無い） | `herdr agent start <名前> --kind claude --pane <id> -- --plugin-dir <このフォルダ>` で起動する |
 | plugin-authoring スキルでホットリロードを有効にしたセッション | `~/.claude/dev-mods/<セッション ID>/work-pane/` のコピー | `scripts/sync-dev.sh work-pane <セッション ID>` で写す。写すまで古い版のまま |
 
@@ -60,8 +60,8 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 | `fx.ts` | 出来事の段階（小・中・大・失敗）と、演出の時計 `Stage`。明滅の間隔もここで抑える |
 | `graph.tsx`・`paint.ts`・`place.ts`・`sprites.ts` | ネオンのグラフ。`place.ts` が `scene.ts` の場面をドット絵の並びに置き直し、`paint.ts` が塗る |
 | `burst.ts`・`grid.ts`・`backdrop.ts` | 花火・方眼・会話の余白の背景 |
-| `parts.tsx` と `edge.tsx`・`title.tsx`・`cost.tsx`・`bar.tsx`・`gauge.tsx` | 欄の枠・見出し・費用・進捗バー・ゲージ |
-| `canvas.ts`・`color.ts`・`flow.ts` | 図の面、色の計算、色を流す時計 |
+| `parts.tsx` と `edge.tsx`・`cost.tsx`・`bar.tsx` | 欄の枠・見出し・費用・進捗バー |
+| `canvas.ts`・`color.ts`・`tween.ts` | 図の面、色の計算（`tint` がタスクの進み具合を色にする）、費用とバーを新しい値まで動かす時計 |
 
 変えるときに当たるエンジンの制約:
 

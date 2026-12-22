@@ -319,7 +319,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   const inner = width - 4
   const isBusy = (await read($, turnAt)) !== null
   /** ネオンの部品（R159）。オフの設定と、端末でない画面では null（R160・R193） */
-  const glow = isNeon && e.surface === 'terminal' && 'Client' in ui ? partsOf(ui, width, isBusy) : null
+  const glow = isNeon && e.surface === 'terminal' && 'Client' in ui ? partsOf(ui, width, isBusy, view.total === 0 ? 0 : view.done / view.total) : null
   coverWith(isBand ? 0 : width)
   const costOf = (usd: number | null) => glow?.cost(usd) ?? <Text dimColor>{costText(usd)}</Text>
 
@@ -354,7 +354,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     <Box flexDirection="column" {...(glow === null ? { borderStyle: 'round' as const, borderColor: 'subtle', paddingX: 1 } : { paddingX: 2, paddingY: 1 })}>
       {glow?.edges(title)}
       <Box flexDirection="row" justifyContent="space-between">
-        {glow?.title(title, title) ?? <Text bold>{title}</Text>}
+        {glow?.title(title) ?? <Text bold>{title}</Text>}
         {aside ?? <Text> </Text>}
       </Box>
       {body}
@@ -378,12 +378,11 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       </Box>
     ) : null
 
-  // R189〜R191: 右のペインだけ、タスクの進み具合とターンのゲージを足す
+  // R189・R191: 右のペインだけ、タスクの進み具合を足す。タスクの欄を出しているときは、そちらのバーに任せる
   const bars =
-    glow === null || isBand ? null : (
+    glow === null || isBand || view.total === 0 || shownTab === 'tasks' ? null : (
       <Box flexDirection="column" key="bars">
-        {view.total > 0 && shownTab !== 'tasks' ? glow.bar('overall', view.done / view.total, Math.max(4, inner - 6 - cellsOf(`${view.done}/${view.total}`)), `${view.done}/${view.total}`) : null}
-        {glow.gauge(inner)}
+        {glow.bar('overall', view.done / view.total, Math.max(4, inner - 6 - cellsOf(`${view.done}/${view.total}`)), `${view.done}/${view.total}`)}
       </Box>
     )
 

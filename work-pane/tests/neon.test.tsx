@@ -4,7 +4,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On, RenderElement } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 import type { NeonScene } from '../hooks/neon/graph'
-import { hexOf, rainbow } from '../hooks/neon/color'
+import { hexOf, tint } from '../hooks/neon/color'
 import { MAX_CHARS } from '../hooks/neon/paint'
 import { agentInfo, bytes, engine, PANE, ROOT, WORK } from './engine'
 
@@ -270,7 +270,7 @@ describe('グラフ', () => {
     await ui.unmount()
   })
 
-  test('R182: 動きを減らす設定では、出来事に反応せず、線に ✦ も流さず、時間が経っても図・枠・ゲージが変わらない', async ($, on) => {
+  test('R182: 動きを減らす設定では、出来事に反応せず、線に ✦ も流さず、時間が経っても図と枠が変わらない', async ($, on) => {
     engine(on).agents = [agentInfo('running')] // main からの線に ✦ が流れ続ける場面
     const clock = mock.clock(on, { now: T0 })
     const answer = tools(on)
@@ -279,7 +279,7 @@ describe('グラフ', () => {
     const ui = await openPane($)
     expect(await textIn(ui, 'neon')).toContain('✦')
     await ui.setMotionReduced(true)
-    const all = async () => JSON.stringify(await Promise.all(['neon', 'edge:状況:top', 'title:状況', 'cost', 'gauge'].map(k => ui.drawn({ in: k }))))
+    const all = async () => JSON.stringify(await Promise.all(['neon', 'edge:状況:top', 'cost'].map(k => ui.drawn({ in: k }))))
     answer.ran = { result: {}, isError: true }
     await $.tool.call({ tool: 'Bash', command: 'false' })
     await clock.settle()
@@ -287,7 +287,6 @@ describe('グラフ', () => {
     await ui.advance(700)
     expect(await all()).toBe(was)
     expect(await textIn(ui, 'neon')).not.toMatch(/[╲╱✦]|Live/)
-    expect((await textIn(ui, 'gauge')).replace(/\s/g, '')).toMatch(/^▱+$/)
     await ui.unmount()
   })
 
@@ -333,20 +332,52 @@ describe('枠・数値・背景', () => {
     return ui
   }
 
-  test('R187: 枠は 4 辺とも虹色で、時間とともに色が流れる。内側の幅はオフのときと同じ', async ($, on) => {
+  test('R187・R196〜R198: 枠の色は、タスクが無ければ青 1 色で、進むほど広がり、全部済むと虹色になる。見出しと費用の色は変えない（R197・R198）', async ($, on) => {
     engine(on)
-    mock.clock(on, { now: T0 })
+    const clock = mock.clock(on, { now: T0 })
+    let n = 0
+    on('tool.call', (_, e) => (e.tool === 'TaskCreate' ? { result: { task: { id: String((n += 1)), subject: 'x' } } } : { result: {} }) as never)
     await start($)
     const ui = await openPane($)
     const inks = async (key: string) => (await ui.findAll({ type: 'Text', in: key })).map(t => t.props.color as string | undefined).filter(c => c !== undefined)
-    for (const side of ['top', 'bottom'] as const) expect(new Set(await inks(`edge:状況:${side}`)).size).toBeGreaterThan(10)
-    const was = [await inks('edge:状況:top'), await inks('title:状況')]
-    await ui.advance(500)
-    const now = [await inks('edge:状況:top'), await inks('title:状況')]
-    expect(now[0]).not.toEqual(was[0])
-    expect(now[1]).not.toEqual(was[1])
+    const kinds = async (key: string) => new Set(await inks(key)).size
+    const keys = ['edge:状況:top', 'edge:状況:bottom']
+    const titles = async () => (await Promise.all([/^状況$/, /^エージェント$/].map(text => ui.find({ type: 'Text', text })))).map(t => t?.props.color)
+    for (const key of keys) expect(await kinds(key)).toBe(1)
+    const none = await inks('edge:状況:top')
+    const cost = await inks('cost')
+    expect(cost).toEqual([hexOf(tint(0, 0))])
+    expect(await titles()).toEqual([cost[0], cost[0]])
+    for (const subject of ['A', 'B']) await $.tool.call({ tool: 'TaskCreate', subject, description: '' })
+    await clock.settle()
+    expect(await inks('edge:状況:top')).toEqual(none) // 0% はタスクが無いときと同じ
+    const widths = [await kinds('edge:状況:top')]
+    for (const taskId of ['1', '2']) {
+      await $.tool.call({ tool: 'TaskUpdate', taskId, status: 'completed' })
+      await clock.settle()
+      widths.push(await kinds('edge:状況:top'))
+    }
+    // 見出しと費用は、全部済んでも色を変えない（R198）
+    expect(await inks('cost')).toEqual(cost)
+    expect(await titles()).toEqual([cost[0], cost[0]])
+    expect(widths[1]).toBeGreaterThan(widths[0]!)
+    expect(widths[2]).toBeGreaterThan(widths[1]!)
     // グラフの場面は、オフのときと同じ「欄の幅から枠と余白の 4 桁を引いた」幅で作る
     expect((await sceneIn(ui)).columns).toBe(WIDE.props.bodyColumns - 4)
+    await ui.unmount()
+  })
+
+  test('R187: 枠はターンの間だけ明るい', async ($, on) => {
+    engine(on)
+    tools(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openPane($)
+    const ink = async () => (await ui.findAll({ type: 'Text', in: 'edge:状況:top' })).map(t => t.props.color).find(c => c !== undefined)
+    expect(await ink()).toBe(hexOf(tint(0, 0, 0.65)))
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    expect(await ink()).toBe(hexOf(tint(0, 0, 1)))
     await ui.unmount()
   })
 
@@ -369,7 +400,7 @@ describe('枠・数値・背景', () => {
     await ui.unmount()
   })
 
-  test('R189・R190: 右のペインではバーとゲージを出し、ゲージはターンの間だけ動く', async ($, on) => {
+  test('R189: 右のペインでは状況の欄にバーを出し、バーの下に行を足さない。タスクが無ければ見出しだけにする', async ($, on) => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })
     let n = 0
@@ -378,31 +409,26 @@ describe('枠・数値・背景', () => {
     on('turn.complete', () => ({ text: '' }))
     await start($)
     const ui = await openPane($)
-    expect(await ui.find({ type: 'Client', key: 'overall' })).toBeUndefined() // タスクが無い
+    /** 状況の欄の、枠と費用を除いた部品 */
+    const inStatus = async () => {
+      const keys = (await ui.findAll({ type: 'Client' })).map(c => String(c.key))
+      return keys.slice(keys.indexOf('cost') + 1, keys.indexOf('edge:エージェント:top')).filter(k => !k.startsWith('edge:'))
+    }
+    expect(await inStatus()).toEqual([]) // タスクが無い
     await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
     await $.tool.call({ tool: 'TaskCreate', subject: 'B', description: '' })
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
     await clock.settle()
     await ui.advance(1000)
     expect(await textIn(ui, 'overall')).toMatch(/50% 1\/2/)
-    const gauge = async () => JSON.stringify(await ui.drawn({ in: 'gauge' }))
-    const rest = await gauge()
-    expect((await textIn(ui, 'gauge')).replace(/\s/g, '')).toMatch(/^▱+$/) // 光の帯を残さず、目盛りだけにする
-    await ui.advance(300)
-    expect(await gauge()).toBe(rest)
-    await $.turn.start({ text: '', turnId: 't1' })
-    await clock.settle()
-    await ui.advance(100)
-    const moving = await gauge()
-    await ui.advance(100)
-    expect(await gauge()).not.toBe(moving)
+    expect(await inStatus()).toEqual(['overall'])
     await ui.press({ key: 'tab:tasks' })
     expect(await ui.find({ type: 'Client', key: 'overall' })).toBeUndefined() // タスクの欄のバーだけを出す
     expect(await ui.find({ type: 'Client', key: 'progress' })).toBeDefined()
     await ui.unmount()
   })
 
-  test('R191: 帯では、状況のバーとゲージを出さず、ほかの mod の分を空けた行数に収める', async ($, on) => {
+  test('R191: 帯では、状況のバーを出さず、ほかの mod の分を空けた行数に収める', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     world.agents = [agentInfo('running'), { ...agentInfo('running'), id: 'a2' }]
@@ -411,16 +437,15 @@ describe('枠・数値・背景', () => {
     const open = async (maxRows: number) => {
       const ui = await openBand($, clock, maxRows)
       const got = await Promise.all([
-        ui.find({ type: 'Client', key: 'gauge' }),
         ui.find({ type: 'Client', key: 'overall' }),
         ui.find({ type: 'Client', key: 'edge:エージェント:top' }),
         ui.find({ type: 'Client', key: 'neon' }),
       ])
       await ui.unmount()
-      return { gauge: got[0], bar: got[1], edge: got[2], scene: got[3]?.props.props as NeonScene }
+      return { bar: got[0], edge: got[1], scene: got[2]?.props.props as NeonScene }
     }
     const tall = await open(33)
-    expect([tall.gauge, tall.bar]).toEqual([undefined, undefined])
+    expect(tall.bar).toBeUndefined()
     expect(tall.edge).toBeDefined()
     expect(tall.scene.isSprite).toBe(true)
     // 図と注記のほかに 10 行（ボタン・枠 2・見出し・凡例・区切り線・インスペクタ 3・ヒント）を使い、4 行をほかの mod に空ける
@@ -448,9 +473,9 @@ describe('枠・数値・背景', () => {
       await ui.unmount()
     })
 
-  test('R194: ターンの間も、枠と見出しは 0.25 秒、ゲージは 0.1 秒、背景は 0.2 秒より細かく描き直さない', async ($, on) => {
+  test('R194: ターンの間も、枠・費用・進捗バーは描き直さず、背景は 0.2 秒より細かく描き直さない', async ($, on) => {
     engine(on)
-    tools(on)
+    const answer = tools(on)
     const clock = mock.clock(on, { now: T0 })
     let blits = 0
     on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
@@ -460,9 +485,12 @@ describe('枠・数値・背景', () => {
     })
     await start($)
     const ui = await openPane($)
+    answer.ran = { result: { task: { id: '1', subject: 'A' } } }
+    await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
     await $.turn.start({ text: '', turnId: 't1' })
     await clock.settle()
-    const keys = ['edge:状況:top', 'edge:状況:bottom', 'title:状況', 'gauge'] // 左右の辺は、テストの道具では高さが 0 になる
+    expect(await ui.find({ type: 'Client', key: 'overall' })).toBeDefined()
+    const keys = ['edge:状況:top', 'edge:状況:bottom', 'cost', 'overall'] // 左右の辺は、テストの道具では高さが 0 になる
     const drawn = () => Promise.all(keys.map(async key => JSON.stringify(await ui.drawn({ in: key }))))
     const changes = keys.map(() => 0)
     let was = await drawn()
@@ -472,13 +500,7 @@ describe('枠・数値・背景', () => {
       now.forEach((d, i) => (changes[i]! += d === was[i] ? 0 : 1))
       was = now
     }
-    const [top, bottom, title, gauge] = changes as [number, number, number, number]
-    for (const n of [top, bottom, title]) {
-      expect(n).toBeLessThanOrEqual(4)
-      expect(n).toBeGreaterThanOrEqual(3)
-    }
-    expect(gauge).toBeLessThanOrEqual(10)
-    expect(gauge).toBeGreaterThanOrEqual(8)
+    expect(changes).toEqual([0, 0, 0, 0])
     const sky = await $.ui.mount(SKY as never)
     await clock.advance(200)
     blits = 0
@@ -486,23 +508,6 @@ describe('枠・数値・背景', () => {
     expect(blits).toBeLessThanOrEqual(10)
     expect(blits).toBeGreaterThanOrEqual(8)
     await sky.unmount()
-    await ui.unmount()
-  })
-
-  test('R195: 描き直しの間隔にかかわらず、1 秒後の虹色とゲージは 1 秒分だけ進んでいる', async ($, on) => {
-    engine(on)
-    tools(on)
-    const clock = mock.clock(on, { now: T0 })
-    await start($)
-    await $.turn.start({ text: '', turnId: 't1' })
-    await clock.settle()
-    const ui = await openPane($)
-    await ui.advance(1000)
-    const title = (await ui.findAll({ type: 'Text', in: 'title:状況' })).map(t => t.props.color).filter(c => c !== undefined)
-    expect(title).toEqual([0, 1].map(i => hexOf(rainbow(i * 4, 0, 1))))
-    // 光の帯は 1 秒に 2.2 周するので、1 秒後の頭は左から 2 割の所にある
-    const cells = [...(await textIn(ui, 'gauge')).split('\n')[0]!]
-    expect(Math.abs(cells.indexOf('▱') / cells.length - 0.2)).toBeLessThan(0.03)
     await ui.unmount()
   })
 

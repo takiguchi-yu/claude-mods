@@ -1,36 +1,39 @@
-// 欄のネオンの部品（R187〜R192）: 虹色の枠・見出し・費用・進捗バー・ゲージと、1 行の要約の数字の色。
+// 欄のネオンの部品（R187〜R192・R196）: 枠・見出し・費用・進捗バーと、1 行の要約の数字の色。
 // 欄に何を出すかは register.tsx が決め、ここは同じ行数・同じ内側の幅で見た目だけを替える。
 import type { Elements, RenderElement } from 'claude-code'
 
-import { hexOf, INK } from './color'
+import { hexOf, INK, tint } from './color'
 
-type Ui = Pick<Elements['terminal'], 'Box' | 'Client'>
+type Ui = Pick<Elements['terminal'], 'Box' | 'Client' | 'Text'>
 
-/** columns は欄の幅（枠を含む） */
-export function partsOf(ui: Ui, columns: number, isBusy: boolean) {
-  const { Box, Client } = ui
+/** columns は欄の幅（枠を含む）、progress はタスクの進み具合（0〜1。タスクが無ければ 0。R196・R197） */
+export function partsOf(ui: Ui, columns: number, isBusy: boolean, progress: number) {
+  const { Box, Client, Text } = ui
   return {
     /** 枠の 4 辺。文字の 1 色の枠の代わりに、欄の余白の上に重ねる */
     edges: (id: string): RenderElement[] => [
       <Box key="top" position="absolute" top={0} left={0} right={0} height={1}>
-        <Client key={`edge:${id}:top`} module="./edge.tsx" props={{ side: 'top', columns, isBusy }} width="100%" height={1} />
+        <Client key={`edge:${id}:top`} module="./edge.tsx" props={{ side: 'top', columns, isBusy, progress }} width="100%" height={1} />
       </Box>,
       <Box key="left" position="absolute" top={1} bottom={1} left={0} width={1}>
-        <Client key={`edge:${id}:left`} module="./edge.tsx" props={{ side: 'left', columns, isBusy }} width={1} height="100%" />
+        <Client key={`edge:${id}:left`} module="./edge.tsx" props={{ side: 'left', columns, isBusy, progress }} width={1} height="100%" />
       </Box>,
       <Box key="right" position="absolute" top={1} bottom={1} right={0} width={1}>
-        <Client key={`edge:${id}:right`} module="./edge.tsx" props={{ side: 'right', columns, isBusy }} width={1} height="100%" />
+        <Client key={`edge:${id}:right`} module="./edge.tsx" props={{ side: 'right', columns, isBusy, progress }} width={1} height="100%" />
       </Box>,
       <Box key="bottom" position="absolute" bottom={0} left={0} right={0} height={1}>
-        <Client key={`edge:${id}:bottom`} module="./edge.tsx" props={{ side: 'bottom', columns, isBusy }} width="100%" height={1} />
+        <Client key={`edge:${id}:bottom`} module="./edge.tsx" props={{ side: 'bottom', columns, isBusy, progress }} width="100%" height={1} />
       </Box>,
     ],
-    title: (id: string, text: string): RenderElement => <Client key={`title:${id}`} module="./title.tsx" props={{ text }} />,
-    cost: (usd: number | null): RenderElement => <Client key="cost" module="./cost.tsx" props={{ usd, isBusy }} />,
-    bar: (key: string, ratio: number, cells: number, label?: string): RenderElement => (
-      <Client key={key} module="./bar.tsx" props={{ ratio, cells, isBusy, ...(label === undefined ? {} : { label }) }} />
+    title: (text: string): RenderElement => (
+      <Text key={`title:${text}`} bold color={hexOf(tint(0, 0))}>
+        {text}
+      </Text>
     ),
-    gauge: (cells: number): RenderElement => <Client key="gauge" module="./gauge.tsx" props={{ cells, isBusy }} />,
+    cost: (usd: number | null): RenderElement => <Client key="cost" module="./cost.tsx" props={{ usd }} />,
+    bar: (key: string, ratio: number, cells: number, label?: string): RenderElement => (
+      <Client key={key} module="./bar.tsx" props={{ ratio, cells, ...(label === undefined ? {} : { label }) }} />
+    ),
   }
 }
 

@@ -10,13 +10,14 @@ import { buildScene } from '../hooks/scene'
 import type { Scene, SceneNode } from '../hooks/scene'
 import { paintSky } from '../hooks/neon/backdrop'
 import { launch } from '../hooks/neon/burst'
-import { hexOf, INK } from '../hooks/neon/color'
+import { hexOf, INK, tint } from '../hooks/neon/color'
 import { driftSpeed, Stage, STILL_SHOT } from '../hooks/neon/fx'
 import type { Shot } from '../hooks/neon/fx'
 import { sizeOf } from '../hooks/neon/canvas'
 import { legendOf, MAX_CHARS, paintNeon } from '../hooks/neon/paint'
 import { litDigits } from '../hooks/neon/parts'
 import { place } from '../hooks/neon/place'
+import { tween } from '../hooks/neon/tween'
 import type { Fx, FxKind, Touch } from '../types'
 
 const T = 1_000_000
@@ -299,6 +300,15 @@ describe('背景', () => {
     expect(driftSpeed(true)).toBeGreaterThan(driftSpeed(false))
   })
 
+  test('R195: 描き直しの間隔にかかわらず、方眼が 1 秒に進む量は同じ', () => {
+    for (const isBusy of [true, false])
+      for (const step of [50, 200, 250]) {
+        const stage = new Stage()
+        for (let ms = step; ms <= 1000; ms += step) stage.advance(ms, isBusy)
+        expect(Math.abs(stage.at(1000).drift - driftSpeed(isBusy))).toBeLessThan(1e-9)
+      }
+  })
+
   test('R185: 花火は背景と同じマスに描き、右のペインに隠れる側には開かせない。背景色は塗らない', () => {
     const bursts = launch([], 3, 4, 0)
     const litIn = (cells: Uint32Array) => Array.from({ length: 120 * 30 }, (_, i) => i).filter(i => /[✦*\u2801-\u28ff]/.test(charAt(cells, i)))
@@ -319,6 +329,50 @@ describe('背景', () => {
       expect(new Set(Array.from({ length: 400 * 100 }, (_, i) => w[i * 3 + 1])).size).toBeLessThanOrEqual(1024)
     }
   })
+})
+
+test('R196: 進み具合の色は、0% で青 1 色、進むほど色相の幅が広がって濃くなり、100% で虹色を 1 周する', () => {
+  const shares = Array.from({ length: 12 }, (_, i) => i / 12)
+  const kinds = (progress: number) => new Set(shares.map(s => hexOf(tint(s, progress)))).size
+  /** 色の濃さ。いちばん強い成分に対する、いちばん弱い成分の少なさ */
+  const depth = (progress: number) => 1 - Math.min(...tint(0, progress)) / Math.max(...tint(0, progress))
+  expect(kinds(0)).toBe(1)
+  const [r, g, b] = tint(0, 0)
+  expect(b > g && g > r).toBe(true) // 青
+  expect(depth(0.5)).toBeGreaterThan(depth(0))
+  expect(depth(1)).toBeGreaterThan(depth(0.5))
+  // 半分では青から赤までで、緑はまだ出ない。全部済むと、赤・緑・青のそれぞれがいちばん強い所がある
+  const strongest = (progress: number) => new Set(shares.map(s => tint(s, progress)).map(c => c.indexOf(Math.max(...c))))
+  expect([...strongest(0.5)].sort()).toEqual([0, 2])
+  expect([...strongest(1)].sort()).toEqual([0, 1, 2])
+})
+
+test('R194: 費用とバーの時計は、値が変わったときだけ動き、新しい値に着いたら止まる', () => {
+  let tick: (() => void) | null = null
+  const surface = {
+    state: undefined as unknown,
+    isMotionReduced: false,
+    setState(s: unknown) {
+      this.state = s
+    },
+    every(_: number, f: () => void) {
+      tick = f
+      return () => (tick = null)
+    },
+  }
+  const shown = (to: number) => tween(surface as never, to, 100)!
+  const step = () => tick?.()
+  expect(shown(1)).toBe(1) // 最初に描いたときは動かさない
+  expect(tick).toBeNull()
+  for (const to of [3, 5]) {
+    expect(shown(to)).toBe(to - 2)
+    expect(tick).not.toBeNull()
+    step()
+    expect(shown(to) > to - 2 && shown(to) < to).toBe(true)
+    step()
+    expect(shown(to)).toBe(to)
+    expect(tick).toBeNull()
+  }
 })
 
 test('R192: 1 行の要約は、数字だけに色を付け、文字は変えない', () => {

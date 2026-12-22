@@ -1,4 +1,4 @@
-// ネオンの色（R167・R172・R187）: 演出の層だけが使う固定の色と、虹色・濃淡の計算。
+// ネオンの色（R167・R172・R196）: 演出の層だけが使う固定の色と、進み具合の色・濃淡の計算。
 // 虹色と光の濃淡はテーマの色名では作れないので、値で持つ。
 
 export type Rgb = readonly [number, number, number]
@@ -18,7 +18,7 @@ export const INK = {
   sub: [130, 132, 162],
   /** 終わったもの・止まったものの紫（R172） */
   ash: [86, 78, 112],
-  /** 方眼とゲージの下地 */
+  /** 方眼とバーの下地 */
   grid: [34, 24, 74],
 } as const satisfies Record<string, Rgb>
 
@@ -42,8 +42,14 @@ export function hexOf(c: Rgb): string {
   return `#${c.map(v => (Math.round(clamp(v, 0, 255) / 17) * 17).toString(16).padStart(2, '0')).join('')}`
 }
 
-/** 枠・見出し・費用・バーに流す虹色（R187）。x・y は桁と行、sec は秒 */
-export const rainbow = (x: number, y: number, sec: number, v = 1): Rgb => hsv(x * 0.012 + y * 0.03 - sec * 0.18, 0.85, v)
+/** 進み具合の色の起点の色相（青） */
+const BLUE = 0.58
+
+/**
+ * 枠とバーの色（R196）。share は部品の端から端までの位置（0〜1）、progress はタスクの進み具合（0〜1）。
+ * 0 なら淡い青 1 色で、進むほど端から端までの色相の幅が広がって濃くなり、1 で虹色を 1 周する
+ */
+export const tint = (share: number, progress: number, v = 1): Rgb => hsv(BLUE + progress * share, 0.45 + 0.4 * progress, v)
 
 /** 同じ組にはいつも同じ値を返す 0〜1 の乱数。コマごとに粒の飛ぶ向きが変わらないようにする */
 export function hash(a: number, b: number): number {
