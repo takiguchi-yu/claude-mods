@@ -1,6 +1,6 @@
 # README の work-pane.gif と work-pane.png を撮り直す vhs のスクリプト。リポジトリ直下で実行する。
 #   vhs work-pane/screenshots/work-pane.tape
-#   ffmpeg -y -ss 9 -t 40 -i /tmp/work-pane.mp4 -filter_complex "fps=5,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" work-pane/screenshots/work-pane.gif
+#   ffmpeg -y -ss 15 -t 35 -i /tmp/work-pane.mp4 -filter_complex "fps=5,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" work-pane/screenshots/work-pane.gif
 # コマ数は 1 秒 5 コマにする。方眼が 1 秒に 5 桁進むので、合わないと 1 コマに 2 桁飛ぶ所ができて、カクついて見える。
 # ターンの間は背景がずっと動くので、GIF は長さと大きさを抑えないと 10 MB を超える。色数は減らさない（64 色では枠とバーの虹色が段になる）。切り出す秒数は、エージェントの呼び出しから、ターンが終わって花火が消え、方眼が止まるまでに合わせる。
 # ペインが自動で開くのは 144 桁から（Claude Code の既定）なので、幅を広く取る。
@@ -14,9 +14,9 @@ Set Framerate 20
 Set Padding 16
 Set TypingSpeed 10ms
 
-# 撮影用の小さなフォルダを作り、Claude Code の中から実行したときに引き継ぐ警告と、利用状況が映るステータスラインを外して起動する
+# 撮影用の小さなフォルダを作り（ファイルは毎回上書きする）、Claude Code の中から実行したときに引き継ぐ警告と、利用状況が映るステータスラインを外して起動する
 Hide
-Type "unset CLAUDE_CODE_CHILD_SESSION && rm -rf /tmp/work-pane-demo && mkdir -p /tmp/work-pane-demo/src /tmp/work-pane-demo/docs /tmp/work-pane-demo/tests && cd /tmp/work-pane-demo"
+Type "unset CLAUDE_CODE_CHILD_SESSION && mkdir -p /tmp/work-pane-demo/src /tmp/work-pane-demo/docs /tmp/work-pane-demo/tests && cd /tmp/work-pane-demo"
 Enter
 Type `printf 'export function getOrders() {\n  return db.query(1)\n}\n' > src/api.ts && printf 'export const db = { query: (q: number) => [] }\n' > src/db.ts && printf 'export function OrderList() {\n  return null\n}\n' > src/ui.tsx`
 Enter
@@ -33,14 +33,15 @@ Enter
 Sleep 6s
 Show
 
-# タスク 3 つ（枠の色が進み具合で変わる）・サブエージェント 2 体・ファイルの読み書き・失敗するコマンドを一度に映す
-Type "Reply in Japanese. Create 3 tasks 'Read the UI', 'Review the order API' and 'Summarize' with TaskCreate, and set the first in_progress. Then launch 2 Explore agents in the background: one reads src/api.ts and src/db.ts, then runs `sleep 8`; the other reads docs/design.md and tests/api.test.ts, then runs `sleep 8`. While they run, read src/ui.tsx, mark the first task completed, append the line '// reviewed' to src/api.ts with Edit, run `node -e 'process.exit(1)'` (it fails on purpose), mark the second task completed, and run `sleep 12` yourself. Finish by marking the last task completed and a one-line summary."
+# タスク 3 つ（枠の色が進み具合で変わる）・サブエージェント 2 体・失敗するコマンド（黒焦げ）・続けて 15 回の呼び出し（青から橙の無敵の光）・長いコマンド（ロケット）を一度に映す。
+# 失敗すると回数が 0 に戻るので、失敗を先に置く
+Type "Reply in Japanese, and keep any text between tool calls to a few words. Create 3 tasks 'Read the UI', 'Review the order API' and 'Summarize' with TaskCreate, and set the first in_progress. Then launch 2 Explore agents in the background: one reads src/api.ts and src/db.ts, then runs `sleep 20`; the other reads docs/design.md and tests/api.test.ts, then runs `sleep 20`. Then run `node -e 'process.exit(1)'` (it fails on purpose). Next, in one response with parallel calls: Read src/ui.tsx, src/api.ts, src/db.ts, docs/design.md and tests/api.test.ts, and Grep for each of 'db', 'query', 'return', 'export', 'test', 'design', 'api' and 'null' as 8 separate calls. Then mark the first task completed, append the line '// reviewed' to src/api.ts with Edit, mark the second task completed, and run `sleep 12` yourself. Finish by marking the last task completed and a one-line summary. Do not call the advisor."
 Sleep 500ms
 Enter
-# 静止画は、サブエージェントが動いていて、タグの下に説明が出ている間に撮る
-Sleep 20s
+# 静止画は、サブエージェントが動いていて、main がロケットに乗っている間に撮る
+Sleep 26s
 Screenshot "work-pane/screenshots/work-pane.png"
-Sleep 35s
+Sleep 26s
 Hide
 Ctrl+C
 Ctrl+C
