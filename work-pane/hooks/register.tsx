@@ -118,6 +118,8 @@ const peerCwd = new Map<string, string>()
 const peerAsking = new Set<string>()
 /** ノードごとの、直近のツールの呼び出しの時刻（R134）。鼓動の速さにだけ使うので、読み直しで消えてもよい */
 const callTimes = new Map<string, number[]>()
+/** main が実行中のツールの名前（R204・R207・R209）。同時に呼ばれた分だけ並ぶ */
+let mainTools: string[] = []
 /** サブセッションごとの、数えた tool_use の ID（R134）。ログを重ねて読み返すので、同じ呼び出しを 2 回数えない */
 const peerCalls = new Map<string, string[]>()
 /** 覚えておく ID の数。重ねて読み返す範囲より十分多ければよい */
@@ -194,13 +196,17 @@ export const register: Register = (on, options) => {
 
   on('tool.call', async ($, e, next) => {
     const who = e.agentId ?? MAIN
+    if (who === MAIN) mainTools = [...mainTools, e.tool]
     const input = e as unknown as Readonly<Record<string, unknown>>
     await update($, tools, all => ({ ...all, [who]: brief(e.tool, input) })) // R11
     await update($, nowOf, all => ({ ...all, [who]: { ...(all[who] ?? EMPTY_NOW), ...stepOf(e.tool, input) } })) // R125・R126
     count($, who, 'calls') // R46
     noteCall(who, await $.clock.now()) // R134
     if (isNeon) noteStart($, who, e.tool)
-    const ran = await next(e)
+    const ran = await next(e).finally(() => {
+      const i = who === MAIN ? mainTools.indexOf(e.tool) : -1
+      if (i >= 0) mainTools = mainTools.filter((_, j) => j !== i)
+    })
     const failed = ran.deny !== undefined || ran.isError === true // R8
     const touched = failed ? null : touchOf(e.tool, input) // R63・R64
     if (touched !== null) {
@@ -237,6 +243,7 @@ export const register: Register = (on, options) => {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
+      mainTools = []
       const at = await $.clock.now()
       await update($, turnAt, () => at) // R106・R111: main はターンの途中。動き出した時刻を覚える
     }
@@ -260,9 +267,10 @@ export const register: Register = (on, options) => {
   // R16: ターンが終わったら差分を取り直す
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    // 必殺技（R204）の前に入力待ちの姿が挟まらないように、ターンの終わりより先に記録する
+    if (isNeon && e.agentId === undefined && e.reason === 'answer') noteFx($, 'turn', MAIN) // R163
     if (e.agentId === undefined) await update($, turnAt, () => null) // R107: 中断で終わったときも止める
     if (e.agentId === undefined && (await read($, isOpen))) refreshDiff($)
-    if (isNeon && e.agentId === undefined && e.reason === 'answer') noteFx($, 'turn', MAIN) // R163
     return result
   })
 
@@ -729,7 +737,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     const taken = 10 + scene.notes.length + (isBand ? 0 : 3 + 1 + (asking > 0 ? 1 : 0) + (view.total > 0 ? 1 : 0))
     const room = e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows
     const placed = place(scene, mapSlots, { rows: room - taken, isFill: !isBand })
-    mapBody = <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, fx: await recentFx($) }} />
+    mapBody = <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: mainTools.includes('Bash') ? 'run' : mainTools.length > 0 ? 'other' : null, fx: await recentFx($) }} />
   } else if (scene !== null && Client !== null) mapBody = <Client key="graph" module="./graph.tsx" props={scene} />
   else
     mapBody = (

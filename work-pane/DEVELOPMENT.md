@@ -59,6 +59,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 | `layer.ts` | 入口。出来事を `$.state` の `fx` に記録し、会話の余白の背景を `$.ui.blit` で書き換える |
 | `fx.ts` | 出来事の段階（小・中・大・失敗）と、演出の時計 `Stage`。明滅の間隔もここで抑える |
 | `graph.tsx`・`paint.ts`・`place.ts`・`sprites.ts` | ネオンのグラフ。`place.ts` が `scene.ts` の場面をドット絵の並びに置き直し、`paint.ts` が塗る |
+| `clawd.ts`・`hero.ts` | main の Clawd。`clawd.ts` が目・口・足の位置から絵を作り、`hero.ts` が出来事と時計からアクションを選んで、姿とまわりに描くものを決める。続いた呼び出しの回数と、静かだった時間は `fx.ts` の `Stage` が数える |
 | `burst.ts`・`grid.ts`・`backdrop.ts` | 花火・方眼・会話の余白の背景 |
 | `parts.tsx` と `edge.tsx`・`cost.tsx`・`bar.tsx` | 欄の枠・見出し・費用・進捗バー |
 | `canvas.ts`・`color.ts`・`tween.ts` | 図の面、色の計算（`tint` がタスクの進み具合を色にする）、費用とバーを新しい値まで動かす時計 |

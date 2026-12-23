@@ -205,7 +205,8 @@ describe('出来事への反応', () => {
       return Math.max(...xs.map(c => Math.abs(c.x - main.col)))
     }
     expect(headAt('read', '/r/design.md', 100)).toBeGreaterThan(headAt('read', '/r/design.md', 250))
-    expect(headAt('write', '/r/api.ts', 250)).toBeLessThan(headAt('write', '/r/api.ts', 400))
+    // main は 0.2 秒ためてから撃つ（R204）
+    expect(headAt('write', '/r/api.ts', 400)).toBeLessThan(headAt('write', '/r/api.ts', 550))
   })
 
   test('R176: 中の出来事は火花を散らし、図を左右に 1 桁だけ 0.2 秒揺らす。当たり判定は揺らさない', () => {

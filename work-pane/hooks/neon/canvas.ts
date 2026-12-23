@@ -42,6 +42,16 @@ export class Canvas {
     this.cells[y * this.columns + x] = { ch, fg: hexOf(fg), ...(bg === undefined ? {} : { bg: hexOf(bg) }), ...(isBold ? { isBold } : {}) }
   }
 
+  /** 1 ドット（1 マスの上半分か下半分）を置く。py は上からのドット。絵が片側だけ使っているマスは、空いた側を埋める */
+  pixel(x: number, py: number, ink: Rgb): void {
+    const y = Math.floor(py / 2)
+    const isUpper = py % 2 === 0
+    if (!this.isInside(x, y)) return
+    const cell = this.cells[y * this.columns + x]
+    if (cell === undefined) this.put(x, y, isUpper ? '▀' : '▄', ink)
+    else if (cell.bg === undefined && cell.ch === (isUpper ? '▄' : '▀')) cell.bg = hexOf(ink)
+  }
+
   /** 文字列を置く。全角は 2 マス使う */
   text(x: number, y: number, s: string, fg: Rgb, isBold = false): void {
     let c = x

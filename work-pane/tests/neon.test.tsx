@@ -271,6 +271,38 @@ describe('グラフ', () => {
     await ui.unmount()
   })
 
+  test('R204・R207・R209: main のツールの実行中だけ、それをグラフに伝える。サブエージェントのツールと、投げて終わった呼び出しは残さない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const seen: unknown[] = []
+    const probe: { look: () => Promise<void>; isBroken: boolean } = { look: async () => undefined, isBroken: false }
+    on('tool.call', async () => {
+      await probe.look()
+      if (probe.isBroken) throw new Error('x')
+      return { result: {} } as never
+    })
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    await start($)
+    await $.turn.start({ text: '', turnId: 't1' })
+    const ui = await openPane($)
+    const calling = async () => (await sceneIn(ui)).calling
+    probe.look = async () => void seen.push(await calling())
+    expect(await calling()).toBeNull()
+    await $.tool.call({ tool: 'Bash', command: 'sleep 60' })
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts' })
+    await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never)
+    await clock.settle()
+    expect(seen).toEqual(['run', 'other', null])
+    expect(await calling()).toBeNull()
+    probe.isBroken = true
+    await $.tool.call({ tool: 'Bash', command: 'ls' }).catch(() => undefined)
+    probe.isBroken = false
+    await $.tool.call({ tool: 'Read', file_path: '/repo/a.ts', agentId: 'a1' } as never)
+    await clock.settle()
+    expect(await calling()).toBeNull()
+    await ui.unmount()
+  })
+
   test('R182: 動きを減らす設定では、出来事に反応せず、線に ✦ も流さず、時間が経っても図と枠が変わらない', async ($, on) => {
     engine(on).agents = [agentInfo('running')] // main からの線に ✦ が流れ続ける場面
     const clock = mock.clock(on, { now: T0 })

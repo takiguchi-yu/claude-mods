@@ -2,8 +2,10 @@
 // 記録は register 側が $.state に置き、描く側（グラフの Client）は Stage が受け取って自分の時計に写す。
 import type { Fx, FxKind } from '../../types'
 import { GLOW_MS } from '../map'
+import { MAIN } from '../model'
 import { BURST_MS, GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
+import { PLAY_CYCLE_MS, QUIET_MS } from './hero'
 
 export type Level = 'small' | 'medium' | 'large' | 'failure'
 
@@ -53,10 +55,19 @@ const SHAKE_MS = 200
 const SHAKE_GAP_MS = 500
 /** 失敗の赤い表示の長さ（R178） */
 export const FAIL_MS = 1300
-/** 1 つの出来事に反応している長さ。いちばん長いもの（遅れて出す火花 0.45 + 1.1 秒と、線の光 1.6 秒）に合わせる */
-const HIT_MS = 1700
+/** 1 つの出来事に反応している長さ。いちばん長いもの（main が書いたときの火花。ため 0.2 + 遅れ 0.45 + 1.1 秒）に合わせる */
+const HIT_MS = 1800
 
 export type Hit = Fx & { level: Level; start: number }
+
+/** ツールの呼び出しとして数える出来事（R206） */
+const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'write', 'run', 'spawn', 'task'])
+
+/**
+ * main の Clawd の時計（R204〜R210）。combo は続いた呼び出しの回数、quietMs はターンの間にツールを使っていない長さ、
+ * plays はこれまでに遊んだ数（次の遊びの順番）、wokeAt はターンの外から依頼を受けた時計
+ */
+export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number }
 
 /** ある時点の演出（R175〜R181）。時計はどれも ms */
 export type Shot = {
@@ -71,10 +82,11 @@ export type Shot = {
   whites: ReadonlyMap<string, number>
   /** 図を左右にずらす桁数 */
   shift: number
+  hero: HeroClock
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0 }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY } }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -86,6 +98,13 @@ export class Stage {
   private shakeAt = Number.NEGATIVE_INFINITY
   private flow = 0
   private last = 0
+  private isBusy = false
+  private combo = 0
+  /** 最後にツールを使っていた時計と、ターンの間の静かな時間を数え始めた時計 */
+  private calledAt = Number.NEGATIVE_INFINITY
+  private quietFrom = 0
+  private plays = 0
+  private wokeAt = Number.NEGATIVE_INFINITY
 
   /** 記録のうち、まだ見ていないものを時計 ms で始める。初めて受け取った記録には反応しない（R180） */
   absorb(list: readonly Fx[], ms: number): void {
@@ -106,6 +125,7 @@ export class Stage {
 
   private begin(ev: Fx, ms: number): void {
     const level = LEVEL[ev.kind]
+    if (ev.who === MAIN) this.beginMain(ev.kind, ms)
     this.hits.push({ ...ev, level, start: ms })
     if (ms - (this.whites.get(ev.who) ?? Number.NEGATIVE_INFINITY) >= GAP_MS) this.whites.set(ev.who, ms)
     if (level === 'failure') {
@@ -117,8 +137,35 @@ export class Stage {
     if (count > 0) this.bursts = launch(this.bursts, ev.seq, count, ms)
   }
 
-  /** 時計を進め、終わった演出を捨てる。方眼はターンの間だけ流す（R200） */
-  advance(ms: number, isBusy: boolean): void {
+  private beginMain(kind: FxKind, ms: number): void {
+    if (kind === 'fail') this.combo = 0
+    if (kind === 'send' && !this.isBusy) this.wokeAt = ms
+    if (!CALLS.has(kind)) return
+    this.combo = this.comboAt(ms) + 1
+    this.touch(ms)
+  }
+
+  /** ツールを使った。静かだった間に始めた遊びの数を、次の遊びの順番に足す（R210） */
+  private touch(ms: number): void {
+    this.calledAt = ms
+    this.settle(ms)
+  }
+
+  private settle(ms: number): void {
+    const played = ms - this.quietFrom - QUIET_MS
+    if (played >= 0) this.plays += Math.floor(played / PLAY_CYCLE_MS) + 1
+    this.quietFrom = ms
+  }
+
+  private comboAt(ms: number): number {
+    return ms - this.calledAt <= QUIET_MS ? this.combo : 0
+  }
+
+  /** 時計を進め、終わった演出を捨てる。方眼はターンの間だけ流す（R200）。isCalling は main のツールが実行中か（R207・R209） */
+  advance(ms: number, isBusy: boolean, isCalling = false): void {
+    if (isCalling) this.touch(ms)
+    else if (!isBusy) this.settle(ms)
+    this.isBusy = isBusy
     if (isBusy) this.flow += ms - this.last
     this.last = ms
     this.hits = this.hits.filter(h => ms - h.start < HIT_MS)
@@ -135,6 +182,6 @@ export class Stage {
   at(ms: number): Shot {
     const age = ms - this.shakeAt
     const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift }
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt } }
   }
 }

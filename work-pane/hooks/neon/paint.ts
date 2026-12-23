@@ -10,6 +10,7 @@ import { clamp, dim, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
 import type { Hit, Shot } from './fx'
 import { gridAt, gridInks } from './grid'
+import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
 
 /** 図の 1 回の描画の上限（文字。R183）。エンジンは 10 万字を超えた Client を外す */
@@ -135,7 +136,7 @@ function toneOf(n: SceneNode, isFailing: boolean): (c: Rgb) => Rgb {
   if (isFailing || n.alert === 'error') return c => mix(c, INK.red, 0.75)
   if (n.alert === 'permission') return c => mix(c, INK.yellow, 0.85)
   if (n.isDim) return c => mix(INK.ash, c, 0.18)
-  if (n.kind === 'main' && n.beat === undefined) return c => dim(c, 0.72) // ターンの外の main
+  if (n.kind === 'main' && n.beat === undefined) return c => dim(c, 0.72) // ターンの外の ◈。ドット絵の姿は hero.ts が決める
   return c => c
 }
 
@@ -143,7 +144,8 @@ function toneOf(n: SceneNode, isFailing: boolean): (c: Rgb) => Rgb {
 const EDGE_INK = { trunk: INK.violet, read: INK.cyan, write: INK.orange } as const
 const FAINT = 0.35
 
-export type Look = { isSprite: boolean; isStill: boolean }
+/** isRunning は main がコマンドを実行中か（R204） */
+export type Look = { isSprite: boolean; isStill: boolean; isRunning?: boolean }
 
 /** 図を描く。上限を超えるときは、方眼、火花と花火の順に省く（R183） */
 export function paintNeon(scene: Scene, columns: number, view: View, shot: Shot, look: Look): Painted {
@@ -174,6 +176,18 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   const fileId = (h: Hit) => (h.file === undefined ? undefined : `f:${h.who}:${h.file}`)
   const touchedAt = new Map(shot.hits.flatMap(h => (h.file === undefined ? [] : [[fileId(h)!, h.start] as const])))
 
+  // ---- main の Clawd（R201〜R211） ----
+  const main = scene.nodes.find(n => n.kind === 'main')
+  const isInTurn = main?.beat !== undefined
+  const story = look.isStill || main === undefined ? ({ kind: isInTurn ? 'work' : 'sleep' } as const) : scenarioOf(shot, main.id, { isInTurn, isRunning: look.isRunning === true })
+  /** アクションの相手（触ったファイル・終わったエージェント）と、そこまでの道 */
+  const hit = 'hit' in story ? story.hit : undefined
+  const mate = hit === undefined ? undefined : story.kind === 'done' ? hit.who : fileId(hit)
+  const road = paths.get(scene.edges.find(e => e.from === main?.id && e.to === mate)?.id ?? '') ?? []
+  const lean = road.length === 0 ? 0 : (Math.sign(road[road.length - 1]!.x - road[0]!.x) as -1 | 0 | 1)
+  const aura = look.isStill || !isInTurn || cut === 'particles' ? 0 : auraOf(shot.hero.combo)
+  const heroInk = (c: Rgb) => (main === undefined ? c : nodeInk(main.id, c))
+
   // ---- 絵と印 ----
   for (const n of scene.nodes) {
     const p = at.get(n.id)!
@@ -198,7 +212,13 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
       const beat = view.beats[n.id]
       // 鼓動の 1 拍の前半と後半で 2 コマを替える（R173）。波紋は拍の 0〜0.7 で広がるので、そこから拍の位置を戻す
       const frame = look.isStill || beat === undefined || (beat.ripple !== null && beat.ripple * 0.7 < 0.5) ? 0 : 1
-      drawSprite(canvas, n.kind, p.x, p.y, { frame, tone: paintInk, hop, white, gathered, jolt: fail === undefined ? null : Math.floor(ms / GAP_MS) })
+      const jolt = fail === undefined ? null : Math.floor(ms / GAP_MS)
+      if (n.kind === 'main') {
+        const pose = poseOf(story, lean, frame)
+        // 失敗は初めだけ赤くずらし、続きは黒焦げにする（R208）
+        const ink = (c: Rgb) => nodeInk(n.id, pose.isRed ? tone(c) : pose.tone(auraTone(aura, ms)(c)))
+        drawSprite(canvas, n.kind, p.x, p.y, { frame, art: pose.art, dx: pose.dx, tone: ink, hop: Math.max(Math.min(hop, 2), pose.hop), white, gathered, jolt: pose.isRed ? jolt : null })
+      } else drawSprite(canvas, n.kind, p.x, p.y, { frame, tone: paintInk, hop, white, gathered, jolt })
     } else canvas.put(p.x, p.y, GLYPHS[n.kind], mix(paintInk(KIND_INK[n.kind]), INK.white, white), undefined, true)
   }
 
@@ -222,10 +242,15 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
     canvas.text(w.x, w.y, w.text, nodeInk(w.id, ink), w.part === 'tag' || w.id === view.focus)
   }
 
+  const home = main === undefined || !look.isSprite ? undefined : at.get(main.id)
+  /** main が書くときは、力をためてから撃つ（R204） */
+  const wait = (h: Hit) => (home !== undefined && h.kind === 'write' && h.who === main?.id ? CHARGE_S : 0)
   if (!look.isStill) {
-    drawBeams(canvas, scene, view, shot, paths)
+    if (home !== undefined && cut !== 'particles') drawHero(canvas, story, home, road, heroInk)
+    if (home !== undefined) drawAura(canvas, home, aura, ms, heroInk)
+    drawBeams(canvas, scene, view, shot, paths, wait)
     drawStars(canvas, scene, view, paths, grows, sec, edgeInk)
-    if (cut !== 'particles') drawSparks(canvas, shot, at, fileId)
+    if (cut !== 'particles') drawSparks(canvas, shot, at, fileId, wait)
     drawCracks(canvas, shot, at)
   }
 
@@ -282,7 +307,7 @@ function byEdge(scene: Scene, id: string): Rgb {
 }
 
 /** 線の上を走る帯状の光（R175）。読んだときはファイルから、書いたときはノードから。新しいエージェントへの線は、伸びる先端に付ける */
-function drawBeams(canvas: Canvas, scene: Scene, view: View, shot: Shot, paths: ReadonlyMap<string, Point[]>): void {
+function drawBeams(canvas: Canvas, scene: Scene, view: View, shot: Shot, paths: ReadonlyMap<string, Point[]>, wait: (h: Hit) => number): void {
   const beam = (pts: readonly Point[], head: number, ink: Rgb, isBack: boolean) => {
     for (let k = 0; k < 11; k += 1) {
       const u = head - k * 0.035
@@ -295,7 +320,7 @@ function drawBeams(canvas: Canvas, scene: Scene, view: View, shot: Shot, paths: 
     const pts = h.file === undefined ? undefined : paths.get(`e:${h.who}:${h.file}`)
     if (pts === undefined) continue
     const isRead = h.kind === 'read' || h.kind === 'peer-read'
-    beam(pts, since(h.start, shot.ms) / BEAM_S, isRead ? INK.cyan : INK.orange, isRead)
+    beam(pts, (since(h.start, shot.ms) - wait(h)) / BEAM_S, isRead ? INK.cyan : INK.orange, isRead)
   }
   for (const e of scene.edges) {
     const grow = view.grows[e.id]
@@ -317,13 +342,13 @@ function drawStars(canvas: Canvas, scene: Scene, view: View, paths: ReadonlyMap<
 }
 
 /** 火花（R176）。書いたときは、光が届いたファイルから出す */
-function drawSparks(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>, fileId: (h: Hit) => string | undefined): void {
+function drawSparks(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>, fileId: (h: Hit) => string | undefined, wait: (h: Hit) => number): void {
   for (const h of shot.hits) {
     if (h.level === 'small') continue
     const isWrite = h.kind === 'write' || h.kind === 'peer-write'
     const target = isWrite ? at.get(fileId(h) ?? '') : undefined
     const p = target ?? at.get(h.who)
-    const a = since(h.start, shot.ms) - (target === undefined ? 0 : LAND_S)
+    const a = since(h.start, shot.ms) - (target === undefined ? 0 : LAND_S + wait(h))
     if (p === undefined || a < 0) continue
     const count = h.level === 'large' ? 46 : 26
     for (let i = 0; i < count; i += 1) {
@@ -389,7 +414,7 @@ function drawRings(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>): 
 export function legendOf(width: number, look: Look): Run[] {
   const entry = (mark: string, ink: Rgb, name: string): Run[] => [{ text: mark, color: hexOf(ink), isBold: true }, { text: ` ${name}`, color: hexOf(INK.sub) }]
   const nodes = [
-    entry(look.isSprite ? '▀▄▀' : GLYPHS.main, KIND_INK.main, 'main'),
+    entry(look.isSprite ? '▛█▜' : GLYPHS.main, KIND_INK.main, 'main'),
     entry(look.isSprite ? '◖▀◗' : GLYPHS.session, KIND_INK.session, 'Session'),
     entry(look.isSprite ? '▟█▙' : GLYPHS.agent, KIND_INK.agent, 'Agent'),
     entry('◆', KIND_INK.file, 'File'),
