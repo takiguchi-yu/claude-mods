@@ -4,12 +4,12 @@
 // 半セル単位で位置をずらせるので、1 ピクセルずつ滑らかに歩ける。
 
 import { type Facing, MASCOT_HEIGHT, type MascotId, MASCOTS, type Pose } from './mascots'
-import type { Heading } from './parade'
 import { PROP_GAP, propPixels, type PropId, spanOf } from './props'
-import { surfPixels } from './surf'
+import { type Surf, surfLook, surfPixels } from './surf'
 import { confettiPixels } from './cheer'
 import { type Butterfly, butterflyPixels } from './butterfly'
-import { flatten } from './squash'
+import { BUBBLE_REACH, bubblePixels, type Nap } from './doze'
+import { flatten, isFlat, type Squash, stirPixels, weightPixels } from './squash'
 import { OUTFIT_COLOR, type OutfitId, outfitLook } from './outfits'
 
 /** Raster の高さ（セル） */
@@ -36,17 +36,22 @@ export type Actor = {
   readonly emote?: Emote
   /** 手に持つ道具。side の側に描く。beat は持ち替えてからのコマ数（props の R28） */
   readonly prop?: { readonly kind: PropId; readonly side: 'left' | 'right'; readonly beat: number }
-  /** 波乗り（.scratch/surf/spec.md の R9）。1 ピクセル浮かせて脚を描かず、板・水面・波を描く。fade は波と水面の濃さ */
-  readonly surf?: { readonly heading: Heading; readonly fade: number; readonly age?: number }
+  /** 波乗り（.scratch/surf/spec.md の R9）。板に乗っている間は 1 ピクセル浮かせて脚を描かない。板・水面・波は体の後ろに描く */
+  readonly surf?: Surf
   /** 紙吹雪（.scratch/cheer/spec.md）。left は残りコマ */
   readonly confetti?: { readonly left: number }
   /** 追いかけている蝶々（.scratch/butterfly/spec.md）。蝶々の位置は帯でのピクセル */
   readonly butterfly?: Butterfly
-  /** 会話の圧縮で押しつぶされている（.scratch/squash/spec.md の R2）。つぶれた絵（幅 + 2）で描く */
-  readonly squashed?: true
+  /** 会話の圧縮で押しつぶされている・戻っている（.scratch/squash/spec.md）。重し・土ぼこり・星と、つぶれた絵を描く */
+  readonly squash?: Squash
+  /** 居眠りの鼻ちょうちん（.scratch/emotes/spec.md の R14〜R17） */
+  readonly nap?: Nap
   /** 本体の飾り（.scratch/outfits/spec.md）。省略は飾りなし */
   readonly outfit?: OutfitId
 }
+
+/** 色を決めて置く 1 ピクセル（帯での位置） */
+type Dab = { readonly x: number; readonly y: number; readonly color: number }
 
 export type Emote = { readonly kind: 'startle' } | { readonly kind: 'doze'; readonly high: boolean }
 
@@ -61,6 +66,13 @@ export function emoteReach(mascot: MascotId, kind: Emote['kind']): number {
   // 記号の右端（絵の左端からのピクセル、含まない）。「!」は 1 列＋震え 1、zZ は寄せ 1＋2 マス（4 ピクセル）
   const end = kind === 'startle' ? right + 2 + 1 + 1 : right + 2 + 1 + 4
   return Math.max(0, end - MASCOTS[mascot].width)
+}
+
+/** 居眠りの鼻ちょうちんが、絵の左端（x）からさらに何ピクセル左まで描かれうるか（行列の間隔に使う。parade-rejoin の R7） */
+export function bubbleReach(mascot: MascotId): number {
+  const bitmap = MASCOTS[mascot].draw('front', 'sleep')
+  const left = Math.min(...bitmap.flatMap(row => row.flatMap((on, i) => (on ? [i] : []))))
+  return Math.max(0, BUBBLE_REACH - left)
 }
 
 // 驚きの「!」はドット絵（高さ 6 の縦棒と点）。文字の「!」は小さくて見えなかったため。
@@ -114,25 +126,59 @@ export function paint(actors: readonly Actor[], columns: number): string {
     const dots: number[] = []
     const tinted = new Map<number, number>()
     const opacity = actor.opacity ?? 1
-    // surf の R9: 波乗りの間は 1 ピクセル浮かせ、脚の行（最下行）を描かない
-    const lift = actor.surf !== undefined ? 1 : (actor.lift ?? 0)
-    // outfits の R6・R11: 押しつぶされている間は飾りを付けない。細目（holes）は浮いていても開ける
-    const look = actor.outfit !== undefined && !actor.squashed ? outfitLook(actor.outfit, actor.facing, actor.pose) : null
+    // surf の R9: 板に乗っている間は 1 ピクセル浮かせ、脚の行（最下行）を描かない
+    const onBoard = actor.surf !== undefined && surfLook(actor.surf).onBoard
+    const lift = onBoard ? 1 : (actor.lift ?? 0)
+    // outfits の R6・R11: 押しつぶされている間（重しが落ちてくる間も）と後ろ姿では飾りを付けない。細目（holes）は浮いていても開ける
+    const look = actor.outfit !== undefined && actor.squash?.kind !== 'pressed' && actor.pose !== 'back' ? outfitLook(actor.outfit, actor.facing, actor.pose) : null
     const plain = MASCOTS[actor.mascot].draw(actor.facing, actor.pose)
     // 絵は種類ごとに使い回されているので、穴を開けるときは写してから
     const drawn = look === null || look.holes.length === 0 ? plain : plain.map(row => [...row])
     for (const hole of look?.holes ?? []) drawn[hole.y]![hole.dx] = false
-    const bitmap = actor.squashed ? flatten(drawn) : drawn
+    // squash の R2: つぶれた絵は左右に 1 ピクセルずつ広いので、1 ピクセル左から描く
+    const flat = isFlat(actor.squash ?? null)
+    const bitmap = flat ? flatten(drawn) : drawn
+    const originX = flat ? actor.x - 1 : actor.x
     bitmap.forEach((line, sy) =>
       line.forEach((on, dx) => {
-        const x = actor.x + dx
+        const x = originX + dx
         const y = sy - lift
-        if (actor.surf !== undefined && sy === MASCOT_HEIGHT - 1) return
+        if (onBoard && sy === MASCOT_HEIGHT - 1) return
         if (!on || x < 0 || x >= width || y < 0 || y >= height) return
         if (opacity < 1 && !keeps(dx, sy, opacity)) return
         dots.push(y * width + x)
       }),
     )
+    const inBand = ({ x, y }: { x: number; y: number }) => x >= 0 && x < width && y >= 0 && y < height
+    /** 体の手前に描く。持ち主の塗りとして扱う（重なりの輪郭は本体と一緒） */
+    const cover = (pixels: readonly Dab[]) => {
+      for (const { x, y, color } of pixels.filter(inBand)) {
+        dots.push(y * width + x)
+        tinted.set(y * width + x, color)
+      }
+    }
+    /**
+     * 体の後ろに描く（surf の R16）。体の塗りは決して変えない: 体のあるピクセルには描かず、体と同じマスには、
+     * すき間なく埋まって 2 色で済むときだけ描く（それ以外は 1 マス 1 色になり、体が欠けたり伸びたりして見えるため）
+     */
+    const body = new Set(dots)
+    const behind = (pixels: readonly Dab[]) => {
+      const cells = new Map<number, Map<number, number>>()
+      for (const { x, y, color } of pixels.filter(inBand)) {
+        const cell = (y >> 1) * columns + (x >> 1)
+        const at = y * width + x
+        if (!body.has(at)) cells.set(cell, (cells.get(cell) ?? new Map<number, number>()).set(at, color))
+      }
+      for (const [cell, found] of cells) {
+        const corner = Math.floor(cell / columns) * 2 * width + (cell % columns) * 2
+        const own = [corner, corner + 1, corner + width, corner + width + 1].filter(at => body.has(at)).length
+        if (own > 0 && (own + found.size < 4 || new Set(found.values()).size > 1)) continue
+        for (const [at, color] of found) {
+          dots.push(at)
+          tinted.set(at, color)
+        }
+      }
+    }
     // 道具を描いた側（outfits の R8 で使う）
     let propSide: 'left' | 'right' | null = null
     if (actor.prop !== undefined) {
@@ -163,47 +209,32 @@ export function paint(actors: readonly Actor[], columns: number): string {
         }),
       )
     }
-    // outfits の R5〜R13: 飾りの白。浮いている間は描かない。張り出す飾り（小鳥）は、驚いている・同じ側に道具を描くコマは描かない。
+    // outfits の R5〜R13: 飾りの白。浮いている間と波乗りの間は描かない。張り出す飾り（小鳥）は、驚いている・同じ側に道具を描くコマは描かない。
     // outfit-fade の R4: ただし、薄くなっている途中（現れかけ・消えかけ）は、本体といっしょに浮かせて描く
     const tucked = look?.side !== undefined && (actor.emote?.kind === 'startle' || propSide === look.side)
-    if (look !== null && (lift === 0 || opacity < 1) && !tucked) {
+    if (look !== null && (lift === 0 || opacity < 1) && actor.surf === undefined && !tucked) {
       const { align } = look
       const shift = align !== undefined && (((actor.x + align.column) % 2) + 2) % 2 === 1 ? align.nudge : 0
-      for (const dot of look.dots) {
-        const dx = dot.dx + shift
-        const x = actor.x + dx
-        const y = dot.y - lift
-        if (x < 0 || x >= width || y < 0 || y >= height) continue
-        if (opacity < 1 && !keeps(dx, dot.y, opacity)) continue
-        dots.push(y * width + x)
-        tinted.set(y * width + x, OUTFIT_COLOR)
-      }
+      const dots = look.dots.map(dot => ({ dx: dot.dx + shift, y: dot.y }))
+      const kept = dots.filter(({ dx, y }) => opacity >= 1 || keeps(dx, y, opacity))
+      cover(kept.map(({ dx, y }) => ({ x: actor.x + dx, y: y - lift, color: OUTFIT_COLOR })))
     }
-    if (actor.surf !== undefined) {
-      // 板・水面・波は本体の塗りとして描く（重なりの輪郭は本体と一緒に扱う）
-      for (const { dx, y, color } of surfPixels(actor.surf.heading, actor.surf.fade, actor.surf.age)) {
-        const x = actor.x + dx
-        if (x < 0 || x >= width || y < 0 || y >= height) continue
-        dots.push(y * width + x)
-        tinted.set(y * width + x, color)
-      }
+    if (actor.surf !== undefined) behind(surfPixels(actor.surf, actor.x))
+    if (actor.nap !== undefined) behind(bubblePixels(actor.nap, originX + Math.min(...bitmap.flatMap(row => row.flatMap((on, i) => (on ? [i] : []))))))
+    if (actor.squash !== undefined) {
+      // squash の R10: 飾りを付けている間は、同じ場所に来る星を描かない
+      if (actor.squash.kind !== 'dizzy' || actor.outfit === undefined) behind(stirPixels(actor.squash, originX, bitmap))
+      // squash の R8: 落ちてくる・抜けていく重しは頭に重なるので手前に、載っている重しは体と重ならないので、体を欠けさせない後ろに描く
+      const weight = weightPixels(actor.squash, actor.x, MASCOTS[actor.mascot].width)
+      if (flat) behind(weight)
+      else cover(weight)
     }
-    if (actor.butterfly !== undefined) {
-      // 蝶々は持ち主の塗りとして描く（butterfly の R8）。位置は帯でのピクセル
-      for (const { x, y, color } of butterflyPixels(actor.butterfly)) {
-        if (x < 0 || x >= width || y < 0 || y >= height) continue
-        dots.push(y * width + x)
-        tinted.set(y * width + x, color)
-      }
-    }
+    // 蝶々の位置は帯でのピクセル（butterfly の R8）
+    if (actor.butterfly !== undefined) cover(butterflyPixels(actor.butterfly))
     if (actor.confetti !== undefined) {
-      // 紙吹雪は持ち主の塗りとして描く（浮きに関係なく帯の上から落ちる）
-      for (const { dx, y, color } of confettiPixels(actor.confetti.left, MASCOTS[actor.mascot].width, actor.x)) {
-        const x = actor.x + dx
-        if (x < 0 || x >= width || y < 0 || y >= height) continue
-        dots.push(y * width + x)
-        tinted.set(y * width + x, color)
-      }
+      // 紙吹雪は、浮きに関係なく帯の上から落ちる
+      const pieces = confettiPixels(actor.confetti.left, MASCOTS[actor.mascot].width, actor.x)
+      cover(pieces.map(({ dx, y, color }) => ({ x: actor.x + dx, y, color })))
     }
     if (actor.emote !== undefined) {
       // 記号はこのコマの絵の右端の塗りから 1 ピクセル以上空けて置く。帯からはみ出す分は切る

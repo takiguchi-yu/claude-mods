@@ -13,16 +13,17 @@
 // 先頭は常に本体（MAIN）。本体は消えても顔ぶれに残り、次に作業が始まると同じ場所に戻る。
 // Claude Code の API は知らない。
 
-import { FRIENDS, type MascotId, MASCOTS } from './mascots'
+import { type Facing, FRIENDS, type MascotId, MASCOTS } from './mascots'
 import { begin, type Heading, type Parade, record, slot } from './parade'
 import { appear, elapse, fadeOut, GONE, look, type Presence, retreat } from './presence'
 import { decay, grab, type Grip, PROP_FRAMES, propFor, type PropId, reach, relax, retake, SWAP_FRAMES } from './props'
-import { type Actor, type Emote, emoteReach, ORANGE } from './sprite'
-import { catchWave, ebb, fadeOf, recede, surge, SURF_PACE } from './surf'
-import { flutter, GAP, launch, scare, WIDTH as BUTTERFLY_WIDTH } from './butterfly'
+import { type Actor, bubbleReach, type Emote, emoteReach, ORANGE } from './sprite'
+import { catchWave, crash, surfLook, surge, SURF_PACE } from './surf'
+import { type Butterfly, flutter, GAP, launch, scare, WIDTH as BUTTERFLY_WIDTH } from './butterfly'
+import { drowse, type Nap } from './doze'
 import { type Play, PLAY_CHANCE, type PlayKind, playable } from './play'
 import { CHEER_FRAMES, HOP_FRAMES, hopLift } from './cheer'
-import { liftOf, PRESSED, settle, type Squash, unpress } from './squash'
+import { liftOf, press, settle, type Squash, unpress } from './squash'
 import { chooseOutfit, OUTFIT_CHANCE, OUTFIT_HOLD, type OutfitId } from './outfits'
 import { poseOf, start, step, type Wanderer } from './wander'
 
@@ -56,8 +57,10 @@ export type Member = {
   readonly cheer: number
   /** 跳ねる残りコマ数。0 なら跳ねていない（.scratch/cheer/spec.md の R8） */
   readonly hop: number
-  /** 会話の圧縮で押しつぶされている・戻っている。null ならふつう（.scratch/squash/spec.md） */
+  /** 会話の圧縮で押しつぶされている・戻っている・目を回している。null ならふつう（.scratch/squash/spec.md） */
   readonly squash: Squash | null
+  /** 居眠りの鼻ちょうちん。眠っておらず、割れた直後でもなければ null（.scratch/emotes/spec.md の R14） */
+  readonly nap: Nap | null
   /** いま付けている飾り。飾りなしは null。本体だけが付け、仲間は常に null（.scratch/outfits/spec.md の R4） */
   readonly outfit: OutfitId | null
   /** 飾りを付けておく残りコマ数（outfit に null 以外があるとき。.scratch/outfit-fade/spec.md の R3） */
@@ -108,6 +111,9 @@ const FOLLOW_PACE = 4
 const PLAY_PAUSE = { min: 5, max: 15 }
 /** 蝶々を追うとき、本体が 1 コマに進めるピクセル数（butterfly の R3） */
 const CHASE_PACE = 3
+/** 蝶々が頭に止まっている間の、本体の向きの並びと、替えるコマ数（butterfly の R11） */
+const PEEKS = ['front', 'left', 'front', 'right'] as const
+const PEEK_EVERY = 5
 /** 行列が終わったあと、仲間が立ち止まるコマ数の範囲 */
 const PARADE_PAUSE = { min: 5, max: 15 }
 
@@ -117,7 +123,7 @@ export type OutfitSwap = { readonly to: OutfitId | null; readonly hold: number }
 export type Crew = readonly Member[]
 
 export const assemble = (): Crew => [
-  { id: MAIN, mascot: 'clawd', color: ORANGE, wanderer: start(), presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, hop: 0, squash: null, outfit: null, wear: 0, outfitSwap: null },
+  { id: MAIN, mascot: 'clawd', color: ORANGE, wanderer: start(), presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, hop: 0, squash: null, nap: null, outfit: null, wear: 0, outfitSwap: null },
 ]
 
 /** 消えかけも含めて、いまいるサブエージェントの数 */
@@ -160,7 +166,7 @@ const canWalk = (m: Member, timing: Timing) =>
 
 /** 出している記号の種類。驚きが居眠りより先（actors と同じ）。出入りの途中・記号なしは null */
 const emoteOf = (m: Member, timing: Timing): Emote['kind'] | null =>
-  look(m.presence) !== null || m.squash?.kind === 'pressed'
+  look(m.presence) !== null || m.squash?.kind === 'pressed' || m.squash?.kind === 'dizzy'
     ? null
     : m.startle > 0
       ? 'startle'
@@ -207,7 +213,7 @@ export function sync(
     usedMascots.add(mascot)
     usedColors.add(color)
     const x = Math.floor(random() * (roomFor(mascot, canvas) + 1))
-    added.push(shown({ id, mascot, color, wanderer: { ...start(), x }, presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, hop: 0, squash: null, outfit: null, wear: 0, outfitSwap: null }))
+    added.push(shown({ id, mascot, color, wanderer: { ...start(), x }, presence: GONE, idle: 0, busy: 0, startle: 0, prop: null, parade: null, play: null, cheer: 0, hop: 0, squash: null, nap: null, outfit: null, wear: 0, outfitSwap: null }))
   }
   // parade-rejoin の R8: 行列の間に来た仲間は、最後尾に続く歩けない仲間より前に入れる
   let at = kept.length
@@ -240,6 +246,9 @@ export function advance(crew: Crew, canvas: number, random: () => number, timing
     // 行列の間は本体も仲間も自分では歩かず、march で進む
     // play: ひとり遊びの間は自分では歩かず、playStep で動く
     const walks = canWalk(m, timing) && !marching && m.play === null
+    // emotes の R11: 呼び出しが動いている間は途切れを数えない（眠らない）。
+    // outfit-fade の R13: 入れ替えの消えかけと、そのあとの現れかけ（数え始めたあとに現れかけになったもの）も数え続ける
+    const idle = m.busy === 0 && (isHere || m.outfitSwap !== null || (m.presence.kind === 'arriving' && m.idle > 0)) ? m.idle + 1 : 0
     // outfit-fade: 飾りの入れ替え（消えきったら現れ直す・付けておく時間が尽きたら消え始める）。presence もここで決まる
     const { presence, outfit, wear, outfitSwap } = outfitSwapStep(m, elapse(m.presence), timing)
     return {
@@ -249,17 +258,17 @@ export function advance(crew: Crew, canvas: number, random: () => number, timing
       outfitSwap,
       wanderer: walks ? step(m.wanderer, roomFor(m.mascot, canvas), random) : m.wanderer,
       presence,
-      // emotes の R11: 呼び出しが動いている間は途切れを数えない（眠らない）。
-      // outfit-fade の R13: 入れ替えの消えかけと、そのあとの現れかけ（数え始めたあとに現れかけになったもの）も数え続ける
-      idle: m.busy === 0 && (isHere || m.outfitSwap !== null || (m.presence.kind === 'arriving' && m.idle > 0)) ? m.idle + 1 : 0,
+      idle,
+      // emotes の R14〜R17: 眠っている間は鼻ちょうちんがふくらみ、起きると割れる。出入りの途中と押しつぶしの間は出さない
+      nap: presence.kind === 'here' && m.squash?.kind !== 'pressed' ? drowse(m.nap, idle >= timing.dozeFrames) : null,
       startle: Math.max(0, m.startle - 1),
       // props の R14・emotes の R13: 消えきったら、使っている呼び出しが残っていても道具をしまい、呼び出しも数え直す
       prop: presence.kind === 'gone' ? null : decay(m.prop),
       busy: presence.kind === 'gone' ? 0 : m.busy,
       cheer: Math.max(0, m.cheer - 1),
       hop: Math.max(0, m.hop - 1),
-      // squash の R5: 引っ込められたら（跳ねる・消えかけ）押しつぶしをやめる。消えきっている・現れかけの間は続け、戻りを 1 コマ進める
-      squash: presence.kind === 'leaping' || presence.kind === 'leaving' ? null : settle(m.squash),
+      // squash の R5: 引っ込められたら（跳ねる・消えかけ）押しつぶしをやめる。消えきっている・現れかけの間は続け、戻りと星を 1 コマ進める
+      squash: presence.kind === 'leaping' || presence.kind === 'leaving' ? null : settle(m.squash, isHere),
     }
   })
   const kept = next.filter(m => m.id === MAIN || m.presence.kind !== 'gone')
@@ -376,43 +385,49 @@ function playStep(main: Member, crowded: boolean, canvas: number, random: () => 
 }
 
 /**
- * 波乗りしている本体を 1 コマ進める（surf の R2〜R6・S4〜S9）。
- * 乗っている間は向かう側へ SURF_PACE ピクセル進み、次で端を越えるならその場で止まって波を引かせる。引ききったら板から降りる
+ * 波乗りしている本体を 1 コマ進める（surf の R2〜R6・R17〜R19・S4〜S12）。
+ * うねりが来るのを待って板に乗り、向かう側へ SURF_PACE ピクセルずつ進み、次で端を越えるならその場で止まって波を砕けさせる
  */
 function ride(main: Member, surf: Extract<Play, { kind: 'surf' }>, crowded: boolean, canvas: number, random: () => number): Member {
-  // R6・S6: 乗っている間に仲間が加わったら、その場で止まって引かせ始める（引いている間はそのまま。S9）
-  if (crowded && surf.ebb === null) return { ...main, play: { ...surf, ...ebb(surf) } }
-  if (surf.ebb === null) {
-    const next = main.wanderer.x + (surf.heading === 'right' ? SURF_PACE : -SURF_PACE)
-    // R3・S5: 次で端を越えるなら、その場で止まって引かせる
-    if (next < 0 || next > roomFor(main.mascot, canvas)) return { ...main, play: { ...surf, ...ebb(surf) } }
-    // R2・S4: 向かう側へ進み、その向きを向く
-    return { ...main, wanderer: { ...main.wanderer, x: next, facing: surf.heading, mode: 'walk', left: 1 }, play: { kind: 'surf', ...surge(surf) } }
-  }
-  const after = recede(surf)
-  // R5・S8: 引ききったら板から降り、少し立ち止まってから歩き出す
-  return after === null ? settleDown(main, random) : { ...main, play: { kind: 'surf', ...after } }
+  const after = surge(surf)
+  // R5・S8: 砕けきったら、少し立ち止まってから歩き出す
+  if (after === null) return settleDown(main, random)
+  const play: Play = { kind: 'surf', ...after }
+  // R17・R19・S9・S11: うねりを待つ間と、波が砕けたあとは、その場にいる
+  if (surf.phase !== 'ride') return { ...main, play }
+  const next = main.wanderer.x + (surf.heading === 'right' ? SURF_PACE : -SURF_PACE)
+  // R3・R6・S5・S6: 次で端を越える・仲間が加わったら、その場で止まって波を砕けさせる
+  if (crowded || next < 0 || next > roomFor(main.mascot, canvas)) return { ...main, play: { kind: 'surf', ...crash(surf) } }
+  // R2・S4: 向かう側へ進み、その向きを向く
+  return { ...main, wanderer: { ...main.wanderer, x: next, facing: surf.heading, mode: 'walk', left: 1 }, play }
 }
 
 /**
- * 蝶々を追いかけている本体を 1 コマ進める（butterfly の R2〜R6・R9）。
+ * 蝶々を追いかけている本体を 1 コマ進める（butterfly の R2〜R6・R9〜R13）。
  * 蝶々が飛んでいる間は、前の端が蝶々の GAP 手前（蝶々の進む向きの後ろ側）に来る位置へ 1 コマ CHASE_PACE ピクセルまで追う。
  * 蝶々が端で折り返すと、本体の上を通って反対側へ飛ぶので、本体は進んだ向きを向いて追う。
- * 飛び去っている・見送っている間は止まる。見送り終えたら終わる
+ * 選んだ長さがたつと、蝶々は本体の頭に降りて休み（R10・R11）、飛び去る。その間と見送っている間、本体は止まる。見送り終えたら終わる
  */
 function chase(main: Member, b: Extract<Play, { kind: 'butterfly' }>, crowded: boolean, canvas: number, random: () => number): Member {
   // R6・S3: 仲間が加わったら飛び去らせる（このコマは向きを変えるだけで、次のコマから昇る）
-  if (crowded && b.phase === 'fly') {
-    return { ...main, play: { kind: 'butterfly', ...scare(b) }, wanderer: { ...main.wanderer, facing: 'front', mode: 'pause', left: 1 } }
-  }
-  const next = flutter(b, canvas)
-  if (next === null) return settleDown(main, random)
-  const play: Play = { kind: 'butterfly', ...next }
-  if (next.phase !== 'fly') {
-    // R5: 止まって正面を向き、見送る
-    return { ...main, play, wanderer: { ...main.wanderer, facing: 'front', mode: 'pause', left: 1 } }
-  }
+  const stay = (play: Butterfly, facing: Facing): Member => ({
+    ...main,
+    play: { kind: 'butterfly', ...play },
+    wanderer: { ...main.wanderer, facing, mode: 'pause', left: 1 },
+  })
+  if (crowded && b.phase !== 'away' && b.phase !== 'watch') return stay(scare(b), 'front')
   const width = MASCOTS[main.mascot].width
+  // R10・R13: 頭の真ん中に止まる。飾りを付けている（入れ替え中を含む）間は止まらない
+  const head = main.outfit === null && main.outfitSwap === null ? main.wanderer.x + (width - BUTTERFLY_WIDTH) / 2 : null
+  const next = flutter(b, canvas, head)
+  if (next === null) return settleDown(main, random)
+  // R10: 降りてくる蝶々のほうを向いて待つ
+  if (next.phase === 'land') return stay(next, next.x + BUTTERFLY_WIDTH / 2 < main.wanderer.x + width / 2 ? 'left' : 'right')
+  // R11: 頭の上を気にして、きょろきょろする
+  if (next.phase === 'perch') return stay(next, PEEKS[Math.floor(next.left / PEEK_EVERY) % PEEKS.length]!)
+  // R5: 止まって正面を向き、見送る
+  if (next.phase !== 'fly') return stay(next, 'front')
+  const play: Play = { kind: 'butterfly', ...next }
   const target = next.heading === 'right' ? next.x - GAP - width : next.x + BUTTERFLY_WIDTH + GAP
   const room = roomFor(main.mascot, canvas)
   const x = main.wanderer.x
@@ -474,15 +489,17 @@ export function lineUp(crew: Crew, random: () => number, canvas: number, timing:
 /**
  * 待っている仲間 m が、すぐ前の ahead との間に 1 体分の間隔（道具の分を含む。R4）を空けられる位置。
  * 間が足りていれば今の位置のまま（前へは詰めない。parade-rejoin の R5）。`sign` は行列の向き（右なら 1）。
- * 左へ進む行列では ahead の記号が m の側に出るので、その張り出しも空ける（parade-rejoin の R7）
+ * ahead の記号や鼻ちょうちんが m の側に出るなら、その張り出しも空ける（parade-rejoin の R7）
  */
 function backOff(ahead: Member, m: Member, sign: number, room: number, timing: Timing): number {
-  const emote = sign < 0 ? emoteOf(ahead, timing) : null
+  const emote = emoteOf(ahead, timing)
+  // 右横の記号は左へ進む行列で、左横の鼻ちょうちんは右へ進む行列で、m の側に出る
+  const jut = emote === null ? 0 : sign < 0 ? emoteReach(ahead.mascot, emote) : emote === 'doze' ? bubbleReach(ahead.mascot) : 0
   const gap =
     Math.max(MASCOTS[ahead.mascot].width, MASCOTS[m.mascot].width) +
     PARADE_GAP +
     reach(m.prop) +
-    (emote === null ? 0 : emoteReach(ahead.mascot, emote))
+    jut
   const limit = ahead.wanderer.x - sign * gap
   const x = m.wanderer.x
   return (x - limit) * sign > 0 ? Math.min(Math.max(limit, 0), room) : x
@@ -563,27 +580,35 @@ export function actors(crew: Crew, timing: Timing = DEFAULT_TIMING): Actor[] {
 function actorOf(m: Member, timing: Timing): Actor {
   const base = { mascot: m.mascot, x: m.wanderer.x, color: m.color, ...(m.outfit === null ? {} : { outfit: m.outfit }) }
   const fading = look(m.presence)
+  // emotes の R14・R16: 眠っている間の鼻ちょうちんと、起きた直後のしぶき
+  const nap = m.nap === null ? {} : { nap: m.nap }
   if (fading === null && m.squash?.kind === 'pressed') {
-    // squash の R2: つぶれた絵（幅 + 2）を 1 ピクセル左から描く。道具・記号は描かない
-    return { ...base, x: base.x - 1, facing: 'front' as const, pose: 'stand' as const, squashed: true as const }
+    // squash の R2・R8: 押しつぶされている間（重しが落ちてくる間も）は、正面を向いて立ち、道具・記号は描かない
+    return { ...base, facing: 'front' as const, pose: 'stand' as const, squash: m.squash }
   }
   if (fading === null && m.startle > 0) {
     // T2: 「!」を出す。最初の SHAKE_FRAMES コマは 1 コマごとに左右へ 1 ピクセル震える
     const shaking = m.startle > STARTLE_FRAMES - SHAKE_FRAMES
     const shake = !shaking ? 0 : m.startle % 2 === 0 ? 1 : -1
-    return { ...base, x: base.x + shake, facing: 'front' as const, pose: 'stand' as const, emote: { kind: 'startle' as const } }
+    return { ...base, x: base.x + shake, facing: 'front' as const, pose: 'stand' as const, emote: { kind: 'startle' as const }, ...nap }
+  }
+  if (fading === null && m.squash?.kind === 'dizzy') {
+    // squash の R10: 戻ったあと、正面を向いて目を回す。道具は描かない
+    return { ...base, facing: 'front' as const, pose: 'stand' as const, squash: m.squash }
   }
   if (fading === null && m.idle >= timing.dozeFrames) {
     // T3: 目を閉じて正面を向き、「z」を上下させる
     const high = Math.floor(m.idle / Z_EVERY) % 2 === 0
-    return { ...base, facing: 'front' as const, pose: 'sleep' as const, emote: { kind: 'doze' as const, high } }
+    return { ...base, facing: 'front' as const, pose: 'sleep' as const, emote: { kind: 'doze' as const, high }, ...nap }
   }
   if (fading === null && m.play !== null) {
     // ひとり遊びの間は道具を描かない（surf の R8・butterfly の R7）
     switch (m.play.kind) {
-      case 'surf':
-        // surf の R9: 板に乗って向かう側を向く
-        return { ...base, facing: m.play.heading, pose: 'stand' as const, surf: { heading: m.play.heading, fade: fadeOf(m.play), age: m.play.age } }
+      case 'surf': {
+        // surf の R9・R17〜R19: 段階ごとの向き・姿勢で、震える間は左右へ 1 ピクセルずらす
+        const { facing, pose, shake } = surfLook(m.play)
+        return { ...base, x: base.x + shake, facing, pose, surf: { heading: m.play.heading, phase: m.play.phase, age: m.play.age } }
+      }
       case 'butterfly':
         // butterfly の R3・R8: 追いかけて歩き（見送る間は正面で直立）、蝶々を描く
         return { ...base, facing: m.wanderer.facing, pose: poseOf(m.wanderer), butterfly: m.play }
@@ -595,11 +620,11 @@ function actorOf(m: Member, timing: Timing): Actor {
     // squash の R3: 戻っている間は浮きを 1・1・0・1・0 にする（ぽよん）。
     // cheer の R8・R9: タスクが終わったら跳ねる。浮くと飾りの白を描けず点滅するので、飾りを付けている間は跳ねない
     const lift = Math.max(liftOf(m.squash), m.outfit === null ? hopLift(m.hop) : 0)
-    const spring = lift > 0 ? { lift } : {}
-    if (m.prop === null) return { ...base, facing, pose, ...spring }
+    const extras = { ...(lift > 0 ? { lift } : {}), ...(m.squash === null ? {} : { squash: m.squash }), ...nap }
+    if (m.prop === null) return { ...base, facing, pose, ...extras }
     // props の T4: 向いている側に道具を持ち（R5）、動きのコマを見せる（R24・R28）
     const side = facing === 'left' ? ('left' as const) : ('right' as const)
-    return { ...base, facing, pose, ...spring, prop: { kind: m.prop.kind, side, beat: m.prop.held } }
+    return { ...base, facing, pose, ...extras, prop: { kind: m.prop.kind, side, beat: m.prop.held } }
   }
   return { ...base, facing: 'front' as const, pose: 'stand' as const, ...fading }
 }
@@ -619,7 +644,7 @@ export const rejoice = (crew: Crew, id: string | null): Crew =>
  * id の 1 体のループで会話の圧縮が始まった（squash の R1・S1・S5・S9）。押しつぶす。
  * まだ現れていない本体も押しつぶす（`/compact` は本体が現れるのと同時に始まるため）。いない id では何もしない
  */
-export const squeeze = (crew: Crew, id: string): Crew => crew.map(m => (m.id !== id ? m : { ...m, squash: PRESSED }))
+export const squeeze = (crew: Crew, id: string): Crew => crew.map(m => (m.id !== id ? m : { ...m, squash: press(m.squash) }))
 
 /**
  * id の 1 体のループで会話の圧縮が終わった（squash の R3・S6）。押しつぶされていれば戻り始め、途切れを 0 に戻す。

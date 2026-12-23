@@ -13,7 +13,7 @@ claude plugin test clawd-wander
 Clawd が紙吹雪と「読み直しました（#N）」のトーストで知らせる（`.scratch/reload-fanfare/spec.md`）。
 
 絵や動きを直したら、読み直されたあと `/clawd <演目>` で偶然を待たずに確かめられる（`/clawd surf`、`/clawd hammer` など。仕様は `.scratch/tricks/spec.md`）。
-README の GIF は [vhs](https://github.com/charmbracelet/vhs) で撮っている。撮り直す手順は `screenshots/clawd-wander.tape` の冒頭にある。
+README の GIF は [vhs](https://github.com/charmbracelet/vhs) で撮っている。撮り直す手順は `screenshots/clawd-wander.tape`（作業中の様子）と `screenshots/clawd-tricks.tape`（`/clawd` の演目）の冒頭にある。
 
 ## 仕組み
 

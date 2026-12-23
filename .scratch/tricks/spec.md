@@ -47,7 +47,7 @@ headphones / bird            （飾りを付けていても、別の飾りへ入
 confetti                     いる                                            celebrate                     紙吹雪が降っている          なし
 startle                      いる                                            失敗の知らせ（poke）           驚いている                なし
 doze                         いる                                            途切れを居眠りの長さにする（nap）  居眠りしている            起こす
-squash                       いて、つぶれていない                             squeeze                       つぶれている・戻っている     unsqueeze
+squash                       いて、つぶれていない                             squeeze                       つぶれている・戻っている・目を回している  unsqueeze
 hammer / magnifier /         歩けて、遊び中・入れ替え中でなく、すぐその道具に   その道具を初めのコマから持たせる   持たせてから 3 秒たっていない  なし
 pencil / flag /              持ち替えられる（持っていない・同じ道具・          （flourish）
 hourglass / flask            持ち替えてから 1.5 秒たった）

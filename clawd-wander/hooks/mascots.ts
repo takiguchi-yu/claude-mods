@@ -5,8 +5,8 @@
 // 左右で形が違う絵は右向きに描いておき、左を向くときは反転する。
 
 export type Facing = 'left' | 'front' | 'right'
-/** sleep は種類ごとに描いた小さな寝姿（高さ 4・幅は元の 8 割以下・目を閉じる） */
-export type Pose = 'stand' | 'stepA' | 'stepB' | 'sleep'
+/** sleep は種類ごとに描いた小さな寝姿（高さ 4・幅は元の 8 割以下・目を閉じる）。back は Clawd の後ろ姿（目が無い。波乗りで回るとき） */
+export type Pose = 'stand' | 'stepA' | 'stepB' | 'sleep' | 'back'
 
 export type MascotId = 'clawd' | 'ghost' | 'robot' | 'alien' | 'mushroom' | 'dino' | 'cat'
 
@@ -33,7 +33,10 @@ function nap(sleeping: readonly string[], width: number): boolean[][] {
   return [...Array.from({ length: MASCOT_HEIGHT - sleeping.length }, () => [...blank]), ...sleeping.map(row)]
 }
 
-/** 歩きの 2 コマと寝姿から作る。stand は stepA と同じ絵 */
+/**
+ * 歩きの 2 コマと寝姿から作る。stand と back は stepA と同じ絵。
+ * 寝姿は向きで反転しない（鼻ちょうちんを左に描くので、顔のある絵は左向きに描いておく。emotes の R14）
+ */
 function walker(stepA: readonly string[], stepB: readonly string[], sleeping: readonly string[], facesRight = false): Mascot {
   const width = stepA[0]!.length
   const frames = { stepA: parse(stepA), stepB: parse(stepB), sleep: nap(sleeping, width) }
@@ -41,7 +44,7 @@ function walker(stepA: readonly string[], stepB: readonly string[], sleeping: re
     width,
     draw: (facing, pose) => {
       const bitmap = pose === 'sleep' ? frames.sleep : pose === 'stepB' ? frames.stepB : frames.stepA
-      return facesRight && facing === 'left' ? mirror(bitmap) : bitmap
+      return facesRight && facing === 'left' && pose !== 'sleep' ? mirror(bitmap) : bitmap
     },
   }
 }
@@ -67,6 +70,7 @@ export const CLAWD_EYES: Record<Facing, readonly [number, number]> = {
 // 脚の x。stepB は stepA から 1 ピクセルずつ内外に入れ替えて足踏みに見せる。
 const CLAWD_LEGS: Record<Pose, readonly number[]> = {
   stand: [4, 6, 11, 13],
+  back: [4, 6, 11, 13],
   sleep: [4, 6, 11, 13],
   stepA: [4, 6, 11, 13],
   stepB: [5, 7, 10, 12],
@@ -80,9 +84,7 @@ const clawd: Mascot = {
   draw: (facing, pose) => {
     if (pose === 'sleep') return nap(CLAWD_SLEEP, 18)
     const body = parse(CLAWD_BODY)
-    const [leftEye, rightEye] = CLAWD_EYES[facing]
-    body[1]![leftEye] = false
-    body[1]![rightEye] = false
+    if (pose !== 'back') for (const eye of CLAWD_EYES[facing]) body[1]![eye] = false
     const legs = Array.from({ length: 18 }, (_, x) => CLAWD_LEGS[pose].includes(x))
     const blank = Array.from({ length: 18 }, () => false)
     return [blank, ...body, legs]
@@ -118,14 +120,14 @@ const mushroom = walker(
 const dino = walker(
   ['.......####.', '.......#.###', '#......####.', '##..#####...', '.######.....', '..#..#......'],
   ['.......####.', '.......#.###', '#......####.', '##..#####...', '.######.....', '...#.#......'],
-  ['.....###', '.....###', '#..#####', '.######.'],
+  ['###.....', '###.....', '#####..#', '.######.'],
   true,
 )
 
 const cat = walker(
   ['........#..#', '#.......####', '#.......#.##', '.##########.', '.#########..', '.#.#...#.#..'],
   ['........#..#', '#.......####', '#.......#.##', '.##########.', '.#########..', '..#.#...#.#.'],
-  ['.....#.#', '#....###', '#######.', '.######.'],
+  ['#.#.....', '###....#', '.#######', '.######.'],
   true,
 )
 

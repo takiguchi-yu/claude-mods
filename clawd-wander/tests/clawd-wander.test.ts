@@ -46,17 +46,20 @@ import { MOTIONS } from '../hooks/motions'
 import { follow, newsOf, type TaskNews } from '../hooks/tasks'
 import { FRIENDS, MASCOT_HEIGHT, type MascotId, MASCOTS } from '../hooks/mascots'
 import { appear, elapse, fadeOut, FADE_FRAMES, GONE, HERE, LEAP_FRAMES, retreat } from '../hooks/presence'
-import { type Actor, BANG_COLOR, ORANGE, paint, SPRITE_ROWS } from '../hooks/sprite'
+import { type Actor, BANG_COLOR, bubbleReach, ORANGE, paint, SPRITE_ROWS } from '../hooks/sprite'
 import { poseOf, setOff, start, step, type Wanderer } from '../hooks/wander'
-import { EBB_FRAMES, MIN_RIDE, SURF_PACE, surfPixels, SWELL_FRAMES } from '../hooks/surf'
+import { CRASH_FRAMES, MIN_RIDE, RISE_FRAMES, SPIN_EVERY, type Surf, surfLook, SURF_PACE, surfPixels, SWELL_FRAMES } from '../hooks/surf'
 import { PLAY_CHANCE, playable } from '../hooks/play'
-import { butterflyPixels, CHASE_MAX, CHASE_MIN, GAP, launch, MIN_CHASE, WATCH_FRAMES } from '../hooks/butterfly'
+import { type Butterfly, butterflyPixels, CHASE_MAX, CHASE_MIN, GAP, LAND_FRAMES, launch, MIN_CHASE, PERCH_FRAMES, TAKEOFF_FRAMES, WATCH_FRAMES, WIDTH } from '../hooks/butterfly'
 import { CHEER_FRAMES, confettiPixels, HOP_FRAMES, hopLift } from '../hooks/cheer'
-import { flatten, SPRING_FRAMES } from '../hooks/squash'
+import { DIZZY_FRAMES, DUST_FRAMES, FALL_FRAMES, flatten, settle, SPRING_FRAMES, type Squash, stirPixels, weightPixels } from '../hooks/squash'
+import { BUBBLE_REACH, bubblePixels, drowse, type Nap, POP_FRAMES } from '../hooks/doze'
 import { chooseOutfit, OUTFIT_CHANCE, OUTFIT_COLOR, OUTFIT_HOLD, type OutfitId, outfitLook } from '../hooks/outfits'
 import { BOW_FRAMES, cue, HOLD_FRAMES, parseTrick, perform, PERFORM_CAP, type Show, TRICKS, WAIT_FRAMES } from '../hooks/tricks'
 
 const PLUGIN = 'clawd-wander'
+/** 何千コマも回すテストの時間制限。既定の 5 秒では足りない（空いているときで 2.5〜12 秒、ほかの作業で混んでいるとその 2 倍） */
+const HEAVY_TIMEOUT_MS = 60_000
 const BLUE = 0x6a9bcc
 
 const bandProps = (isWorking: boolean, bodyColumns = 40) => ({
@@ -277,7 +280,7 @@ function wanderFor(frames: number, maxX: number, seed = 7): Wanderer[] {
   return trail
 }
 
-test('R10・S1・契約 step: 帯の中に収まり、1 コマの移動は 3 ピクセル以内で、左右どちらにも動く', () => {
+test('R10・S1・契約 step: 帯の中に収まり、1 コマの移動は 3 ピクセル以内で、左右どちらにも動く', { timeoutMs: HEAVY_TIMEOUT_MS }, () => {
   const maxX = 60
   const trail = wanderFor(20000, maxX)
   let previous = start()
@@ -650,6 +653,81 @@ test('R5・T3: 活動が 60 秒途切れると居眠りし、小さな寝姿で�
     const center = (cols[0]! + cols[cols.length - 1]!) / 2
     expect({ id, centered: Math.abs(center - (mascot.width - 1) / 2) <= 1 }).toEqual({ id, centered: true })
   }
+})
+
+const BUBBLE = 0x86bff0
+const SPLASH = 0xe8f4ff
+
+test('emotes R14〜R17・S16〜S21・契約 drowse: 眠っている間コマを数え、起きると 4 コマかけて割れ、眠り直すと初めから', () => {
+  expect(POP_FRAMES).toBe(4)
+  expect(drowse(null, false)).toBeNull() // S16
+  expect(drowse(null, true)).toEqual({ kind: 'asleep', age: 0 }) // S17
+  expect(drowse({ kind: 'asleep', age: 7 }, true)).toEqual({ kind: 'asleep', age: 8 }) // S18
+  expect(drowse({ kind: 'asleep', age: 7 }, false)).toEqual({ kind: 'popped', left: POP_FRAMES }) // S19
+  expect(drowse({ kind: 'popped', left: 3 }, false)).toEqual({ kind: 'popped', left: 2 }) // S20
+  expect(drowse({ kind: 'popped', left: 1 }, false)).toBeNull() // S20
+  expect(drowse({ kind: 'popped', left: 3 }, true)).toEqual({ kind: 'asleep', age: 0 }) // S21
+})
+
+test('emotes R14〜R17・S1: 居眠りすると鼻ちょうちんが付き、起きると割れて消える。引っ込められる・押しつぶされると消える', () => {
+  const awake = advanceBy(hereMain(), DOZE_FRAMES - 1, 200)
+  expect(actors(awake)[0]!.nap).toBeUndefined()
+  const dozing = advanceBy(awake, 1, 200)
+  expect(actors(dozing)[0]).toMatchObject({ pose: 'sleep', nap: { kind: 'asleep', age: 0 } })
+  expect(actors(advanceBy(dozing, 9, 200))[0]!.nap).toEqual({ kind: 'asleep', age: 9 })
+  for (const failed of [false, true]) {
+    // 起きた（活動・驚き）次のコマで割れ、4 コマで消える
+    const woken = advanceBy(poke(dozing, MAIN, failed), 1, 200)
+    expect({ failed, asleep: actors(woken)[0]!.pose === 'sleep', nap: actors(woken)[0]!.nap }).toEqual({ failed, asleep: false, nap: { kind: 'popped', left: POP_FRAMES } })
+    expect(actors(advanceBy(woken, POP_FRAMES, 200))[0]!.nap).toBeUndefined()
+  }
+  expect(advance(setMain(dozing, false), 200, () => 0.5)[0]!.nap).toBeNull() // R17: 引っ込められる
+  expect(advance(squeeze(dozing, MAIN), 200, () => 0.5)[0]!.nap).toBeNull() // R17: 押しつぶされる
+  // 仲間にも付く
+  const friend = advanceBy(sync(hereMain(), ['a'], () => 0, 200), FADE_FRAMES + DOZE_FRAMES, 200)
+  expect(friend[1]!.nap?.kind).toBe('asleep')
+})
+
+test('emotes R15・契約 bubblePixels: 鼻ちょうちんは 16 コマで 1 回ふくらんでしぼみ、マスにそろい、張り出しは BUBBLE_REACH まで', () => {
+  for (const left of [30, 31]) {
+    const sizes = Array.from({ length: 16 }, (_, age) => bubblePixels({ kind: 'asleep', age }, left).length)
+    expect(sizes).toEqual([2, 2, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8, 4, 4, 2, 2])
+    expect(bubblePixels({ kind: 'asleep', age: 16 }, left)).toEqual(bubblePixels({ kind: 'asleep', age: 0 }, left))
+    for (let age = 0; age < 16; age += 1) {
+      const px = bubblePixels({ kind: 'asleep', age }, left)
+      expect(px.every(p => p.color === BUBBLE && p.y >= 2 && p.y <= 5)).toBe(true)
+      expect(Math.max(...px.map(p => p.x))).toBeLessThan(left - 1) // 顔との間を 1 ピクセル以上空ける
+      expect(Math.min(...px.map(p => p.x))).toBeGreaterThanOrEqual(left - BUBBLE_REACH)
+      expect(Math.min(...px.map(p => p.x)) % 2).toBe(0)
+    }
+  }
+})
+
+test('emotes R14・R16・paint: どの種類・x の偶奇でも、鼻ちょうちんとしぶきは顔の側（左）に出て、体の塗りを変えない', () => {
+  const naps: Nap[] = [{ kind: 'asleep', age: 0 }, { kind: 'asleep', age: 6 }, { kind: 'popped', left: POP_FRAMES }, { kind: 'popped', left: 1 }]
+  const ids = Object.keys(MASCOTS) as MascotId[]
+  for (const mascot of ids) {
+    for (const x of [20, 21]) {
+      for (const nap of naps) {
+        const pose = nap.kind === 'asleep' ? 'sleep' : 'stand'
+        const plain = colorGrid(paint([clawd(x, { mascot, pose })], 40), 40)
+        const grid = colorGrid(paint([clawd(x, { mascot, pose, nap })], 40), 40)
+        const color = nap.kind === 'asleep' ? BUBBLE : SPLASH
+        const at = grid.flatMap(row => row.flatMap((c, i) => (c === color ? [i] : [])))
+        const face = Math.min(...plain.flatMap(row => row.flatMap((c, i) => (c === ORANGE ? [i] : []))))
+        expect({ mascot, x, nap, seen: at.length > 0, onFaceSide: Math.min(...at) < face }).toEqual({ mascot, x, nap, seen: true, onFaceSide: true })
+        expect({ mascot, x, nap, body: grid.map(row => row.map(c => c === ORANGE)) }).toEqual({ mascot, x, nap, body: plain.map(row => row.map(c => c === ORANGE)) })
+      }
+    }
+    // 契約 bubbleReach: いちばんふくらんだときの左端が、絵の左端（x）から bubbleReach より左へ出ない
+    const widest = [20, 21].map(x => {
+      const grid = colorGrid(paint([clawd(x, { mascot, pose: 'sleep', nap: { kind: 'asleep', age: 6 } })], 40), 40)
+      return x - Math.min(...grid.flatMap(row => row.flatMap((c, i) => (c === BUBBLE ? [i] : []))))
+    })
+    expect({ mascot, reach: bubbleReach(mascot) }).toEqual({ mascot, reach: Math.max(0, ...widest) })
+  }
+  // 頭が右を向く絵（恐竜・ネコ）も、寝姿は向きによらず同じ絵（頭が左）
+  for (const mascot of ids) expect(MASCOTS[mascot].draw('left', 'sleep')).toEqual(MASCOTS[mascot].draw('right', 'sleep'))
 })
 
 test('R6: 活動があると居眠りから起きる', () => {
@@ -1121,7 +1199,7 @@ test('R28: 火花は 1 つも道具の色に埋もれず、書いている鉛筆
   }
 })
 
-test('R29・R21: 帯のどこにいても、動いている間に持つ手が変わらず、帯の端で切れない', { timeoutMs: 60_000 }, () => {
+test('R29・R21: 帯のどこにいても、動いている間に持つ手が変わらず、帯の端で切れない', { timeoutMs: HEAVY_TIMEOUT_MS }, () => {
   const columns = 30
   const room = columns * 2 - MASCOTS.clawd.width
   for (const kind of KINDS) {
@@ -1723,7 +1801,7 @@ test('R4・R11: 道具を持つ仲間の前だけ、道具の張り出しを空�
   expect(both[1]!.wanderer.x - both[2]!.wanderer.x).toBe(Math.max(width(a), width(b)) + 2 + REACH.magnifier)
 })
 
-test('R4: 道具を持っていても、並び終えたあとは行列が終わるまで、前の 1 体との間が 2 列以上空いている（右向きも左向きも）', () => {
+test('R4: 道具を持っていても、並び終えたあとは行列が終わるまで、前の 1 体との間が 2 列以上空いている（右向きも左向きも）', { timeoutMs: HEAVY_TIMEOUT_MS }, () => {
   const holding = wield(wield(withFriends(), 'a', 'Edit'), 'b', 'Read')
   // 左向き: 本体を右寄り（x = 200）に置き、仲間を本体の後ろ（右）に置く
   const leftward: Crew = [
@@ -1890,7 +1968,7 @@ test('parade-rejoin の R5: 待っている間に道具を持つと、向きを�
   expect(actors(crew)[1]!.pose).toBe('sleep')
   const [, a, b, c] = crew as [Member, Member, Member, Member]
   const width = (m: Member) => MASCOTS[m.mascot].width
-  expect(a.wanderer.x - b.wanderer.x).toBe(Math.max(width(a), width(b)) + 2 + REACH.hammer)
+  expect(a.wanderer.x - b.wanderer.x).toBe(Math.max(width(a), width(b)) + 2 + REACH.hammer + bubbleReach(a.mascot)) // R7: 居眠りの鼻ちょうちんの分も空ける
   expect(b.wanderer.x - c.wanderer.x).toBe(Math.max(width(b), width(c)) + 2 + REACH.magnifier)
   // 描いた絵でも、すぐ前の仲間との間が 2 列以上空いている
   const drawn = actors(crew).map(actor => alone(actor, 200))
@@ -1898,6 +1976,21 @@ test('parade-rejoin の R5: 待っている間に道具を持つと、向きを�
   // R1: 待っている間に道具をしまっても、前へは詰めない
   const stowed = advanceBy(crew.map(m => (m.id === 'b' ? { ...m, prop: null } : m)), 5, 400)
   expect(stowed.slice(2).map(m => m.wanderer.x)).toEqual(crew.slice(2).map(m => m.wanderer.x))
+})
+
+test('parade-rejoin の R7・契約 bubbleReach: 右へ進む行列でも、待っている仲間は前の仲間の鼻ちょうちんから 2 列以上離れる', () => {
+  const lined = advanceBy(lineUp(threeFriends(), seq(0, 0.9999), 400), 60, 400)
+  let crew: Crew = lined.map(m => (m.id === 'a' ? { ...m, idle: DOZE_FRAMES } : m)) // a が居眠りする
+  expect(crew[0]!.parade?.heading).toBe('right')
+  crew = advanceBy(crew, 3, 400) // 下がりきる
+  let widest = 0
+  for (let i = 0; i < 16; i += 1) {
+    crew = advanceBy(crew, 1, 400)
+    const drawn = actors(crew).map(actor => alone(actor, 200))
+    expect({ i, near: within(drawn[2]!, drawn[1]!, 2) }).toEqual({ i, near: false })
+    widest = Math.max(widest, bubblePixels(crew[1]!.nap!, 0).length)
+  }
+  expect(widest).toBe(8) // いちばんふくらんだコマも見た
 })
 
 test('parade-rejoin の R6: 行列を始めるとき、歩けない仲間は並び順の最後に回り、ほかの仲間は待たずに並ぶ', () => {
@@ -1992,7 +2085,9 @@ test('parade-rejoin の R1・R2: 居眠りしている仲間の後ろでは待�
   const bx = crew[2]!.wanderer.x
   crew = advanceBy(crew, 20, 400)
   expect(actors(crew)[1]!.pose).toBe('sleep')
-  expect(crew[2]!.wanderer.x).toBe(bx) // R1
+  // R1: 前へは進まない。R7: 鼻ちょうちんの分だけ下がる
+  expect(crew[2]!.wanderer.x).toBe(bx - bubbleReach(crew[1]!.mascot))
+  expect(advanceBy(crew, 5, 400)[2]!.wanderer.x).toBe(crew[2]!.wanderer.x)
   crew = wield(poke(crew, 'a', false), 'a', 'Edit') // ツールの呼び出しで起きる
   expectSettled(facingAhead(crew, 30)) // R2
 })
@@ -2247,6 +2342,8 @@ test('overlap R6: 道具を見せている者は、渡した順に関わらず�
 // ---- 波乗り（.scratch/surf/spec.md） -----------------------------------------------
 
 const BOARD = 0xf2c94c
+const LIGHT = 0x86bff0
+const DEEP = 0x2f6fb5
 const WATER = 0x4a90d9
 const FOAM = 0xe8f4ff
 
@@ -2259,11 +2356,12 @@ const counted = (value: number) => {
   return { random: () => ((calls += 1), value), calls: () => calls }
 }
 
-/** 波に乗っている本体（x の位置から heading へ） */
+/** うねりを待っている本体（x の位置から heading へ）と、板に乗って進み始めるところの本体 */
 const surfing = (x = 50): Crew => beginPlay(soloMain(x), 'surf', 200, () => 0.5)
+const riding = (x = 50): Crew => advanceBy(surfing(x), RISE_FRAMES, 200)
 
 test('play R1・R2・T2〜T7・契約 startPlay・playable: 条件がそろえば始め、始められる遊びから乱数で選ぶ。T2〜T5 では乱数を使わない', () => {
-  expect([PLAY_CHANCE, MIN_RIDE, MIN_CHASE, SURF_PACE, EBB_FRAMES]).toEqual([1 / 600, 30, 60, 3, 6])
+  expect([PLAY_CHANCE, MIN_RIDE, MIN_CHASE, SURF_PACE, RISE_FRAMES, CRASH_FRAMES]).toEqual([1 / 600, 30, 60, 3, 10, 16])
   expect(playable(50, 182)).toEqual(['surf', 'butterfly'])
   expect(playable(20, 42)).toEqual([]) // 広いほうの奥行き 22 では波乗りも蝶々もできない（T5）
   expect(playable(10, 50)).toEqual(['surf']) // 奥行き 40
@@ -2279,7 +2377,7 @@ test('play R1・R2・T2〜T7・契約 startPlay・playable: 条件がそろえ�
   }
   expect(JSON.stringify(crew)).toBe(snapshot) // crew を変更しない
   // 波乗り・蝶々は広いほうを向く
-  expect(beginPlay(soloMain(50), 'surf', 200, () => 0.5)[0]!).toMatchObject({ play: { kind: 'surf', heading: 'right', ebb: null }, wanderer: { facing: 'right' } })
+  expect(beginPlay(soloMain(50), 'surf', 200, () => 0.5)[0]!).toMatchObject({ play: { kind: 'surf', heading: 'right', phase: 'rise', age: 0 }, wanderer: { facing: 'right' } })
   expect(beginPlay(soloMain(150), 'butterfly', 200, () => 0.5)[0]!.play).toMatchObject({ kind: 'butterfly', heading: 'left' })
   // T6: 乱数が外れると始めない（乱数は 1 回）
   const miss = counted(PLAY_CHANCE)
@@ -2296,110 +2394,186 @@ test('play R1・R2・T2〜T7・契約 startPlay・playable: 条件がそろえ�
   expect(none.calls()).toBe(0)
 })
 
-test('surf R2〜R5・S4・S5・S8: 1 コマ 3 ピクセル滑り、端の手前で止まって 6 コマ引き、降りて立ち止まる', () => {
-  const one = advance(surfing(50), 200, () => 0.5)
+test('surf R17・S11: 1 秒のあいだ、その場で後ろのうねりを振り返り、7 コマ目に板へ飛び乗って前を向く', () => {
+  const start = surfing(50)
+  for (let i = 0; i < RISE_FRAMES; i += 1) {
+    const now = advanceBy(start, i, 200)
+    expect(now[0]!.play).toEqual({ kind: 'surf', heading: 'right', phase: 'rise', age: i })
+    expect(now[0]!.wanderer.x).toBe(50)
+    expect({ i, look: surfLook(now[0]!.play as Surf) }).toMatchObject({ i, look: i < 7 ? { facing: 'left', onBoard: false } : { facing: 'right', onBoard: true } })
+  }
+  expect(riding(50)[0]!).toMatchObject({ play: { phase: 'ride', age: 0 }, wanderer: { x: 50 } })
+})
+
+test('surf R2〜R5・S4・S5・S8: 1 コマ 3 ピクセル滑り、端の手前で止まって波が砕け、16 コマで立ち止まる', () => {
+  const one = advance(riding(50), 200, () => 0.5)
   expect(one[0]!.wanderer).toMatchObject({ x: 50 + SURF_PACE, facing: 'right' }) // S4
-  expect(one[0]!.play).toEqual({ kind: 'surf', heading: 'right', ebb: null, age: 1 })
-  // S5: 次で端（置ける x の最大 182）を越えるなら、その場で止まって引き始める
-  const nearEdge = surfing(50).map(m => ({ ...m, wanderer: { ...m.wanderer, x: 181 } }))
+  expect(one[0]!.play).toEqual({ kind: 'surf', heading: 'right', phase: 'ride', age: 1 })
+  // S5: 次で端（置ける x の最大 182）を越えるなら、その場で止まって波が砕ける
+  const nearEdge = riding(50).map(m => ({ ...m, wanderer: { ...m.wanderer, x: 181 } }))
   const edge = advance(nearEdge, 200, () => 0.5)
   expect(edge[0]!.wanderer.x).toBe(181)
-  expect(edge[0]!.play).toMatchObject({ kind: 'surf', ebb: EBB_FRAMES })
-  // S8: 引いている間は動かず、6 コマで引ききって降りる
-  const receding = advanceBy(edge, EBB_FRAMES - 1, 200)
-  expect(receding[0]!.play).toMatchObject({ kind: 'surf', ebb: 1 })
-  expect(receding[0]!.wanderer.x).toBe(181)
-  const landed = advanceBy(edge, EBB_FRAMES, 200)
+  expect(edge[0]!.play).toMatchObject({ kind: 'surf', phase: 'crash', age: 0 })
+  // S8: 砕けている間は動かず、16 コマで終わる
+  const crashing = advanceBy(edge, CRASH_FRAMES - 1, 200)
+  expect(crashing[0]!.play).toMatchObject({ kind: 'surf', phase: 'crash', age: CRASH_FRAMES - 1 })
+  expect(crashing[0]!.wanderer.x).toBe(181)
+  const landed = advanceBy(edge, CRASH_FRAMES, 200)
   expect(landed[0]!.play).toBeNull()
   expect(landed[0]!.wanderer.mode).toBe('pause') // R5: 立ち止まってから歩き出す
 })
 
-test('surf R6・R7・R11・S6・S7: 仲間が来ると引き、驚く・居眠り・引っ込められるとやめ、波乗りの間は行列を始めない', () => {
-  // S6: 仲間が加わると、その場で止まって引く
-  const crowded = advance(sync(surfing(50), ['a'], () => 0, 200), 200, () => 0.5)
-  expect(crowded[0]!.play).toMatchObject({ kind: 'surf', ebb: EBB_FRAMES })
-  expect(crowded[0]!.wanderer.x).toBe(50)
-  // S7: 驚く・居眠りする・引っ込められると、その場でやめる
-  expect(advance(poke(surfing(), MAIN, true), 200, () => 0.5)[0]!.play).toBeNull()
-  const sleepy = surfing().map(m => ({ ...m, idle: DOZE_FRAMES }))
-  expect(advance(sleepy, 200, () => 0.5)[0]!.play).toBeNull()
-  expect(advance(setMain(surfing(), false), 200, () => 0.5)[0]!.play).toBeNull()
-  // R11: 波乗り（引いている間）は行列を始めない
-  const withFriend = advanceBy(sync(surfing(50), ['a'], () => 0, 200), 1, 200)
-  const here = withFriend.map(m => (m.id === 'a' ? { ...m, presence: HERE } : m))
-  expect(lineUp(here, () => 0, 200)[0]!.parade).toBeNull()
+test('surf R6・R7・R11・S6・S7・S9・S10・S12・S13: 仲間が来ると波が砕け、驚く・居眠り・引っ込められるとやめ、波乗りの間は行列を始めない', () => {
+  const join = (crew: Crew) => sync(crew, ['a'], () => 0, 200)
+  // S6: 乗っている間に仲間が加わると、その場で止まって波が砕ける
+  const crowded = advance(join(riding(50)), 200, () => 0.5)
+  expect(crowded[0]!).toMatchObject({ play: { kind: 'surf', phase: 'crash', age: 0 }, wanderer: { x: 50 } })
+  // S9: 砕けている間はそのまま続く
+  expect(advanceBy(crowded, 3, 200)[0]!.play).toMatchObject({ phase: 'crash', age: 3 })
+  // S12: うねりを待つ間に加わっても、板に乗るまで続け、乗ったところで砕ける
+  const early = join(advanceBy(surfing(50), 2, 200))
+  expect(advanceBy(early, RISE_FRAMES - 2, 200)[0]!.play).toMatchObject({ phase: 'ride', age: 0 })
+  expect(advanceBy(early, RISE_FRAMES - 1, 200)[0]!).toMatchObject({ play: { phase: 'crash', age: 0 }, wanderer: { x: 50 } })
+  // S7・S10・S13: 驚く・居眠りする・引っ込められると、どの段階でもその場でやめる
+  for (const crew of [surfing(), riding(), crowded.slice(0, 1)]) {
+    expect(advance(poke(crew, MAIN, true), 200, () => 0.5)[0]!.play).toBeNull()
+    expect(advance(crew.map(m => ({ ...m, idle: DOZE_FRAMES })), 200, () => 0.5)[0]!.play).toBeNull()
+    expect(advance(setMain(crew, false), 200, () => 0.5)[0]!.play).toBeNull()
+    // R11: 行列を始めない
+    const here = join(crew).map(m => (m.id === 'a' ? { ...m, presence: HERE } : m))
+    expect(lineUp(here, () => 0, 200)[0]!.parade).toBeNull()
+  }
 })
 
-test('surf R8・R9・契約 Actor.surf: 波乗りの間は板に乗って向かう側を向き、道具を描かず、引く間は薄くなる', () => {
-  const held = wield(surfing(), MAIN, 'Edit')
+test('surf R8・R9・契約 Actor.surf: 波乗りの間は向かう側を向き、道具を描かず、段階とコマ数が Actor に渡る', () => {
+  const held = wield(riding(), MAIN, 'Edit')
   const actor = actors(held)[0]!
-  expect(actor).toMatchObject({ facing: 'right', surf: { heading: 'right', fade: 1 } })
+  expect(actor).toMatchObject({ facing: 'right', pose: 'stand', surf: { heading: 'right', phase: 'ride', age: 0 } })
   expect(actor.prop).toBeUndefined() // R8
   expect(held[0]!.prop).not.toBeNull() // 道具は持ったまま（数と残りは変わり続ける）
-  const ebbing = advance(sync(surfing(), ['a'], () => 0, 200), 200, () => 0.5)
-  expect(actors(ebbing)[0]!.surf?.fade).toBe(1) // 引き始め（残り 6）
-  expect(actors(advanceBy(ebbing, 3, 200))[0]!.surf?.fade).toBe(3 / EBB_FRAMES)
 })
 
-test('surf R9・R4・契約 surfPixels: 板・水面・波・泡を描き、左へ進むときは反転し、薄くするときは板と板の真下の水面を残す', () => {
-  const right = surfPixels('right', 1)
+test('surf R18・契約 surfLook: 乗って 1 秒後と、そのあと 4 秒ごとに、背中・後ろ・正面と 1 回転する', () => {
+  const look = (age: number, heading: Surf['heading'] = 'right') => {
+    const { facing, pose } = surfLook({ heading, phase: 'ride', age })
+    return pose === 'back' ? 'back' : facing
+  }
+  expect(SPIN_EVERY).toBe(40)
+  for (const from of [0, SPIN_EVERY, SPIN_EVERY * 2]) {
+    expect(Array.from({ length: 8 }, (_, i) => look(from + 9 + i))).toEqual(['right', 'back', 'back', 'left', 'left', 'front', 'front', 'right'])
+  }
+  expect(Array.from({ length: 8 }, (_, i) => look(9 + i, 'left'))).toEqual(['left', 'back', 'back', 'right', 'right', 'front', 'front', 'left'])
+  // 後ろ姿は、目が無いだけで輪郭は正面と同じ
+  const back = MASCOTS.clawd.draw('front', 'back')
+  const front = MASCOTS.clawd.draw('front', 'stand')
+  expect(back.flat().filter(Boolean).length).toBe(front.flat().filter(Boolean).length + 2)
+  expect(front.every((row, y) => row.every((on, x) => !on || back[y]![x]))).toBe(true)
+})
+
+test('surf R4・R19・契約 surfLook: 砕けて 5 コマ目に板から降り、9〜14 コマ目に左右へ 1 ピクセルずつ震え、終わりは止まる', () => {
+  const looks = Array.from({ length: CRASH_FRAMES }, (_, age) => surfLook({ heading: 'right', phase: 'crash', age }))
+  expect(looks.map(l => l.onBoard)).toEqual(looks.map((_, age) => age < 5))
+  expect(looks.map(l => l.shake)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 1, -1, 1, -1, 1, 0])
+  // 震えは Actor の x に出るだけで、本体の位置は変わらない
+  const crew: Crew = riding(50).map(m => ({ ...m, play: { kind: 'surf' as const, heading: 'right' as const, phase: 'crash' as const, age: 10 } }))
+  expect(actors(crew)[0]!.x).toBe(51)
+  expect(crew[0]!.wanderer.x).toBe(50)
+})
+
+/** 本体の左端 x = 0 での、波乗りのピクセル */
+const wash = (surf: Partial<Surf> = {}) => surfPixels({ heading: 'right', phase: 'ride', age: 0, ...surf }, 0)
+
+test('surf R9・契約 surfPixels: 板・水面・波・泡を描き、水は上ほど明るい 3 色で、左へ進むときは反転する', () => {
+  const right = wash()
   const of = (pixels: typeof right, color: number) => pixels.filter(p => p.color === color)
-  expect(of(right, BOARD).filter(p => p.y === 4).map(p => p.dx)).toEqual(Array.from({ length: 20 }, (_, i) => i - 1)) // 本体の幅 + 2
+  expect(of(right, BOARD).filter(p => p.y === 4).map(p => p.x)).toEqual(Array.from({ length: 20 }, (_, i) => i - 1)) // 本体の幅 + 2
   expect(of(right, FOAM).length).toBeGreaterThanOrEqual(3)
   // 水面は波の後ろの端（-16）から板の先 + 2（20）まで、切れ目なし
-  expect(right.filter(p => p.y === 5).map(p => p.dx)).toEqual(Array.from({ length: 37 }, (_, i) => i - 16))
-  // 波は本体の後ろ（右へ進むなら左）
-  expect(of(right, WATER).filter(p => p.y < 4).every(p => p.dx < 0)).toBe(true)
-  const left = surfPixels('left', 1)
-  expect(of(left, WATER).filter(p => p.y < 4).every(p => p.dx > 17)).toBe(true)
-  // 薄くすると波と水面が減り、板と板の真下の水面（-1〜18）は残る
-  const faded = surfPixels('right', 0.5)
-  expect(of(faded, BOARD).filter(p => p.y === 4).length).toBe(20)
-  expect(faded.length).toBeLessThan(right.length)
-  const gone = surfPixels('right', 0)
-  expect(gone.filter(p => p.color !== BOARD).every(p => p.y === 5 && p.dx >= -1 && p.dx <= 18)).toBe(true) // しぶきも消える
-  expect(gone.filter(p => p.y === 5).length).toBe(20)
+  const surface = new Set(right.filter(p => p.y === 5).map(p => p.x))
+  expect(Array.from({ length: 37 }, (_, i) => i - 16).every(x => surface.has(x))).toBe(true)
+  // 波は本体の後ろ（右へ進むなら左）で、マスの行ごとに 1 色
+  for (const [color, rows] of [[LIGHT, [0, 1]], [WATER, [2, 3]], [DEEP, [4, 5]]] as const) {
+    expect(of(right, color).length).toBeGreaterThan(0)
+    expect(of(right, color).every(p => (rows as readonly number[]).includes(p.y))).toBe(true)
+  }
+  expect(of(right, WATER).every(p => p.x < 0)).toBe(true)
+  expect(of(wash({ heading: 'left' }), WATER).every(p => p.x > 17)).toBe(true)
+})
+
+test('surf R20: 波の後ろに、遠いほどまばらな航跡が残り、進んでも帯での位置が変わらない', () => {
+  const trail = (x: number) => new Set(surfPixels({ heading: 'right', phase: 'ride', age: 0 }, x).filter(p => p.y === 5 && p.x < x - 16).map(p => p.x))
+  const here = trail(100)
+  const count = (from: number, to: number) => [...here].filter(x => x >= from && x < to).length
+  expect(count(64, 84)).toBeGreaterThan(count(44, 64))
+  expect(count(44, 64)).toBeGreaterThan(0)
+  expect(Math.min(...here)).toBeGreaterThanOrEqual(44) // 40 ピクセルまで
+  // 1 コマ（3 ピクセル）進んだあとの航跡は、進む前にもあった場所だけ（またたかない）。波が離れたばかりの場所を除く
+  expect([...trail(103)].filter(x => x < 84).every(x => here.has(x))).toBe(true)
+})
+
+test('surf R17・契約 surfPixels: うねりは後ろから寄ってきて、低いところから高くなる', () => {
+  const swell = (age: number) => wash({ phase: 'rise', age }).filter(p => p.y < 5 && p.color !== BOARD)
+  const crest = (age: number) => Math.min(...swell(age).map(p => p.y))
+  const front = (age: number) => Math.max(...swell(age).map(p => p.x))
+  expect(crest(0)).toBe(4)
+  expect(crest(RISE_FRAMES - 1)).toBe(0)
+  expect(front(RISE_FRAMES - 1)).toBeGreaterThan(front(0) + 15)
+})
+
+test('surf R4・R19・契約 surfPixels: 波は前へつぶれて無くなり、水滴が左右へ飛んで落ち、水面と板も引いて、終わりには何も残らない', () => {
+  const at = (age: number) => wash({ phase: 'crash', age })
+  const wave = (age: number) => at(age).filter(p => p.y < 5 && p.color === WATER).length
+  expect(wave(0)).toBeGreaterThan(0)
+  expect(wave(4)).toBe(0)
+  for (const side of [(x: number) => x < 0, (x: number) => x > 17]) expect(at(5).some(p => p.color === FOAM && p.y < 5 && side(p.x))).toBe(true)
+  expect(at(5).some(p => p.color === BOARD)).toBe(true) // 流れていく板
+  expect(at(12).some(p => p.color === BOARD)).toBe(false)
+  expect(at(CRASH_FRAMES - 1).filter(p => p.y >= 0)).toEqual([])
+  // 水滴は横 2 ピクセルで、x の偶奇によらずマスにそろう
+  for (const x of [0, 1]) {
+    const drops = surfPixels({ heading: 'right', phase: 'crash', age: 7 }, x).filter(p => p.color === FOAM && p.y < 5)
+    expect(drops.filter((_, i) => i % 2 === 0).every((p, i) => p.x % 2 === 0 && drops[i * 2 + 1]!.x === p.x + 1)).toBe(true)
+  }
 })
 
 test('surf R9・paint: 波乗りの本体は 1 ピクセル浮いて脚を描かず、板・水面・波の色で描く', () => {
   const columns = 30
-  const riding = clawd(30, { facing: 'right', surf: { heading: 'right', fade: 1 } })
-  const cells = paint([riding], columns)
+  const cells = paint([clawd(30, { facing: 'right', surf: { heading: 'right', phase: 'ride', age: 0 } })], columns)
   const colors = cellColors(cells)
-  for (const color of [ORANGE, BOARD, WATER, FOAM]) expect(colors.has(color)).toBe(true)
+  for (const color of [ORANGE, BOARD, WATER, DEEP, FOAM]) expect(colors.has(color)).toBe(true)
   // 最下段のマス（ピクセルの 4・5 行目）には、本体の橙が無い（脚の代わりに板）
-  const words = new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)
-  for (let col = 0; col < columns; col += 1) {
-    const at = ((SPRITE_ROWS - 1) * columns + col) * 3
-    if (words[at] === 0x20) continue
-    expect([words[at + 1], words[at + 2]]).not.toContain(ORANGE)
-  }
+  expect(colorGrid(cells, columns).slice(4).flat().includes(ORANGE)).toBe(false)
   // 浮かせても頭は切れない（Clawd の最上行は空き）
   expect(litCount(decode(cells, columns).lines)).toBeGreaterThan(litCount(decode(paint([clawd(30)], columns), columns).lines))
 })
 
-test('surf R4・R9・paint: 板の下のマスは、乗っている間も引いている間も板の黄と水の青の 2 色で描く（黄色い歯にならない）', () => {
+test('surf R9・paint: 板の下のマスは、板に乗っている間ずっと板の黄と水の青の 2 色で描く（黄色い歯にならない）', () => {
   const columns = 30
-  for (const fade of [1, 0.5, 1 / 6]) {
+  const onBoard: Surf[] = [
+    ...[7, 8, 9].map(age => ({ heading: 'right' as const, phase: 'rise' as const, age })),
+    ...[0, 2, 4, 6].map(age => ({ heading: 'right' as const, phase: 'ride' as const, age })),
+    ...[0, 2, 4].map(age => ({ heading: 'right' as const, phase: 'crash' as const, age })),
+  ]
+  for (const surf of onBoard) {
     // x = 30（偶数）なら板（-1〜18 → 29〜48）は 1 マス目の途中から始まるので、板の全幅を含むマス（15〜23 列）を見る
-    const cells = paint([clawd(30, { facing: 'right', surf: { heading: 'right', fade } })], columns)
+    const cells = paint([clawd(30, { facing: 'right', surf })], columns)
     const words = new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)
     for (let col = 15; col <= 23; col += 1) {
       const at = ((SPRITE_ROWS - 1) * columns + col) * 3
-      expect({ col, fade, colors: [words[at + 1], words[at + 2]].sort() }).toEqual({ col, fade, colors: [BOARD, WATER].sort() })
+      expect({ col, surf, colors: [words[at + 1], words[at + 2]].sort() }).toEqual({ col, surf, colors: [BOARD, DEEP].sort() })
     }
   }
 })
 
 test('surf R9・paint: 泡は、マスとの位置がどちらにずれても描かれる', () => {
   for (const x of [30, 31]) {
-    const cells = paint([clawd(x, { facing: 'right', surf: { heading: 'right', fade: 1 } })], 30)
+    const cells = paint([clawd(x, { facing: 'right', surf: { heading: 'right', phase: 'ride', age: 0 } })], 30)
     expect({ x, foam: cellColors(cells).has(FOAM) }).toEqual({ x, foam: true })
   }
 })
 
 test('surf R13・契約 surfPixels: 乗っている間、波は 2 コマごとに 4 つの形を順に回し、8 コマで元に戻る', () => {
-  const key = (age: number) => JSON.stringify(surfPixels('right', 1, age))
+  const key = (age: number) => JSON.stringify(wash({ age }))
   expect(SWELL_FRAMES).toBe(2)
   const shapes = [0, 2, 4, 6].map(key)
   expect(new Set(shapes).size).toBe(4)
@@ -2408,59 +2582,47 @@ test('surf R13・契約 surfPixels: 乗っている間、波は 2 コマごと�
   expect(key(9)).toBe(key(1))
 })
 
-test('surf R13・S4・S8: 乗っている間も引いている間も、波乗りのコマ数（age）が 1 ずつ増え、描く Actor に渡る', () => {
-  const one = advanceBy(surfing(50), 3, 200)
-  expect(one[0]!.play).toMatchObject({ kind: 'surf', age: 3 })
-  expect(actors(one)[0]!.surf).toMatchObject({ age: 3 })
-  const ebbing = advance(sync(one, ['a'], () => 0, 200), 200, () => 0.5) // 仲間が来て引き始めるコマは数えない（S6）
-  expect(advanceBy(ebbing, 2, 200)[0]!.play).toMatchObject({ ebb: EBB_FRAMES - 2, age: 5 })
-})
-
 test('surf R14: 板の先と後ろを、形ごとに交互に 1 ピクセル上げる', () => {
-  const raised = (age: number) => surfPixels('right', 1, age).filter(p => p.color === BOARD && p.y === 3).map(p => p.dx)
+  const raised = (age: number, heading: Surf['heading'] = 'right') => wash({ age, heading }).filter(p => p.color === BOARD && p.y === 3).map(p => p.x)
   expect(raised(0)).toEqual([18, 19]) // 先
   expect(raised(2)).toEqual([]) // 平ら
   expect(raised(4)).toEqual([-1]) // 後ろ
   expect(raised(6)).toEqual([])
   // 左へ進むときは反転する（先は左）
-  expect(surfPixels('left', 1, 0).filter(p => p.color === BOARD && p.y === 3).map(p => p.dx)).toEqual([-1, -2])
+  expect(raised(0, 'left')).toEqual([-1, -2])
 })
 
-test('surf R15: どの形でも、板の先の前（帯の上のほう）にしぶきを描き、引ききると消える', () => {
+test('surf R15・R18: どの形でも板の先の前（帯の上のほう）にしぶきを描き、回っている間は大きくする', () => {
+  const bow = (age: number) => wash({ age }).filter(p => p.color === FOAM && p.x > 18 && p.y < 5)
   for (const age of [0, 2, 4, 6]) {
-    const bow = surfPixels('right', 1, age).filter(p => p.color === FOAM && p.dx > 18)
-    expect({ age, some: bow.length > 0, high: bow.every(p => p.y >= 1 && p.y <= 3) }).toEqual({ age, some: true, high: true })
-    expect(surfPixels('right', 0, age).filter(p => p.color === FOAM)).toEqual([])
+    expect({ age, some: bow(age).length > 0, high: bow(age).every(p => p.y >= 1 && p.y <= 3) }).toEqual({ age, some: true, high: true })
   }
+  expect(bow(10).length).toBeGreaterThan(bow(18).length) // 10 コマ目と 18 コマ目は同じ形。10 コマ目は回っている
 })
 
-test('surf R16・paint: どの形・x の偶奇でも、本体の橙と板の黄を崩さずに描き、しぶき（白）を描く', () => {
-  for (const age of [0, 2, 4, 6]) {
-    for (const x of [30, 31]) {
-      const surf = { heading: 'right' as const, fade: 1, age }
-      const grid = colorGrid(paint([clawd(x, { facing: 'right', surf })], 40), 40)
-      // 本体（1 ピクセル浮かせ、脚の行を除く）の塗りはすべて橙のまま
-      const body = MASCOTS.clawd.draw('right', 'stand')
-      body.slice(0, MASCOT_HEIGHT - 1).forEach((row, sy) =>
-        row.forEach((on, dx) => {
-          if (on && sy >= 1) expect({ age, x, dx, sy, color: grid[sy - 1]![x + dx] }).toEqual({ age, x, dx, sy, color: ORANGE })
-        }),
-      )
-      // 本体の外に橙が出ていない
-      const orange = grid.flat().filter(c => c === ORANGE).length
-      expect({ age, x, orange }).toEqual({ age, x, orange: body.slice(1, MASCOT_HEIGHT - 1).flat().filter(Boolean).length })
-      // 板の行は黄（両端の 1 ピクセルは x の偶奇で水と同じマスに入り、青になることがある。既存の R4・R9 のテストと同じく内側を見る）
-      for (let dx = 0; dx <= 17; dx += 1) expect({ age, x, dx, color: grid[4]![x + dx] }).toEqual({ age, x, dx, color: BOARD })
-      expect({ age, x, foam: grid.flat().includes(FOAM) }).toEqual({ age, x, foam: true })
+test('surf R16・paint: 波乗りの初めから終わりまで、向き・x の偶奇によらず、本体の塗りは欠けも増えもしない', () => {
+  const columns = 100
+  for (const x of [40, 41, 140, 141]) {
+    let crew = surfing(x)
+    const phases = new Set<string>()
+    for (let i = 0; i < 100 && crew[0]!.play !== null; i += 1) {
+      const surf = crew[0]!.play as Surf
+      phases.add(surf.phase)
+      const actor = actors(crew)[0]!
+      const { onBoard } = surfLook(surf)
+      const body = MASCOTS.clawd.draw(actor.facing, actor.pose)
+      const expected = new Set(body.flatMap((row, sy) => row.flatMap((on, dx) => (on && !(onBoard && sy === MASCOT_HEIGHT - 1) ? [`${actor.x + dx},${sy - (onBoard ? 1 : 0)}`] : []))))
+      const grid = colorGrid(paint([actor], columns), columns)
+      const orange = new Set(grid.flatMap((row, y) => row.flatMap((c, px) => (c === ORANGE ? [`${px},${y}`] : []))))
+      expect({ x, i, phase: surf.phase, lost: [...expected].filter(p => !orange.has(p)), extra: [...orange].filter(p => !expected.has(p)) }).toEqual({ x, i, phase: surf.phase, lost: [], extra: [] })
+      crew = advance(crew, 200, () => 0.5)
     }
+    expect({ x, phases: [...phases], over: crew[0]!.play }).toEqual({ x, phases: ['rise', 'ride', 'crash'], over: null })
   }
 })
-
-/** 10 分ぶんのコマを実際に回すので、既定の 5 秒では足りない（実測 6〜7 秒） */
-const PLAY_TIMEOUT_MS = 60_000
 
 /**
- * ひとりの本体を `minutes` 分歩かせ、帯に黄色（波乗りの板と蝶々の色）が出たか（ひとり遊びをしたか）。
+ * ひとりの本体を `minutes` 分歩かせ、帯に黄色（波乗りの板と蝶々の胴の色）が出たか（ひとり遊びをしたか）。
  * 小踊りだけでは黄色が出ないが、10 分の遊びがすべて小踊りになる確率は無視できる。
  * 居眠りしないよう、設定の居眠りまでの秒数を 3600 にして呼ぶ
  * （終わらないツール呼び出しで起こしておく形は、呼び出しのフックが時間切れで外されるので使えない）
@@ -2480,18 +2642,18 @@ async function playsWithin($: Parameters<TestBody>[0], on: On, minutes: number):
   return played
 }
 
-test('play R5・T1・register: play が false なら、10 分ひとりで歩いてもひとり遊びをしない', { options: { play: false, outfits: false, doze_seconds: 3600 }, timeoutMs: PLAY_TIMEOUT_MS }, async ($, on) => {
+test('play R5・T1・register: play が false なら、10 分ひとりで歩いてもひとり遊びをしない', { options: { play: false, outfits: false, doze_seconds: 3600 }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   expect(await playsWithin($, on, 10)).toBe(false)
 })
 
-test('play R1・R5・register: play がオン（既定）なら、10 分ひとりで歩く間にひとり遊びをする', { options: { outfits: false, doze_seconds: 3600 }, timeoutMs: PLAY_TIMEOUT_MS }, async ($, on) => {
+test('play R1・R5・register: play がオン（既定）なら、10 分ひとりで歩く間にひとり遊びをする', { options: { outfits: false, doze_seconds: 3600 }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   expect(await playsWithin($, on, 10)).toBe(true)
 })
 
 // ---- テストが通ったら紙吹雪（.scratch/cheer/spec.md） --------------------------------
 
 /**
- * 紙吹雪が描かれているか。桃（鉛筆の消しゴムと同じ色）と青（波乗りの水と同じ色）は、鉛筆も波乗りも無い場面では紙吹雪にしか出ない。
+ * 紙吹雪が描かれているか。桃（鉛筆の消しゴム・蝶々の羽と同じ色）と青（波乗りの水と同じ色）は、鉛筆もひとり遊びも無い場面では紙吹雪にしか出ない。
  * 紙片が道具や「!」と同じマスに入ると、そのマスでは色が混ざって消えることがあるので、2 色のどちらかで見る
  */
 const hasConfetti = (cells: string) => cellColors(cells).has(0xf08fa8) || cellColors(cells).has(0x4a90d9)
@@ -2741,7 +2903,7 @@ test('squash R2・R3・S1・S6・S11: 押しつぶされている間は歩かず
   const held = wield(hereMain(50), MAIN, 'Edit')
   const pressed = squeeze(held, MAIN)
   const actor = actors(pressed)[0]!
-  expect(actor).toMatchObject({ squashed: true, x: 49 })
+  expect(actor).toMatchObject({ squash: { kind: 'pressed', age: 0 }, x: 50, facing: 'front', pose: 'stand' })
   expect(actor.prop).toBeUndefined()
   expect(actor.emote).toBeUndefined()
   expect(actors(poke(pressed, MAIN, true))[0]!.emote).toBeUndefined() // 驚いても記号は描かない
@@ -2753,9 +2915,76 @@ test('squash R2・R3・S1・S6・S11: 押しつぶされている間は歩かず
   expect(released[0]!.idle).toBe(0)
   const lifts = [0, 1, 2, 3, 4].map(i => actors(advanceBy(released, i, 200))[0]!.lift ?? 0)
   expect(lifts).toEqual([1, 1, 0, 1, 0])
-  const settled = advanceBy(released, SPRING_FRAMES, 200)
+  // R10・S11・S15: 戻ると 10 コマ目を回す。そのあいだも歩かず、道具を描かない
+  const dizzy = advanceBy(released, SPRING_FRAMES, 200)
+  expect(dizzy[0]!.squash).toEqual({ kind: 'dizzy', left: DIZZY_FRAMES })
+  expect(advanceBy(dizzy, DIZZY_FRAMES - 1, 200)[0]!).toMatchObject({ squash: { kind: 'dizzy', left: 1 }, wanderer: { x: 50 } })
+  expect(actors(dizzy)[0]!.prop).toBeUndefined()
+  const settled = advanceBy(dizzy, DIZZY_FRAMES, 200)
   expect(settled[0]!.squash).toBeNull()
   expect(advanceBy(settled, 1, 200)[0]!.wanderer.x).not.toBe(50) // また歩く
+})
+
+test('squash R8・R11・S3・S5・S7・S9〜S16・契約 settle: いる間だけコマを数え、落ちる 3 コマのあとつぶれ、戻って目を回し、途中で始まればまた押しつぶす', () => {
+  expect([FALL_FRAMES, DUST_FRAMES, SPRING_FRAMES, DIZZY_FRAMES]).toEqual([3, 6, 5, 10])
+  expect(settle(null, true)).toBeNull() // S3
+  expect(settle({ kind: 'pressed', age: 4 }, true)).toEqual({ kind: 'pressed', age: 5 }) // S7
+  expect(settle({ kind: 'pressed', age: 0 }, false)).toEqual({ kind: 'pressed', age: 0 }) // R11
+  expect(settle({ kind: 'spring', left: 1 }, true)).toEqual({ kind: 'dizzy', left: DIZZY_FRAMES }) // S11
+  expect(settle({ kind: 'dizzy', left: 1 }, true)).toBeNull() // S15
+  const at = (squash: Squash): Crew => hereMain().map(m => ({ ...m, squash }))
+  expect(squeeze(at({ kind: 'pressed', age: 9 }), MAIN)[0]!.squash).toEqual({ kind: 'pressed', age: 9 }) // S5: 重しを落とし直さない
+  for (const squash of [{ kind: 'spring', left: 3 }, { kind: 'dizzy', left: 3 }] as const) {
+    expect(squeeze(at(squash), MAIN)[0]!.squash).toEqual({ kind: 'pressed', age: 0 }) // S9・S13
+    expect(unsqueeze(at(squash), MAIN)[0]!.squash).toEqual(squash) // S10・S14
+    expect(advance(setMain(at(squash), false), 200, () => 0.5)[0]!.squash).toBeNull() // S12・S16
+  }
+})
+
+/** 押しつぶしの状態ごとの、帯での色 */
+const pressing = (squash: Squash, overrides: Partial<Actor> = {}, x = 20) => colorGrid(paint([clawd(x, { squash, ...overrides })], 40), 40)
+const IRON = 0x8a93a3
+const DUST = 0x9a948a
+const has = (grid: (number | null)[][], color: number, y0 = 0, y1 = 6) => grid.slice(y0, y1).flat().includes(color)
+
+test('squash R2・R8〜R10・契約 weightPixels・stirPixels・paint: 重しが落ち、つぶれて土ぼこりが立ち、持ち上がって消え、星が回る。どの種類・x の偶奇でも同じ', () => {
+  for (const mascot of Object.keys(MASCOTS) as MascotId[]) {
+    for (const x of [20, 21]) {
+      const see = (squash: Squash) => pressing(squash, { mascot }, x)
+      const tag = { mascot, x }
+      const drawn = MASCOTS[mascot].draw('front', 'stand')
+      const orange = (grid: (number | null)[][]) => grid.map(row => row.flatMap((c, i) => (c === ORANGE ? [i] : [])))
+      // R8: 落ちてくる間はまだつぶれず、重しは頭の上から来る。脚の行は隠れない
+      const falling = see({ kind: 'pressed', age: 0 })
+      expect({ ...tag, iron: has(falling, IRON, 0, 1), low: has(falling, IRON, 2), feet: orange(falling)[5] }).toEqual({ ...tag, iron: true, low: false, feet: drawn[5]!.flatMap((on, i) => (on ? [x + i] : [])) })
+      // R2・R8・R9: つぶれた体は下 3 行で欠けず、重しは上 3 行だけに載り、土ぼこりが左右に立つ
+      const flat = see({ kind: 'pressed', age: FALL_FRAMES })
+      const body = flatten(drawn).map(row => row.flatMap((on, i) => (on ? [x - 1 + i] : [])))
+      expect({ ...tag, body: orange(flat) }).toEqual({ ...tag, body })
+      expect({ ...tag, on: has(flat, IRON, 0, 3), under: has(flat, IRON, 3) }).toEqual({ ...tag, on: true, under: false })
+      const dust = flat.flatMap(row => row.flatMap((c, i) => (c === DUST ? [i] : [])))
+      const sides = body.flat()
+      expect({ ...tag, left: dust.some(i => i < Math.min(...sides)), right: dust.some(i => i > Math.max(...sides)) }).toEqual({ ...tag, left: true, right: true })
+      expect({ ...tag, settled: has(see({ kind: 'pressed', age: FALL_FRAMES + DUST_FRAMES }), DUST) }).toEqual({ ...tag, settled: false })
+      // R8: 戻り始めの 2 コマで重しが上へ抜ける
+      expect({ ...tag, up: [5, 4, 3].map(left => weightPixels({ kind: 'spring', left }, x, MASCOTS[mascot].width).some(p => p.y >= 0)) }).toEqual({ ...tag, up: [true, true, false] })
+      // R10: 星は体を欠けさせず、1 周のあいだに頭の左右の両方に出る
+      const stars = Array.from({ length: DIZZY_FRAMES }, (_, i) => see({ kind: 'dizzy', left: DIZZY_FRAMES - i }))
+      const skull = drawn.slice(0, 2).flatMap(row => row.flatMap((on, i) => (on ? [i] : []))) // 頭（恐竜は右寄り）
+      const middle = x + (Math.min(...skull) + Math.max(...skull)) / 2
+      const spots = stars.flatMap(grid => grid[0]!.flatMap((c, i) => (c === BOARD ? [i] : [])))
+      expect({ ...tag, left: spots.some(i => i < middle - 2), right: spots.some(i => i > middle + 2) }).toEqual({ ...tag, left: true, right: true })
+      const standing = drawn.map(row => row.flatMap((on, i) => (on ? [x + i] : [])))
+      for (const grid of stars) expect({ ...tag, body: orange(grid) }).toEqual({ ...tag, body: standing })
+    }
+  }
+})
+
+test('squash R10・paint: 飾りを付けている間は星を描かず、頭の上に空きがある Clawd では、星が頭の上も通る', () => {
+  const dizzy = Array.from({ length: DIZZY_FRAMES }, (_, i) => ({ kind: 'dizzy' as const, left: DIZZY_FRAMES - i }))
+  expect(dizzy.some(squash => has(pressing(squash, { outfit: 'shades' }), BOARD))).toBe(false)
+  const standing = MASCOTS.clawd.draw('front', 'stand')
+  expect(dizzy.some(squash => stirPixels(squash, 20, standing).some(p => p.x >= 26 && p.x <= 32))).toBe(true)
 })
 
 test('squash R4・R5・R6・S2・S8: 押しつぶしの間は行列・波乗りを始めず乗っている波乗りはやめ、引っ込められるとやめ、押しつぶされていなければ終わりで何もしない', () => {
@@ -2816,8 +3045,8 @@ test(
     })
     const ui = await $.ui.mount({ ...band(true, 40), surface: 'terminal' })
     await clock.advance(1500) // 現れきる
-    /** 最後のコマで、上 3 行のピクセルに何か描かれているか */
-    const tall = () => pixels(decode(frames[frames.length - 1]!, 40).lines).slice(0, 3).flat().some(Boolean)
+    /** 最後のコマで、上 3 行のピクセルに本体が描かれているか（重しは数えない） */
+    const tall = () => colorGrid(frames[frames.length - 1]!, 40).slice(0, 3).flat().includes(ORANGE)
     expect(tall()).toBe(true)
     await $.tool.call({ tool: 'CompactNow' } as never)
     await clock.advance(500)
@@ -2829,12 +3058,13 @@ test(
   },
 )
 
-test('squash R1・R5・S1: まだ現れていない本体も押しつぶし、押しつぶされたまま現れる。引っ込められたらやめる', () => {
+test('squash R1・R5・R11・S1: まだ現れていない本体も押しつぶし、現れきってから重しが落ちる。引っ込められたらやめる', () => {
   const pressed = squeeze(assemble(), MAIN)
-  expect(pressed[0]!.squash).toEqual({ kind: 'pressed' })
+  expect(pressed[0]!.squash).toEqual({ kind: 'pressed', age: 0 })
   const appeared = advanceBy(setMain(pressed, true), FADE_FRAMES, 200)
   expect(appeared[0]!.presence.kind).toBe('here')
-  expect(actors(appeared)[0]).toMatchObject({ squashed: true })
+  expect(actors(appeared)[0]).toMatchObject({ squash: { kind: 'pressed', age: 0 } })
+  expect(actors(advanceBy(appeared, FALL_FRAMES, 200))[0]).toMatchObject({ squash: { kind: 'pressed', age: FALL_FRAMES } })
   expect(advance(setMain(appeared, false), 200, () => 0.5)[0]!.squash).toBeNull() // 引っ込められたらやめる
 })
 
@@ -2857,7 +3087,7 @@ test(
     await clock.advance(100)
     await ui.redraw(bandProps(true, 40)) // 作業が始まり、本体が現れる
     await clock.advance(2000)
-    const tall = () => pixels(decode(frames[frames.length - 1]!, 40).lines).slice(0, 3).flat().some(Boolean)
+    const tall = () => colorGrid(frames[frames.length - 1]!, 40).slice(0, 3).flat().includes(ORANGE)
     expect(frames.length).toBeGreaterThan(0)
     expect(tall()).toBe(false) // 押しつぶされて現れた
     finish({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] })
@@ -2867,7 +3097,7 @@ test(
   },
 )
 
-test('squash R7・契約 wantsMain: 押しつぶし・戻りの間は作業していなくても本体を出し、戻りきったら出さない', () => {
+test('squash R7・契約 wantsMain: 押しつぶし・戻り・目を回している間は作業していなくても本体を出し、戻りきったら出さない', () => {
   const plain = hereMain()
   expect(wantsMain(plain, true)).toBe(true)
   expect(wantsMain(plain, false)).toBe(false)
@@ -2876,7 +3106,8 @@ test('squash R7・契約 wantsMain: 押しつぶし・戻りの間は作業し�
   expect(wantsMain(pressed, false)).toBe(true)
   const springing = unsqueeze(pressed, MAIN)
   expect(wantsMain(springing, false)).toBe(true)
-  expect(wantsMain(advanceBy(springing, SPRING_FRAMES, 200), false)).toBe(false)
+  expect(wantsMain(advanceBy(springing, SPRING_FRAMES + DIZZY_FRAMES - 1, 200), false)).toBe(true)
+  expect(wantsMain(advanceBy(springing, SPRING_FRAMES + DIZZY_FRAMES, 200), false)).toBe(false)
 })
 
 test('squash R7・register: 作業が終わってから圧縮が終わっても、ぽよんと戻ってから消える', COMPACTION, async ($, on) => {
@@ -2897,14 +3128,14 @@ test('squash R7・register: 作業が終わってから圧縮が終わっても�
   await ui.redraw(bandProps(false, 40)) // 作業が終わる（圧縮はまだ続いている）
   await clock.advance(1000)
   const lit = (cells: string) => pixels(decode(cells, 40).lines).flat().filter(Boolean).length
-  const topLit = (cells: string) => pixels(decode(cells, 40).lines).slice(0, 3).flat().some(Boolean)
+  const topLit = (cells: string) => colorGrid(cells, 40).slice(0, 3).flat().includes(ORANGE)
   expect(lit(frames[frames.length - 1]!)).toBeGreaterThan(20) // 作業が終わっても、つぶれたまま出ている
   expect(topLit(frames[frames.length - 1]!)).toBe(false)
   const ended = frames.length
   finish({ messages: [{ role: 'user', text: 'summary', toolUses: [] }] })
-  await clock.advance(3000)
+  await clock.advance(4500)
   const after = frames.slice(ended)
-  // 戻る間は元の高さで描かれ（浮きつき）、そのあと跳ねて消えていく
+  // 戻る間は元の高さで描かれ（浮きつき）、目を回してから、跳ねて消えていく
   expect(after.slice(0, 6).some(cells => topLit(cells) && lit(cells) > 30)).toBe(true)
   expect(lit(after[after.length - 1]!)).toBe(0)
   await ui.unmount()
@@ -2925,36 +3156,46 @@ test('play R3・R4・R6: 遊びの間は行列もほかの遊びも始めず、�
     expect(advance(setMain(crew, false), 200, () => 0.5)[0]!.play).toBeNull() // R4: 引っ込められる
   }
   // R6: どの遊びも、終わると立ち止まってから歩き出す
-  const chased = advanceBy(chasing(), 150 + 2 + WATCH_FRAMES, 200) // chasing の乱数 0.5 なら 150 コマ
+  const chased = advanceBy(chasing(), 150 + LAND_FRAMES + PERCH_FRAMES + TAKEOFF_FRAMES + 2 + WATCH_FRAMES, 200) // chasing の乱数 0.5 なら 150 コマ
   expect(chased[0]!.play).toBeNull()
   expect(chased[0]!.wanderer.mode).toBe('pause')
 })
 
-test('butterfly R1・R2・R8・契約 butterflyPixels: 本体の前 12 ピクセル先の最上段に出て、2 ピクセルずつ進み、段と羽を替え、マスにそろえて黄色で描く', () => {
+const WING = 0xf08fa8
+const THORAX = 0xf2c94c
+
+test('butterfly R1・R2・R8・契約 butterflyPixels: 本体の前 12 ピクセル先の最上段に出て、2 ピクセルずつ進み、段と羽を替え、桃の羽と黄の胴をマスにそろえて描く', () => {
   const b = launch(68, 'right', () => 0.5)
   expect(b).toMatchObject({ x: 68 + GAP, y: 0, phase: 'fly' })
-  expect(launch(50, 'left', () => 0.5).x).toBe(50 - GAP - 4)
+  expect(launch(50, 'left', () => 0.5).x).toBe(50 - GAP - WIDTH)
   // 飛んでいられる長さは乱数で 100〜200 コマ（10〜20 秒）から選ぶ
   expect([launch(0, 'right', () => 0).limit, launch(0, 'right', () => 0.5).limit, launch(0, 'right', () => 0.9999).limit]).toEqual([CHASE_MIN, 150, CHASE_MAX])
   expect([CHASE_MIN, CHASE_MAX]).toEqual([100, 200])
   const crew = chasing(50)
-  const flight = Array.from({ length: 12 }, (_, i) => advanceBy(crew, i, 200)[0]!.play as { x: number; y: number; t: number })
+  const flight = Array.from({ length: 12 }, (_, i) => advanceBy(crew, i, 200)[0]!.play as Butterfly)
   expect(flight.map(f => f.x - flight[0]!.x).slice(0, 4)).toEqual([0, 2, 4, 6]) // R2: 2 ピクセルずつ
   expect(flight.map(f => f.y)).toEqual([0, 0, 0, 0, 2, 2, 2, 2, 0, 0, 0, 0]) // 4 コマごとに段を替える
-  const shapes = new Set<string>()
-  for (const f of flight) {
-    const px = butterflyPixels(f as never)
-    expect(px.every(p => p.color === 0xf2c94c)).toBe(true) // R8
-    expect(px.length).toBe(4)
-    // マスの区切り（左の端を偶数に切り下げた位置）からの形が ▚▞ か ▐▌（どちらも 2 マスに収まる）
-    const anchor = Math.min(...px.map(p => p.x)) - (Math.min(...px.map(p => p.x)) % 2)
-    const top = Math.min(...px.map(p => p.y))
-    expect(top % 2).toBe(0)
-    const shape = px.map(p => `${p.x - anchor},${p.y - top}`).sort().join(' ')
-    expect(['0,0 1,1 2,1 3,0', '1,0 1,1 2,0 2,1']).toContain(shape)
-    shapes.add(shape)
+  const spans: number[] = []
+  for (const x of [40, 41]) {
+    for (const f of flight.map(f => ({ ...f, x }))) {
+      const px = butterflyPixels(f)
+      expect(new Set(px.map(p => p.color))).toEqual(new Set([WING, THORAX])) // R8
+      // どのマス（2×2）にも 1 色だけが入る（2 色が混ざって片方が消えない）
+      const cells = new Map<string, Set<number>>()
+      for (const p of px) {
+        const cell = `${p.x >> 1},${p.y >> 1}`
+        cells.set(cell, (cells.get(cell) ?? new Set<number>()).add(p.color))
+      }
+      expect([...cells.values()].every(c => c.size === 1)).toBe(true)
+      const xs = px.map(p => p.x)
+      spans.push(Math.max(...xs) - Math.min(...xs) + 1)
+      // 羽と胴は左右対称
+      const middle = Math.min(...xs) + Math.max(...xs)
+      const key = (at: (p: { x: number }) => number) => px.map(p => `${at(p)},${p.y},${p.color}`).sort()
+      expect(key(p => middle - p.x)).toEqual(key(p => p.x))
+    }
   }
-  expect(shapes.size).toBe(2) // 羽を開閉する（▚▞ と ▐▌ が両方出る）
+  expect(spans.slice(0, 8)).toEqual([6, 6, 4, 4, 6, 6, 4, 4]) // 2 コマごとに羽を開閉する
 })
 
 test('butterfly R3・R7: 本体は蝶々の 12 ピクセル手前まで 1 コマ 3 ピクセルまでで追い、道具を描かない', () => {
@@ -2983,7 +3224,7 @@ test('butterfly R9・R3: 帯の端で折り返して飛び続け、本体も進�
     const play = crew[0]!.play as { heading: string; phase: string; x: number } | null
     if (play === null || play.phase !== 'fly') break
     expect(play.x).toBeGreaterThanOrEqual(0)
-    expect(play.x).toBeLessThanOrEqual(100 - 4) // 帯からはみ出さない
+    expect(play.x).toBeLessThanOrEqual(100 - WIDTH) // 帯からはみ出さない
     headings.add(play.heading)
     const dx = crew[0]!.wanderer.x - before
     if (dx !== 0) {
@@ -2998,28 +3239,87 @@ test('butterfly R9・R3: 帯の端で折り返して飛び続け、本体も進�
   expect(against).toBeGreaterThan(0) // 蝶々の進む向きと逆に進むコマがあった（折り返した蝶々の下をくぐる）
 })
 
-test('butterfly R4・R5・R6・S2〜S7: 選んだ長さで飛び去り、上へ消えたら 10 コマ見送って終わる。仲間が来ると飛び去る', () => {
+test('butterfly R4・R10〜R12・S2・S8・S10・S11: 選んだ長さがたつと本体の頭へ降り、2 秒止まってから、前をひと舞いして飛び去る', () => {
+  expect([LAND_FRAMES, PERCH_FRAMES, TAKEOFF_FRAMES]).toEqual([8, 20, 6])
   for (const [r, limit] of [[0, 100], [0.9999, 200]] as const) {
     const crew = beginPlay(soloMain(10), 'butterfly', 100, () => r)
-    expect(advanceBy(crew, limit - 2, 100)[0]!.play).toMatchObject({ phase: 'fly' }) // 狭い帯でも選んだ長さは飛び続ける（端で折り返す）
-    expect(advanceBy(crew, limit, 100)[0]!.play).toMatchObject({ phase: 'away' })
+    expect(advanceBy(crew, limit - 1, 100)[0]!.play).toMatchObject({ phase: 'fly' }) // 狭い帯でも選んだ長さは飛び続ける（端で折り返す）
+    expect(advanceBy(crew, limit, 100)[0]!.play).toMatchObject({ phase: 'land', left: LAND_FRAMES })
   }
-  const crew = chasing(10)
-  let away = advanceBy(crew, 150, 100)
-  expect(away[0]!.play).toMatchObject({ kind: 'butterfly', phase: 'away' })
-  expect(away[0]!.wanderer.facing).toBe('front') // R5: 見送る
-  // 上へ消えたら見送り、WATCH_FRAMES で終わる
-  away = advanceBy(away, 2, 100)
-  expect(away[0]!.play).toMatchObject({ phase: 'watch' })
-  expect(advanceBy(away, WATCH_FRAMES, 100)[0]!.play).toBeNull()
-  // R6: 仲間が来ると飛び去る
-  expect(advance(sync(chasing(), ['a'], () => 0, 200), 200, () => 0.5)[0]!.play).toMatchObject({ phase: 'away' })
+  for (const x of [10, 11, 170]) {
+    let crew = advanceBy(chasing(x), 150, 200)
+    const { x: still } = crew[0]!.wanderer
+    const head = still + (MASCOTS.clawd.width - WIDTH) / 2
+    // R10: 8 コマで頭の真ん中へ。本体は止まって、蝶々のほうを向く
+    let gap = Infinity
+    for (let i = 0; i < LAND_FRAMES; i += 1) {
+      const b = crew[0]!.play as Butterfly
+      expect({ x, i, phase: b.phase, closer: Math.abs(b.x - head) <= gap, x0: crew[0]!.wanderer.x }).toEqual({ x, i, phase: 'land', closer: true, x0: still })
+      if (i > 0 && Math.abs(b.x - head) > 2) expect({ x, i, facing: crew[0]!.wanderer.facing }).toEqual({ x, i, facing: b.x < head ? 'left' : 'right' })
+      gap = Math.abs(b.x - head)
+      crew = advance(crew, 200, () => 0.5)
+    }
+    // R11: 20 コマ止まり、本体は歩かずにきょろきょろする
+    const facings = new Set<string>()
+    for (let i = 0; i < PERCH_FRAMES; i += 1) {
+      expect(crew[0]!).toMatchObject({ play: { phase: 'perch', x: head, y: 0, left: PERCH_FRAMES - i }, wanderer: { x: still } })
+      facings.add(crew[0]!.wanderer.facing)
+      crew = advance(crew, 200, () => 0.5)
+    }
+    expect(facings).toEqual(new Set(['front', 'left', 'right']))
+    // R12: 帯の広いほうへ飛び立ち、本体は正面を向いて見送る
+    const wide = head + WIDTH / 2 <= 100 ? 1 : -1
+    let last = head
+    for (let i = 0; i < TAKEOFF_FRAMES + 2; i += 1) {
+      const b = crew[0]!.play as Butterfly
+      expect({ x, i, phase: b.phase, onward: i === 0 || (b.x - last) * wide > 0 }).toEqual({ x, i, phase: 'away', onward: true })
+      expect(crew[0]!.wanderer).toMatchObject({ x: still, facing: 'front' }) // R5
+      last = b.x
+      crew = advance(crew, 200, () => 0.5)
+    }
+    // R4・R5・S4・S6: 帯の上へ消えたら 10 コマ見送って終わる
+    expect(crew[0]!.play).toMatchObject({ phase: 'watch', left: WATCH_FRAMES })
+    expect(advanceBy(crew, WATCH_FRAMES, 200)[0]!.play).toBeNull()
+  }
 })
 
-test('butterfly R2・R8・paint: 追いかけている間、帯に蝶々（黄色）を描く', () => {
+test('butterfly R10〜R12・paint: 降りる・止まる・飛び立つ間、蝶々は帯に見えていて、本体の目を隠さない', () => {
+  for (const x of [50, 51]) {
+    let crew = advanceBy(chasing(x), 150 + 1, 200)
+    for (let i = 1; i < LAND_FRAMES + PERCH_FRAMES + TAKEOFF_FRAMES; i += 1) {
+      const actor = actors(crew)[0]!
+      const grid = colorGrid(paint([actor], 100), 100)
+      // 目は体の 2 行目（y = 2）。飾りなし・浮きなしの本体だけを描いたときと、その行が同じなら隠れていない
+      const alone = colorGrid(paint([{ ...actor, butterfly: undefined }], 100), 100)
+      const span = [actor.x, actor.x + MASCOTS.clawd.width] as const
+      expect({ x, i, eyes: grid[2]!.slice(...span) }).toEqual({ x, i, eyes: alone[2]!.slice(...span) })
+      expect({ x, i, seen: has(grid, THORAX) || has(grid, WING) }).toEqual({ x, i, seen: true })
+      crew = advance(crew, 200, () => 0.5)
+    }
+  }
+})
+
+test('butterfly R6・R13・S3・S5・S7・S9・S12: 仲間が来る・飾りを付けていると、頭に止まらずに飛び去る', () => {
+  const join = (crew: Crew) => advance(sync(crew, ['a'], () => 0, 200), 200, () => 0.5)
+  const at = (frames: number) => advanceBy(chasing(), frames, 200)
+  for (const [frames, phase, left] of [[5, 'fly', 0], [152, 'land', 0], [165, 'perch', TAKEOFF_FRAMES]] as const) {
+    expect(at(frames)[0]!.play).toMatchObject({ phase })
+    const crew = join(at(frames)) // S3・S9・S12
+    expect({ phase, main: crew[0]! }).toMatchObject({ phase, main: { play: { phase: 'away', left }, wanderer: { facing: 'front' } } })
+  }
+  // S5・S7: もう飛び去っている・見送っているなら、仲間が来ても変わらず進む
+  const away = 150 + LAND_FRAMES + PERCH_FRAMES
+  expect(join(at(away + 1))[0]!.play).toEqual(at(away + 2)[0]!.play)
+  expect(join(at(away + TAKEOFF_FRAMES + 4))[0]!.play).toMatchObject({ phase: 'watch' })
+  // R13: 飾りを付けている間は、選んだ長さがたつとそのまま飛び去る
+  const dressed: Crew = at(149).map(m => ({ ...m, outfit: 'crown' as const, wear: 100 }))
+  expect(advance(dressed, 200, () => 0.5)[0]!.play).toMatchObject({ phase: 'away', left: 0 })
+})
+
+test('butterfly R2・R8・paint: 追いかけている間、帯に蝶々（桃の羽と黄の胴）を描く', () => {
   const crew = advanceBy(chasing(10), 2, 200)
   const cells = paint(actors(crew), 100)
-  expect(cellColors(cells).has(0xf2c94c)).toBe(true)
+  expect([WING, THORAX].map(color => cellColors(cells).has(color))).toEqual([true, true])
 })
 
 // ---- Clawd の飾り（.scratch/outfits/spec.md） -----------------------------------------
@@ -3240,8 +3540,12 @@ test('outfits R5・R12: 正面・直立の飾りは、表どおりの位置に�
 test('outfits R6: 浮いている・押しつぶされている・波乗りの間は白を描かない。浮いていても細目は残す', () => {
   for (const outfit of OUTFIT_IDS) {
     expect(whites(clawd(4, { outfit, lift: 1 }))).toEqual([])
-    expect(whites(clawd(4, { outfit, squashed: true }))).toEqual([])
-    expect(whites(clawd(4, { outfit, surf: { heading: 'right', fade: 1 } }), 40)).toEqual([])
+    for (const age of [0, FALL_FRAMES]) expect(whites(clawd(4, { outfit, squash: { kind: 'pressed', age } }))).toEqual([]) // 重しが落ちてくる間も
+    // うねりを待つ・乗る・砕けるのどの段階でも（板に乗っていなくても）描かない
+    for (const phase of ['rise', 'ride', 'crash'] as const) for (const age of [0, 8]) expect({ phase, age, whites: whites(clawd(4, { outfit, surf: { heading: 'right', phase, age } }), 40) }).toEqual({ phase, age, whites: [] })
+    // 後ろ姿に細目の穴を開けない
+    const turned = { pose: 'back' as const, surf: { heading: 'right' as const, phase: 'ride' as const, age: 10 } }
+    expect(paint([clawd(4, { outfit, ...turned })], 40)).toBe(paint([clawd(4, turned)], 40))
   }
   // 細目: 正面の目 5・12 に加えて 6・11 も空く（浮き 1 なので y = 1）
   const lifted = pixels(decode(paint([clawd(0, { outfit: 'bird', lift: 1 })], 9), 9).lines)
@@ -3332,7 +3636,7 @@ test('outfit-fade R4: 薄くなっている途中（現れかけ・消えかけ�
 // 飾りは 1/450 /コマで付くので、10 秒（100 コマ）ずつ進めて何度も描かせる。居眠りすると付かないので、居眠りは止める
 const DOZE_OFF = 3600
 
-test('outfit-fade R7・register: outfits を false にすると、長く作業しても飾りの白を描かない', { options: { play: false, outfits: false, doze_seconds: DOZE_OFF } }, async ($, on) => {
+test('outfit-fade R7・register: outfits を false にすると、長く作業しても飾りの白を描かない', { options: { play: false, outfits: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   const frames: string[] = []
@@ -3605,7 +3909,7 @@ test('tricks R6・register: 帯が狭くて始められなければ、10 秒で�
   await ui.unmount()
 })
 
-test('tricks R10・register: 出番の間は、outfits がオンでも、ひとりでに飾りの入れ替えを始めない', { options: { play: false, doze_seconds: DOZE_OFF } }, async ($, on) => {
+test('tricks R10・register: 出番の間は、outfits がオンでも、ひとりでに飾りの入れ替えを始めない', { options: { play: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const { clock, frames, ui } = await idleStage($, on, 40)
   // 紙吹雪の出番（およそ 2.5 秒）が切れないよう 2 秒ごとに打ち直す。入れ替えを止めなければ 6000 コマのうちに始まらない確率は 100 万分の 2 未満
   for (let i = 0; i < 300; i += 1) {
