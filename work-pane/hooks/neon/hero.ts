@@ -2,7 +2,7 @@
 // 乱数も状態も持たない。マウスが動いただけでも描かれるので、同じ時計なら同じ絵になるようにする。
 import type { Canvas } from './canvas'
 import { clawdArt } from './clawd'
-import type { Eyes } from './clawd'
+import type { Eyes, Feet } from './clawd'
 import { clamp, dim, hash, INK, mix } from './color'
 import type { Rgb } from './color'
 import type { Hit, Shot } from './fx'
@@ -74,41 +74,41 @@ const blockAt = (t: number) => 18 - Math.round((t % 1.6) * 20)
 /** 粒の、Clawd の口からの桁。4 桁おきに 1 秒 5 桁で寄ってくる */
 const pelletShift = (t: number) => Math.floor(t * 5) % 4
 
-/** side は相手（ファイルかエージェント）のいる側。step は足踏みのコマ */
-export function poseOf(s: Scenario, side: -1 | 0 | 1, step: 0 | 1): Pose {
+/** side は相手（ファイルかエージェント）のいる側。feet は足踏みのコマ */
+export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
   const toward: Eyes = side === -1 ? 'left' : side === 1 ? 'right' : 'front'
   const plain = (c: Rgb) => c
-  const pose = (eyes: Eyes, over: Partial<Pose> & { isMouthOpen?: boolean; step?: 0 | 1 } = {}): Pose => ({
+  const pose = (eyes: Eyes, over: Partial<Pose> & { isMouthOpen?: boolean; feet?: Feet } = {}): Pose => ({
     hop: 0,
     dx: 0,
     tone: plain,
     isRed: false,
     ...over,
-    art: clawdArt({ eyes, isMouthOpen: over.isMouthOpen ?? false, step: over.step ?? step }),
+    art: clawdArt({ eyes, isMouthOpen: over.isMouthOpen ?? false, feet: over.feet ?? feet }),
   })
   switch (s.kind) {
     case 'fail': {
       if (s.t < RED_S) return pose('front', { isRed: true })
       const isBack = s.left < BLINK_S * 2 && s.left >= BLINK_S // 黒焦げ → 元の色 → 黒焦げ → 元の色
-      return pose('front', { step: 0, tone: isBack ? plain : c => (c === CLAWD_EYE ? CHAR_EYE : [51, 44, 50]) })
+      return pose('front', { feet: 'stand', tone: isBack ? plain : c => (c === CLAWD_EYE ? CHAR_EYE : [51, 44, 50]) })
     }
     case 'turn': {
       const turned = Math.floor((s.t - 0.3) / 0.2)
-      return pose((['left', 'back', 'right'] as const)[turned] ?? 'front', { step: 0, hop: s.t >= 0.3 && s.t < 0.9 ? 2 : 0 })
+      return pose((['left', 'back', 'right'] as const)[turned] ?? 'front', { feet: 'stand', hop: s.t >= 0.3 && s.t < 0.9 ? 2 : 0 })
     }
     case 'task':
-      return pose('front', { step: 0, hop: Math.round(2 * Math.abs(Math.sin((s.t / 1.2) * Math.PI * 2))) })
+      return pose('front', { feet: 'stand', hop: Math.round(2 * Math.abs(Math.sin((s.t / 1.2) * Math.PI * 2))) })
     case 'done':
       return pose(s.t < 0.6 ? toward : 'front', { hop: s.t >= 0.6 && s.t < 1 ? 2 : 0 })
     case 'send':
-      return s.t < 0.5 ? pose('shut', { step: 0, tone: asleep }) : pose('front', { step: 0, hop: s.t < 0.8 ? 2 : 0 })
+      return s.t < 0.5 ? pose('shut', { feet: 'stand', tone: asleep }) : pose('front', { feet: 'stand', hop: s.t < 0.8 ? 2 : 0 })
     case 'spawn':
-      return pose('front', { step: 0, hop: 1 })
+      return pose('front', { feet: 'stand', hop: 1 })
     case 'run':
-      return pose('right', { step: 0, hop: 2 }) // ロケットの進む向きを見る
+      return pose('right', { feet: 'stand', hop: 2 }) // ロケットの進む向きを見る
     case 'write':
       // 撃った反動で、弾と反対へ 1 桁下がる
-      return pose(toward, { step: 0, dx: s.t >= CHARGE_S && s.t < CHARGE_S + 0.2 ? -side : 0 })
+      return pose(toward, { feet: 'stand', dx: s.t >= CHARGE_S && s.t < CHARGE_S + 0.2 ? -side : 0 })
     case 'read':
       return pose(toward, { isMouthOpen: s.t > 0.2 && Math.floor(s.t / 0.15) % 2 === 0 })
     case 'look':
@@ -117,12 +117,12 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, step: 0 | 1): Pose {
       return pose('right', { isMouthOpen: pelletShift(s.t) >= 2 })
     case 'jump': {
       const gap = Math.abs(blockAt(s.t))
-      return pose('right', { step: Math.floor(s.t * 5) % 2 === 0 ? 0 : 1, hop: gap <= 8 ? 2 : gap <= 10 ? 1 : 0 })
+      return pose('right', { feet: gap <= 10 ? 'stand' : Math.floor(s.t * 5) % 2 === 0 ? 'left' : 'right', hop: gap <= 8 ? 2 : gap <= 10 ? 1 : 0 })
     }
     case 'shoot':
-      return pose('front', { step: 0 })
+      return pose('front', { feet: 'stand' })
     case 'sleep':
-      return pose('shut', { step: 0, tone: asleep })
+      return pose('shut', { feet: 'stand', tone: asleep })
     case 'work':
       return pose('front')
   }

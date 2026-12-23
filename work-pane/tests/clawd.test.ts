@@ -67,6 +67,21 @@ class Play {
     return scenarioOf(this.shot, 'main', { isInTurn: this.isBusy, isRunning })
   }
 }
+/** main の中心から dx 桁・dy ドットの色を引く関数。何も描いていなければ undefined */
+function pixelsOf(p: Painted, main: { col: number; row: number }): (dx: number, dy: number) => string | undefined {
+  const inks = new Map<string, string | undefined>()
+  p.rows.forEach((runs, row) => {
+    let x = 0
+    for (const r of runs) for (const ch of r.text) {
+      if (ch === '▀' || ch === '▄') {
+        inks.set(`${x},${row * 2}`, ch === '▀' ? r.color : r.bg)
+        inks.set(`${x},${row * 2 + 1}`, ch === '▀' ? r.bg : r.color)
+      }
+      x += cellsOf(ch)
+    }
+  })
+  return (dx, dy) => inks.get(`${main.col + dx},${main.row * 2 + dy}`)
+}
 const calls = (n: number): Ev[] => Array.from({ length: n }, () => ({ kind: 'look' }))
 
 describe('main の Clawd', () => {
@@ -74,14 +89,17 @@ describe('main の Clawd', () => {
     const eyes: Eyes[] = ['front', 'left', 'right', 'back', 'shut']
     for (const e of eyes) {
       for (const isMouthOpen of [false, true]) {
-        for (const step of [0, 1] as const) {
-          const art = clawdArt({ eyes: e, isMouthOpen, step })
+        for (const feet of ['stand', 'left', 'right'] as const) {
+          const art = clawdArt({ eyes: e, isMouthOpen, feet })
           expect([art.length, ...new Set(art.map(l => l.length))]).toEqual([8, 13])
           // 目と口は体の中の穴なので、輪郭（空きでないドットの数）は同じ
-          expect(art.map(l => [...l].filter(c => c !== '.').length)).toEqual([9, 9, 9, 13, 13, 9, 4, 4])
+          expect(art.slice(0, 7).map(l => [...l].filter(c => c !== '.').length)).toEqual([9, 9, 9, 13, 13, 9, 4])
         }
       }
     }
+    // 足踏みは 2 本ずつ交互に上げるだけで、足を左右に動かさない
+    const legs = (feet: 'stand' | 'left' | 'right') => clawdArt({ eyes: 'front', isMouthOpen: false, feet }).slice(6)
+    expect([legs('stand'), legs('left'), legs('right')]).toEqual([['..B.B...B.B..', '..B.B...B.B..'], ['..B.B...B.B..', '....B.....B..'], ['..B.B...B.B..', '..B.....B....']])
     const scene = build(true)
     const inks = draw(scene, new Play().wait(500).shot).rows.flatMap(r => r.filter(x => /[▀▄]/.test(x.text)).map(x => x.color))
     expect(inks).toContain(hexOf(BODY))
@@ -91,13 +109,24 @@ describe('main の Clawd', () => {
     expect(glyph(false)?.color).toBe(hexOf(dim(BODY, 0.72))) // ターンの外では、今までどおり暗くする
   })
 
+  test('R173・R201: 鼓動の前半と後半で、上げる足が入れ替わる。動きを減らす設定では 4 本とも着ける', () => {
+    const scene = build(true)
+    const main = scene.nodes.find(n => n.id === 'main')!
+    const soles = (ripple: number | null, isStill = false) => {
+      const at = pixelsOf(paintNeon(scene, WIDTH, { ...VIEW, beats: { main: { swell: 0, ripple } } }, new Play().wait(500).shot, { isSprite: true, isStill }), main)
+      return [-4, -3, -2, -1, 0, 1, 2, 3, 4].filter(x => at(x, 3) !== undefined)
+    }
+    expect([soles(0.2), soles(null)]).toEqual([[-2, 4], [-4, 2]])
+    expect(soles(0.2, true)).toEqual([-4, -2, 2, 4])
+  })
+
   test('R202: ターンの外では目を閉じて暗くなり、文字は足さない。時間が経っても変わらない', () => {
     const idle = new Play(false).wait(500)
     expect(idle.story()).toEqual({ kind: 'sleep' })
-    expect(poseOf(idle.story(), 0, 0).art).toEqual(clawdArt({ eyes: 'shut', isMouthOpen: false, step: 0 }))
+    expect(poseOf(idle.story(), 0, 'stand').art).toEqual(clawdArt({ eyes: 'shut', isMouthOpen: false, feet: 'stand' }))
     const still = build(false, [])
     for (const isStill of [false, true]) expect(textOf(draw(still, idle.shot, isStill)).match(/[A-Za-z]+/g)?.sort()).toEqual(['api', 'design', 'main', 'md', 'ts'])
-    expect(poseOf(idle.story(), 0, 0).tone(BODY)).toEqual(dim(BODY, 0.45))
+    expect(poseOf(idle.story(), 0, 'stand').tone(BODY)).toEqual(dim(BODY, 0.45))
     expect(draw(still, new Play(false).wait(30_000).shot).rows).toEqual(draw(still, idle.shot).rows)
     expect(idle.stage.isActive()).toBe(false)
   })
@@ -121,7 +150,7 @@ describe('main の Clawd', () => {
     expect([end.story().kind, end.stage.isActive()]).toEqual(['turn', true])
     expect(end.wait(50).story().kind).toBe('sleep')
     // 上のエージェントのタグに届かないよう、2 ドットより高く浮かない
-    for (const [ev] of length) for (let ms = 0; ms < 1500; ms += 50) expect(poseOf(new Play().fire(ev).wait(ms).story(), 1, 0).hop).toBeLessThanOrEqual(2)
+    for (const [ev] of length) for (let ms = 0; ms < 1500; ms += 50) expect(poseOf(new Play().fire(ev).wait(ms).story(), 1, 'stand').hop).toBeLessThanOrEqual(2)
     // どのアクションも文字を足さない
     const words = (p: Painted) => textOf(p).match(/[A-Za-z]{3,}/g)?.sort()
     for (const [ev] of length) expect(words(draw(build(true), new Play().fire(ev).wait(400).shot))).toEqual(words(draw(build(true), new Play().shot)))
@@ -131,7 +160,7 @@ describe('main の Clawd', () => {
     const scene = build(true)
     const [main, read, written] = ['main', 'f:main:/r/design.md', 'f:main:/r/api.ts'].map(id => scene.nodes.find(n => n.id === id)!)
     const side = (n: typeof read) => Math.sign(n!.col - main!.col) as -1 | 1
-    const mouths = [250, 350, 500, 650].map(ms => poseOf(new Play().fire({ kind: 'read', file: '/r/design.md' }).wait(ms).story(), side(read), 0).art)
+    const mouths = [250, 350, 500, 650].map(ms => poseOf(new Play().fire({ kind: 'read', file: '/r/design.md' }).wait(ms).story(), side(read), 'stand').art)
     expect(new Set(mouths.map(a => a.join())).size).toBe(2)
     // main の行の、弾の先頭（白い █）
     const shell = (ms: number) => {
@@ -154,7 +183,7 @@ describe('main の Clawd', () => {
     const long = new Play().fire({ kind: 'run' }).wait(60_000, true)
     expect(long.story(true).kind).toBe('run')
     // 相手がどちら側にいても、ロケットの進む右を見る
-    for (const side of [-1, 0, 1] as const) expect(poseOf(long.story(true), side, 0).art).toEqual(clawdArt({ eyes: 'right', isMouthOpen: false, step: 0 }))
+    for (const side of [-1, 0, 1] as const) expect(poseOf(long.story(true), side, 'stand').art).toEqual(clawdArt({ eyes: 'right', isMouthOpen: false, feet: 'stand' }))
     expect(long.story(false).kind).toBe('work')
   })
 
@@ -205,24 +234,15 @@ describe('main の Clawd', () => {
   test('R204・R213: コマンドの実行中は足元のロケットに乗る。オーラの粒は体から離し、足の下にも描かない', () => {
     const scene = build(true)
     const main = scene.nodes.find(n => n.id === 'main')!
-    /** main の中心から dx 桁・dy ドットの色。何も描いていなければ undefined */
-    const pixelAt = (p: Painted, dx: number, dy: number) => {
-      const y = main.row * 2 + dy
-      let x = 0
-      for (const r of p.rows[Math.floor(y / 2)]!) for (const ch of r.text) {
-        if (x === main.col + dx) return ch === '▀' ? (y % 2 === 0 ? r.color : r.bg) : ch === '▄' ? (y % 2 === 0 ? r.bg : r.color) : undefined
-        x += cellsOf(ch)
-      }
-      return undefined
-    }
     const legs = [-4, -2, 2, 4]
     for (let ms = 1000; ms < 3000; ms += 100) {
       for (const n of [0, 30]) {
         const ride = paintNeon(scene, WIDTH, VIEW, new Play().fire(...calls(n), { kind: 'run' }).wait(ms, true).shot, { isSprite: true, isStill: false, isRunning: true })
+        const at = pixelsOf(ride, main)
         // 足は体と同じ色で 2 ドットだけ。その下は、体と似ない白と灰の胴。先は右、炎は左の後ろ
-        for (const x of legs) expect([0, 1].map(y => pixelAt(ride, x, y))).toEqual([pixelAt(ride, 0, -6), pixelAt(ride, 0, -6)])
-        for (const x of legs) expect([pixelAt(ride, x, 2), pixelAt(ride, x, 3)]).toEqual([hexOf([230, 235, 245]), hexOf([154, 165, 190])])
-        expect([pixelAt(ride, 8, 2), pixelAt(ride, -10, 2)]).toEqual([hexOf([240, 70, 90]), hexOf([255, 250, 220])])
+        for (const x of legs) expect([0, 1].map(y => at(x, y))).toEqual([at(0, -6), at(0, -6)])
+        for (const x of legs) expect([at(x, 2), at(x, 3)]).toEqual([hexOf([230, 235, 245]), hexOf([154, 165, 190])])
+        expect([at(8, 2), at(-10, 2)]).toEqual([hexOf([240, 70, 90]), hexOf([255, 250, 220])])
       }
     }
     const all = Array.from({ length: 41 }, (_, i) => i - 20).flatMap(x => Array.from({ length: 30 }, (_, i) => [x, i - 22] as const))
@@ -230,7 +250,8 @@ describe('main の Clawd', () => {
       let count = 0
       for (let ms = 1000; ms < 5000; ms += 100) {
         const aura = draw(scene, new Play().fire(...calls(n)).wait(ms).shot)
-        const lit = all.filter(([x, y]) => pixelAt(aura, x, y) !== undefined && !(Math.abs(x) <= 6 && y >= -4 && y <= 3))
+        const at = pixelsOf(aura, main)
+        const lit = all.filter(([x, y]) => at(x, y) !== undefined && !(Math.abs(x) <= 6 && y >= -4 && y <= 3))
         // 体から 1 ドット以上離し、足の下にも描かない
         expect(lit.some(([x, y]) => (Math.abs(x) <= 7 && y >= -7) || y > 3)).toBe(false)
         count += lit.length
@@ -255,7 +276,7 @@ describe('main の Clawd', () => {
 
   test('R208: 失敗すると 0.3 秒赤くずれてから黒焦げになり、0.34 秒以上空けて点滅して戻る', () => {
     const lookAt = (ms: number) => {
-      const pose = poseOf(new Play().fire({ kind: 'fail' }).wait(ms).story(), 0, 0)
+      const pose = poseOf(new Play().fire({ kind: 'fail' }).wait(ms).story(), 0, 'stand')
       const [r, g, b] = pose.tone(BODY)
       return pose.isRed ? 'red' : Math.max(r, g, b) < 60 ? 'char' : 'plain'
     }
@@ -283,7 +304,7 @@ describe('main の Clawd', () => {
       let x = 0
       for (const r of rows[main.row + 1]!) {
         const isUnder = r.text.includes('█') && Math.abs(x - main.col) <= 5
-        if (isUnder) expect(poseOf(play.story(), 0, 0).hop).toBe(2)
+        if (isUnder) expect(poseOf(play.story(), 0, 'stand').hop).toBe(2)
         x += cellsOf(r.text)
       }
     }

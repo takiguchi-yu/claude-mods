@@ -214,7 +214,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
       const frame = look.isStill || beat === undefined || (beat.ripple !== null && beat.ripple * 0.7 < 0.5) ? 0 : 1
       const jolt = fail === undefined ? null : Math.floor(ms / GAP_MS)
       if (n.kind === 'main') {
-        const pose = poseOf(story, lean, frame)
+        const pose = poseOf(story, lean, look.isStill ? 'stand' : frame === 0 ? 'left' : 'right')
         // 失敗は初めだけ赤くずらし、続きは黒焦げにする（R208）
         const ink = (c: Rgb) => nodeInk(n.id, pose.isRed ? tone(c) : pose.tone(auraTone(aura, ms)(c)))
         drawSprite(canvas, n.kind, p.x, p.y, { frame, art: pose.art, dx: pose.dx, tone: ink, hop: Math.max(Math.min(hop, 2), pose.hop), white, gathered, jolt: pose.isRed ? jolt : null })

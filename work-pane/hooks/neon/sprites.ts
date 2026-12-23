@@ -27,7 +27,7 @@ const PALETTE: Readonly<Record<string, Rgb>> = {
 
 /** 絵は 2 コマずつ。main は Clawd、agent はインベーダー、session は円盤 */
 const SPRITES: Readonly<Record<SpriteKind, readonly [readonly string[], readonly string[]]>> = {
-  main: [clawdArt({ eyes: 'front', isMouthOpen: false, step: 0 }), clawdArt({ eyes: 'front', isMouthOpen: false, step: 1 })],
+  main: [clawdArt({ eyes: 'front', isMouthOpen: false, feet: 'left' }), clawdArt({ eyes: 'front', isMouthOpen: false, feet: 'right' })],
   agent: [
     ['..M.....M..', '...M...M...', '..MMMMMMM..', '.MMWMMMWMM.', 'MMMMMMMMMMM', 'M.VVVVVVV.M', 'M.V.....V.M', '...VV.VV...'],
     ['..M.....M..', 'M..M...M..M', 'M.MMMMMMM.M', 'MMMWMMMWMMM', 'MMMMMMMMMMM', '.VVVVVVVVV.', '..V.....V..', '.V.......V.'],
