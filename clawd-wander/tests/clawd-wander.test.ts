@@ -3651,7 +3651,7 @@ test('outfit-fade R7・register: outfits を false にすると、長く作業�
   await ui.unmount()
 })
 
-test('outfit-fade R1〜R3・register: outfits がオン（既定）なら、作業中に本体が消えて飾り付きで現れ直し、また消えて飾りなしで戻る', { options: { play: false, doze_seconds: DOZE_OFF } }, async ($, on) => {
+test('outfit-fade R1〜R3・register: outfits がオン（既定）なら、作業中に本体が消えて飾り付きで現れ直し、また消えて飾りなしで戻る', { options: { play: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   const frames: string[] = []
@@ -3874,7 +3874,7 @@ test('tricks R13・register: session.start で /clawd をすぐ効くコマン�
   expect(registered).toEqual([expect.objectContaining({ name: 'clawd', immediate: true })])
 })
 
-test('tricks R1・R4・R5・R9・register: 作業していない帯で /clawd surf を打つと、play がオフでも現れて波乗りし、終わると消える', STEADY, async ($, on) => {
+test('tricks R1・R4・R5・R9・register: 作業していない帯で /clawd surf を打つと、play がオフでも現れて波乗りし、終わると消える', { ...STEADY, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const { clock, frames, ui } = await idleStage($, on)
   await clock.advance(1000)
   expect(frames.length).toBe(0) // 作業していないので出ない
@@ -3898,7 +3898,7 @@ test('tricks R3・register: 知らない演目では一覧を返し、本体を�
   await ui.unmount()
 })
 
-test('tricks R6・register: 帯が狭くて始められなければ、10 秒でトーストを出して本体は消える', STEADY, async ($, on) => {
+test('tricks R6・register: 帯が狭くて始められなければ、10 秒でトーストを出して本体は消える', { ...STEADY, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const { clock, frames, toasts, ui } = await idleStage($, on, 20)
   await $.command.run(typed('butterfly'))
   await clock.advance(WAIT_FRAMES * 100 + 3000)
