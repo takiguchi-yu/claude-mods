@@ -14,6 +14,7 @@ const used = (id: string) => JSON.stringify({ type: 'assistant', message: { id, 
 const herdrJson = (agents: object[]) => JSON.stringify({ id: 'cli:agent:list', result: { agents, type: 'agent_list' } })
 const agentEntry = (session: string, tab: string, status = 'idle', title = `題 ${session}`) => ({
   agent: 'claude',
+  pane_id: `pane-${session}`,
   agent_session: { value: session },
   tab_id: tab,
   agent_status: status,
@@ -138,11 +139,22 @@ describe('herdr の読み方', () => {
   test('R48: このセッションと同じタブにいる、ほかのエージェントだけを拾う', () => {
     const agents = parseAgents(herdrJson([agentEntry('self', 'tA'), agentEntry('s1', 'tA', 'working'), agentEntry('s2', 'tB')]))
     expect(agents?.length).toBe(3)
-    expect(sameTab(agents ?? [], 'self')?.map(a => [a.sessionId, a.status, a.cwd])).toEqual([['s1', 'working', '']])
+    expect(sameTab(agents ?? [], { paneId: 'pane-self', sessionId: 'self' })?.map(a => [a.sessionId, a.status, a.cwd])).toEqual([['s1', 'working', '']])
+  })
+
+  test('R48・R230: 自分の行はペイン ID で探し、無いか見つからなければセッション ID で探す', () => {
+    const agents = parseAgents(herdrJson([agentEntry('old', 'tA'), agentEntry('s1', 'tA'), agentEntry('s2', 'tB'), agentEntry('s3', 'tB')])) ?? []
+    const found = (paneId: string | null, sessionId: string | null) => sameTab(agents, { paneId, sessionId })?.map(a => a.sessionId)
+    expect(found('pane-old', 'new')).toEqual(['s1']) // herdr が前の会話の ID を答えていても、自分をサブセッションに数えない
+    expect(found('pane-old', 's2')).toEqual(['s1']) // 食い違ったら、ペイン ID を信じる
+    expect(found(null, 's2')).toEqual(['s3'])
+    expect(found('pane-moved', 's2')).toEqual(['s3'])
+    const old = parseAgents(herdrJson([{ ...agentEntry('s1', 'tA'), pane_id: undefined }])) ?? []
+    expect(sameTab(old, { paneId: null, sessionId: 'new' })).toBeNull() // ペイン ID を答えない herdr の行を、自分の行と取り違えない
   })
 
   test('R54: このセッションが一覧に無ければ null、形が違えば failed', () => {
-    expect(sameTab(parseAgents(herdrJson([agentEntry('s1', 'tA')])) ?? [], 'self')).toBeNull()
+    expect(sameTab(parseAgents(herdrJson([agentEntry('s1', 'tA')])) ?? [], { paneId: 'pane-self', sessionId: 'self' })).toBeNull()
     expect(herdrResult(0, 'not json').kind).toBe('failed')
     expect(herdrResult(1, herdrJson([])).kind).toBe('failed')
     expect(herdrResult(0, herdrJson([])).kind).toBe('ok')
@@ -151,9 +163,9 @@ describe('herdr の読み方', () => {
   test('R52: 初めて見つけたものと状態が変わったものだけ、起点を今にする', () => {
     const prev = [peer('s1', 'working', 100), peer('s2', 'idle', 200)]
     const found = [
-      { sessionId: 's1', tabId: 't', status: 'working', title: 'A', cwd: '' },
-      { sessionId: 's2', tabId: 't', status: 'blocked', title: 'B', cwd: '' },
-      { sessionId: 's3', tabId: 't', status: 'idle', title: 'C', cwd: '' },
+      { paneId: 'p1', sessionId: 's1', tabId: 't', status: 'working', title: 'A', cwd: '' },
+      { paneId: 'p2', sessionId: 's2', tabId: 't', status: 'blocked', title: 'B', cwd: '' },
+      { paneId: 'p3', sessionId: 's3', tabId: 't', status: 'idle', title: 'C', cwd: '' },
     ]
     expect(nextPeers(prev, found, 999).map(p => [p.id, p.since])).toEqual([
       ['s1', 100],

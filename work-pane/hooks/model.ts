@@ -159,6 +159,11 @@ export function hideFinished(hidden: readonly string[], agents: readonly AgentSn
   return [...hidden, ...more]
 }
 
+/** ノードごとの記録から、会話が入れ替わっても動き続けるもの（サブセッションと、live のサブエージェント）の分を残す（R226・R227） */
+export function carried<T>(all: Readonly<Record<string, T>>, live: readonly string[]): Record<string, T> {
+  return Object.fromEntries(Object.entries(all).filter(([who]) => who.startsWith('peer:') || live.includes(who)))
+}
+
 // ---- 差分（R18） ----
 
 export type DiffSummary = { shown: DiffFile[]; rest: number }

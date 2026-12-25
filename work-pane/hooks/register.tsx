@@ -13,6 +13,7 @@ import type { HerdrResult } from './herdr'
 import {
   activeTask,
   brief,
+  carried,
   cellsOf,
   created,
   diffRows,
@@ -22,6 +23,7 @@ import {
   keptPin,
   isAsking,
   isAtRest,
+  isFinished,
   isFresh,
   MAIN,
   newlyFinished,
@@ -108,8 +110,9 @@ let diffAgain = false
 /** 差分の中身を取っている最中か、その間にもう一度頼まれたか（R92） */
 let patching = false
 let patchAgain = false
-/** このセッションの ID と、ログの置き場（projects の根）。session.start で埋める */
+/** このセッションの ID・herdr のペイン ID（herdr の外では null）・ログの置き場（projects の根）。始まったときと、会話が入れ替わったときに埋める */
 let selfId: string | null = null
+let selfPane: string | null = null
 /** この mod を読み込んだ時刻。サブセッションのログのうち、これより前の呼び出しは光らせない（R66）。読み込むまでは全部を前とみなす */
 let loadedAt = Number.POSITIVE_INFINITY
 let logRoot: string | null = null
@@ -162,6 +165,24 @@ export const register: Register = (on, options) => {
     await show($) // R1: 置き場所は、最初の描画で端末の幅を見て決める
     return started
   })
+
+  // 会話が入れ替わる（/clear・/resume・/branch など）と、エンジンは $.state だけを初期値に戻す。右のペインと、このファイルの変数は残る
+  on('session.load', async ($, e, next) => {
+    const from = selfId
+    const putBack = await holdOver($)
+    const isShown = polling !== null
+    // 入れ替わりの途中で読み取ると、初期値に戻った isOpen を「/work で閉じられた」と取り違えて、ペインを閉じてしまう（settle）
+    polling?.cancel()
+    try {
+      const result = await next(e)
+      await learnSession($).catch(() => undefined)
+      if (selfId !== from) await putBack() // R228: ID が同じ（/rewind・取りやめ）なら、$.state は残っている
+      return result
+    } finally {
+      // このフックの中の read は入れ替わる前の値を返すので、終わってから読み始める
+      if (isShown) $.clock.after(0, () => startPolling($))
+    }
+  }).catch(($, e, next) => next(e)) // R229: 引き継ぎに失敗しても、会話の入れ替えは止めない
 
   // R45: ステップの始まりを、エージェントごとに数える。流れ（text）には触らない
   // R124: ステップの始まりで、そのノードの発話とツールを空にし、終わったら発話の先頭 1 文を覚える（同じステップの発話だけを使う）
@@ -891,7 +912,52 @@ async function show($: EngineInterface) {
   await update($, seat, () => null)
   await update($, isOpen, () => true)
   startPolling($)
-  refreshDiff($)
+}
+
+/**
+ * 会話の入れ替わりで持ち越すものを読み、入れ替わったあとに書き戻す関数を返す（R223〜R227）。
+ * ここに無い記録（タスク・差分の固定・直近に編集したファイルなど）は、エンジンが戻した初期値から始まる
+ */
+async function holdOver($: EngineInterface): Promise<() => Promise<void>> {
+  const kept = {
+    isOpen: await read($, isOpen),
+    seat: await read($, seat),
+    tab: await read($, tab),
+    view: await read($, paneView),
+    base: await read($, base),
+    agents: await read($, agents),
+    peers: await read($, peers),
+    words: await read($, words),
+    doing: await read($, doing),
+    tools: await read($, tools),
+    counts: await read($, counts),
+    now: await read($, nowOf),
+    touches: await read($, touches),
+  }
+  return async () => {
+    // 閉じている間は一覧を読んでいないので、いまの一覧で、終わったものと動いているものを分ける
+    const list = await listAgentSnaps($).catch(() => kept.agents)
+    const active = list.filter(a => !isFinished(a.status))
+    const live = active.map(a => a.id)
+    callTimes.delete(MAIN)
+    await Promise.allSettled([
+      update($, seat, () => kept.seat),
+      update($, tab, () => kept.tab),
+      update($, paneView, () => kept.view),
+      update($, base, () => kept.base),
+      update($, agents, () => active),
+      update($, hidden, () => hideFinished([], list)),
+      update($, peers, () => kept.peers),
+      update($, words, () => kept.words),
+      update($, doing, () => kept.doing),
+      update($, tools, () => carried(kept.tools, live)),
+      update($, counts, () => carried(kept.counts, live)),
+      update($, nowOf, () => carried(kept.now, live)),
+      update($, touches, () => carried(kept.touches, live)),
+    ])
+    // 最後に書く。席が決まる前に帯の描画が走ると、ペインの分だけ縮んだ幅を端末の幅と取り違えて、帯へ移ってしまう
+    await update($, isOpen, () => kept.isOpen)
+  }
 }
 
 /**
@@ -946,7 +1012,7 @@ async function closed($: EngineInterface) {
   polling = null
 }
 
-// R12・R38・R48: 開いている間だけ、2 秒ごとに読み直す（R58）
+// R12・R16・R38・R48: 読み取りを始める。差分は出来事のたびに、ほかは開いている間だけ 2 秒ごとに読み直す（R58）
 function startPolling($: EngineInterface) {
   polling?.cancel()
   primed = false
@@ -958,6 +1024,7 @@ function startPolling($: EngineInterface) {
   }
   poll()
   polling = $.clock.every(POLL_MS, poll)
+  refreshDiff($)
 }
 
 /** 前の周期の読み取りが終わっていなければ、重ねて走らせない。失敗は次の周期で取り直す */
@@ -969,14 +1036,10 @@ function once(name: string, work: () => Promise<unknown>) {
     .finally(() => running.delete(name))
 }
 
-async function pollAgents($: EngineInterface) {
-  let list: Awaited<ReturnType<EngineInterface['agent']['list']>>
-  try {
-    list = await $.agent.list()
-  } catch {
-    return // R15: 前回の木を出し続ける
-  }
-  const snap: AgentSnap[] = list.map(a => ({
+/** いまのエージェント一覧から、木に要る項目だけを写す */
+async function listAgentSnaps($: EngineInterface): Promise<AgentSnap[]> {
+  const list = await $.agent.list()
+  return list.map(a => ({
     id: a.id,
     type: a.type,
     description: a.description,
@@ -985,6 +1048,10 @@ async function pollAgents($: EngineInterface) {
     startTime: typeof a.startTime === 'number' ? a.startTime : 0,
     tokenCount: typeof a.tokenCount === 'number' ? a.tokenCount : 0,
   }))
+}
+
+async function pollAgents($: EngineInterface) {
+  const snap = await listAgentSnaps($) // R15: 読めなければ once が捨てるので、前回の木を出し続ける
   // R82・R83: 前回終わっていて一覧から消えたものは、外すまで残す
   const prev = await read($, agents)
   const merged = keepDropped(prev, snap, await read($, hidden))
@@ -1075,10 +1142,10 @@ async function readFrom($: EngineInterface, path: string, range: { offset: numbe
 
 // R48・R52〜R56: 同じ herdr タブのサブセッションと、その最後の言葉
 async function pollPeers($: EngineInterface) {
-  if (herdrGone || selfId === null) return
+  if (herdrGone) return
   const result = await listAgents($)
   if (result.kind === 'missing') herdrGone = true // R55
-  const found = result.kind === 'ok' ? sameTab(result.agents, selfId) : null
+  const found = result.kind === 'ok' ? sameTab(result.agents, { paneId: selfPane, sessionId: selfId }) : null
   for (const a of found ?? []) peerCwd.set(a.sessionId, a.cwd)
   const prev = await read($, peers)
   const now = await $.clock.now()
@@ -1229,9 +1296,10 @@ async function peerLog($: EngineInterface, id: string, now: number): Promise<Tra
   return null
 }
 
-// R48・R53: このセッションの ID と、ログを置くフォルダ（サブセッションのログを探す起点）を覚える
+// R48・R53: このセッションの ID・herdr のペイン ID と、ログを置くフォルダ（サブセッションのログを探す起点）を覚える
 async function learnSession($: EngineInterface) {
   selfId = await $.session.id()
+  selfPane = (await $.env.get('HERDR_PANE_ID')) || null
   const info = await $.session.info()
   const path = info.transcriptPath
   const cut = path.lastIndexOf('/')

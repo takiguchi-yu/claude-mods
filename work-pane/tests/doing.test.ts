@@ -119,7 +119,7 @@ describe('一文の材料', () => {
   })
 
   test('R131: ログで返事待ちと分かったサブセッションは、herdr が入力待ちと言っても返事待ちにする', () => {
-    const a = (status: string) => ({ sessionId: 's1', tabId: 't', status, title: '', cwd: '' })
+    const a = (status: string) => ({ paneId: 'p1', sessionId: 's1', tabId: 't', status, title: '', cwd: '' })
     const asking = new Set(['s1'])
     expect(withAsking([a('idle')], asking)[0]?.status).toBe('blocked')
     expect(withAsking([a('done')], asking)[0]?.status).toBe('blocked')

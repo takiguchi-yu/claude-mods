@@ -3,7 +3,7 @@
 work-pane は、herdr の一覧（`herdr agent list` の `agent_session`）から `$.session.id()` と同じ ID の行を探して自分のタブを決める（R48）。
 この ID が食い違うと、R54 のとおりサブセッションの行を出さない。実機で食い違いが起き、同じタブのセッションが見えなくなった。
 
-**Status:** 未着手
+**Status:** 完了（仕様 R48・R230）
 **Blocked by:** なし
 
 ## 見つけたときの状況
@@ -24,10 +24,30 @@ work-pane は、herdr の一覧（`herdr agent list` の `agent_session`）か�
 
 ## 完了条件
 
-- [ ] ID が変わる条件を確かめる（新しいセッションで、`/clear` などセッションの入れ替え・最初の依頼・`CLAUDE_CONFIG_DIR` の違いを 1 つずつ試す。読み直しは再現しなかった）
-- [ ] 食い違っても自分のタブを見つける方法を決める（例: herdr のペイン ID で探す）か、herdr か Claude Code 側の問題として切り分けて報告先を決める
-- [ ] 決めた方針を仕様の要件（R 番号）にし、テストを足す
+- [x] ID が変わる条件を確かめる（新しいセッションで、`/clear` などセッションの入れ替え・最初の依頼・`CLAUDE_CONFIG_DIR` の違いを 1 つずつ試す。読み直しは再現しなかった）
+- [x] 食い違っても自分のタブを見つける方法を決める（例: herdr のペイン ID で探す）か、herdr か Claude Code 側の問題として切り分けて報告先を決める
+- [x] 決めた方針を仕様の要件（R 番号）にし、テストを足す
 
 ## 着手できる条件
 
 なし（herdr の中の Claude Code で、いつでも再現を試せる）。
+
+## 記録
+
+自分の行を、セッション ID ではなくペイン ID（環境変数 `HERDR_PANE_ID` と、一覧の `pane_id`）で探すことにした。ID が食い違っても自分のタブが見つかる。ペイン ID で見つからないときだけ、今までどおりセッション ID で探す。
+
+ID が変わる条件（実機。Claude Code 2.1.358・herdr 0.9.5）:
+
+| 操作 | `SessionStart` の `source` | herdr が答える ID |
+| --- | --- | --- |
+| `/branch` | `fork` | 前の ID のまま（食い違う） |
+| `/clear` | `clear` | 新しい ID に替わる |
+| `/resume <ID>` | `resume` | 新しい ID に替わる |
+| 最初の依頼 | — | 一致したまま |
+| 中で `claude -p` を実行 | `startup` | 一致したまま |
+| `CLAUDE_CONFIG_DIR` が `~/.claude-personal`（起動直後と `/clear` のあと） | `startup`・`clear` | 一致したまま |
+
+- herdr は、`fork` の報告と、すでに ID があるペインへの `startup` の報告を受け付けない。`fork` の件は herdr に報告済みで、まだ直っていない（https://github.com/herdrdev/herdr/issues/5557 。最新は 0.9.5）
+- 見つけたときの食い違いは `/branch` ではない。`b41eb52d` のログに分けた元の記録（`forkedFrom`）は無く、`SessionStart` が `startup` として、起動の約 60 秒後（2026-12-19 21:11:21 に起動、21:12:22 に記録）に残っていた。herdr は起動直後の ID を持ち続け、2 回目の `startup` を受け付けなかったことになる。2 回目が起きた引き金は、ログからは分からなかった
+- 直した後は、`/branch` のあとも `/clear` のあとも、同じタブのサブセッションが 1 体のまま出る
+- 残ること: `/branch` した側を、ほかのセッションから見たときの行は、分ける前の会話のまま止まる（`branched-peer-old-log.md`）

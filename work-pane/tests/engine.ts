@@ -33,6 +33,8 @@ export type World = {
   files: Record<string, string>
   dirs: Record<string, { name: string; kind: 'dir' | 'file' }[]>
   herdr: { exitCode: number; stdout: string } | Error
+  /** 環境変数（$.env.get が読む） */
+  env: Record<string, string>
   herdrRuns: number
   usageReads: number
   /** 読み手が UTF-8 の文字の途中から読むのを拒むか */
@@ -59,6 +61,7 @@ export function engine(on: On): World {
     files: {},
     dirs: {},
     herdr: new Error('herdr: command not found'),
+    env: {},
     herdrRuns: 0,
     usageReads: 0,
     isStrict: false,
@@ -90,6 +93,7 @@ export function engine(on: On): World {
     return { value: world.agents }
   })
   on('session.id', () => ({ value: world.sessionId }))
+  on('env.get', (_, e) => ({ value: world.env[e.name] }))
   on('session.info', () => ({ value: world.info as never }))
   on('session.usage', () => {
     world.usageReads += 1
@@ -128,6 +132,55 @@ export function engine(on: On): World {
     return world.diff as never
   })
   return world
+}
+
+/** 会話の入れ替わりに足すこと */
+export type Swap = {
+  /** $.state が初期値に戻ってから、入れ替わりが終わるまでの間に起こすこと */
+  during: () => Promise<unknown>
+  /** 入れ替わったあとに、その値が初めて書かれた直後に起こすこと */
+  wrote: (key: string) => Promise<unknown>
+  /** 入れ替えを取りやめるか */
+  isRefused: boolean
+  /** $.state の読み書きを拒む値のキー */
+  refuse: { get?: string; set?: string }
+}
+
+/**
+ * 会話の入れ替わり（/clear・/resume・/branch・/rewind）をまねる。ID が変わるときだけ $.state を初期値に戻し、右のペインはそのまま残す。
+ * テストの道具の $.state は消せないので、入れ替わったあとに書かれるまでは「書かれていない」と答える。
+ * session.load の答えの { id } はエンジンしか返せず、テストからは { skip } しか返せない。入れ替わったかは、$.session.id() が替わることで表す
+ */
+export function swaps(on: On, world: World): Swap {
+  const swap: Swap = { during: async () => undefined, wrote: async () => undefined, isRefused: false, refuse: {} }
+  /** 入れ替わったあとに書かれたキー。入れ替わる前は null */
+  let written: Set<string> | null = null
+  let count = 0
+  on('session.load', async (_, e) => {
+    if (!swap.isRefused && e.id !== world.sessionId) {
+      count += 1
+      world.sessionId = e.id ?? `self-new-${count}`
+      written = new Set()
+    }
+    await swap.during()
+    return { skip: 'テストの答え' }
+  })
+  on('state.get', async (_, e, next) => {
+    if (e.key === swap.refuse.get) return { deny: 'refused' } as never
+    const kept = (await next(e)) as unknown as { value: { version: number } }
+    if (written === null || written.has(e.key)) return kept as never
+    return { value: { value: undefined, version: kept.value.version } } as never // 版は残す。書き込みの条件（ifVersion）は、テストから替えられない
+  })
+  on('state.set', async (_, e, next) => {
+    if (e.key === swap.refuse.set) return { deny: 'refused' } as never
+    const out = (await next(e)) as unknown as { value: { isSet: boolean } }
+    if (out.value.isSet && written !== null && !written.has(e.key)) {
+      written.add(e.key)
+      await swap.wrote(e.key)
+    }
+    return out as never
+  })
+  return swap
 }
 
 /** エージェント一覧の 1 件。木に要らない項目は型に合わせて埋める */

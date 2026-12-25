@@ -5,7 +5,7 @@ import type { Engine } from 'claude-code/testing'
 import { GROW_MS } from '../hooks/grow'
 import { cellsOf } from '../hooks/model'
 import type { Scene, SceneEdge, SceneNode } from '../hooks/scene'
-import { agentInfo, bytes, decode, engine, PANE, ROOT, WORK } from './engine'
+import { agentInfo, bytes, decode, engine, PANE, ROOT, swaps, WORK } from './engine'
 import type { World } from './engine'
 
 /** このファイルは、ネオンの演出を切った今の表示・動きを確かめる（R160）。演出は neon.test.tsx が見る */
@@ -901,6 +901,7 @@ const herdrList = (agents: [string, string, string, string?, string?][]) => ({
   stdout: JSON.stringify({
     result: {
       agents: agents.map(([session, tab, status, title, cwd]) => ({
+        pane_id: `pane-${session}`,
         agent_session: { value: session },
         cwd: cwd ?? '/repo',
         tab_id: tab,
@@ -2120,5 +2121,343 @@ describe('地図', () => {
     await ui.press({ key: 'view:tree' })
     expect((await ui.findAll({ type: 'Text' })).some(t => t.text.includes('Bash  ls'))).toBe(true)
     await ui.unmount()
+  })
+})
+
+// ---- 会話の入れ替わり（R223〜R230）。値はすべて架空 ----
+
+/** session.load が受け取る入力。/rewind は、いまの ID と残すメッセージを渡す */
+const CLEAR = { messages: [] }
+const BRANCH = { messages: [{ role: 'user', content: '続き' }] } as never
+const RESUME = { id: 'self-0009' }
+const REWIND = { id: 'self-0001', messages: [] }
+
+describe('会話の入れ替わり', () => {
+  /** エージェントの欄を地図に切り替えた画面を開く */
+  async function mapViewOf($: Engine) {
+    await show($, 'agents')
+    return mapView($)
+  }
+  const file = (path: string, added: number) => ({ path, renamedFrom: null, added, removed: 0, isBinary: false, isUntracked: false })
+  /** 選んでいるボタン（variant が primary のもの）の key */
+  async function chosen($: Engine, keys: string[]) {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const picked: string[] = []
+    for (const key of keys) if ((await ui.find({ type: 'Button', key }))?.props.variant === 'primary') picked.push(key)
+    await ui.unmount()
+    return picked
+  }
+
+  for (const [name, to] of [['/clear', CLEAR], ['/branch', BRANCH], ['/resume', RESUME]] as const) {
+    test(`R223: 右のペインに出しているとき、${name} のあとも閉じずに読み取りを続ける`, async ($, on) => {
+      const world = engine(on)
+      const clock = mock.clock(on, { now: T0 })
+      const swap = swaps(on, world)
+      withPeer(world)
+      await start($)
+      await band($, clock, { columns: 200 })
+      swap.during = () => clock.advance(4000) // 入れ替わりの途中で、読み取りの時刻が 2 回来る
+      await $.session.load(to)
+      expect(world.sessionId).not.toBe('self-0001')
+      const reads = () => [world.agentLists, world.usageReads, world.herdrRuns]
+      const before = reads()
+      const diffs = world.diffs.length
+      await clock.advance(4000)
+      expect(reads()).toEqual(before.map(n => n + 3)) // 入れ替わった直後と、2 秒ごと
+      expect(world.diffs.length).toBe(diffs + 1)
+      expect(await band($, clock, { columns: 118 })).toEqual([]) // ペインの分だけ縮んだ幅で描いても、帯へ移らない
+      expect([world.opened, world.closed]).toEqual([1, 0])
+    })
+  }
+
+  test('R223: 引き継いでいる途中で帯が描かれても、ペインの分だけ縮んだ幅を端末の幅と取り違えて帯へ移らない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const swap = swaps(on, world)
+    await start($)
+    await band($, clock, { columns: 200 })
+    const drawn: string[][] = []
+    swap.wrote = async key => {
+      if (key === 'seat' || key === 'isOpen') drawn.push(await band($, clock, { columns: 118 }))
+    }
+    await $.session.load(CLEAR)
+    await clock.advance(4000)
+    expect(drawn).toEqual([[], []])
+    expect([world.opened, world.closed]).toEqual([1, 0])
+  })
+
+  test('R223: 帯に出しているときは、入れ替わったあとも帯に出し続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    await start($)
+    await band($, clock, { columns: 120 })
+    const closes = world.closed
+    await $.session.load(CLEAR)
+    await clock.advance(4000)
+    expect((await band($, clock, { columns: 120 })).join()).toContain('エージェント')
+    expect([world.opened, world.closed]).toEqual([0, closes])
+  })
+
+  test('R224: 閉じているときは、入れ替わっても出さず、読み取りも始めない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    withPeer(world)
+    await start($)
+    await band($, clock, { columns: 200 })
+    await $.command.run(WORK)
+    await $.session.load(CLEAR)
+    const reads = () => [world.agentLists, world.usageReads, world.herdrRuns, world.diffs.length]
+    const before = reads()
+    await clock.advance(6000)
+    expect(reads()).toEqual(before)
+    expect(await band($, clock, { columns: 120 })).toEqual([])
+    expect([world.opened, world.closed]).toEqual([1, 1])
+  })
+
+  test('R225: 選んだ欄・木か地図か・比較の基準を引き継ぐ。閉じているときも同じ', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    world.diff = { base: 'HEAD', files: [file('a.ts', 1)] }
+    await start($)
+    await clock.settle()
+    await treeView($)
+    await show($, 'diff')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'base' })
+    await ui.unmount()
+    const kept = async () => {
+      expect(await chosen($, ['tab:tasks', 'tab:agents', 'tab:diff'])).toEqual(['tab:diff'])
+      const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+      expect((await ui.find({ type: 'Button', key: 'base' }))?.text).toBe('vs main')
+      await ui.unmount()
+      expect(world.diffs.at(-1)?.base).toBe('default')
+      await show($, 'agents')
+      expect(await chosen($, ['view:tree', 'view:map'])).toEqual(['view:tree'])
+      await show($, 'diff')
+    }
+    await $.session.load(CLEAR)
+    await clock.settle()
+    await kept()
+    await $.command.run(WORK) // 閉じる
+    await $.session.load(CLEAR)
+    await $.command.run(WORK) // 開く
+    await clock.settle()
+    await kept()
+  })
+
+  test('R226: 前の会話のタスク・固定・直近に編集したファイル・main の記録は引き継がない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    on('tool.call', (_, e) => ({ result: e.tool === 'TaskCreate' ? { task: { id: '1', subject: '前の会話のタスク' } } : {} }) as never)
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    world.diff = { base: 'HEAD', files: [file('big.ts', 9), file('small.ts', 1)] }
+    world.patches = { 'big.ts': '@@ -1,1 +1,2 @@\n a\n+big', 'small.ts': '@@ -3 +3 @@\n-x\n+small' }
+    await start($)
+    await clock.settle()
+    const mainNode = async () => {
+      const ui = await mapViewOf($)
+      const node = (await sceneOf(ui)).nodes.find(n => n.id === 'main')
+      await ui.unmount()
+      return node
+    }
+    await $.turn.start({ text: '', turnId: 't1' })
+    const fresh = await mainNode()
+    await $.tool.call({ tool: 'TaskCreate', subject: '前の会話のタスク', description: '' } as never)
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/small.ts', old_string: 'x', new_string: 'small' })
+    await show($, 'diff')
+    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'file:small.ts' })
+    await clock.settle()
+    expect((await ui.find({ type: 'Code' }))?.props.path).toBe('small.ts')
+    await ui.unmount()
+    ui = await mapViewOf($)
+    expect((await sceneOf(ui)).edges.map(e => e.id)).toEqual(['e:main:/repo/small.ts'])
+    await ui.unmount()
+    expect(await mainNode()).not.toEqual(fresh)
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+
+    await $.session.load(CLEAR)
+    await clock.settle()
+    await $.turn.start({ text: '', turnId: 't2' })
+    ui = await mapViewOf($)
+    expect((await sceneOf(ui)).edges).toEqual([])
+    await ui.unmount()
+    expect(await mainNode()).toEqual(fresh) // 直近のツール・一文・鼓動も、始まったときに戻る
+    await show($, 'diff')
+    await clock.settle()
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Code' }))?.props.path).toBe('big.ts') // 追従に戻り、変更行の最も多いファイルを出す
+    expect(await ui.find({ type: 'Text', text: /^（固定）$/ })).toBeUndefined()
+    await ui.unmount()
+    expect(await texts($, 'tasks')).toContain('タスク一覧なし')
+  })
+
+  test('R226: 終わっているサブエージェントは、エンジンの一覧に残っていても出さない。閉じている間に終わったものも同じ', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    world.agents = [agentInfo('completed')]
+    await start($)
+    await clock.settle()
+    const shown = async () => {
+      const ui = await mapViewOf($)
+      const ids = (await sceneOf(ui)).nodes.map(n => n.id)
+      await ui.unmount()
+      return ids
+    }
+    expect(await shown()).toEqual(['main', 'a1'])
+    await $.session.load(CLEAR)
+    await clock.advance(4000)
+    expect(await shown()).toEqual(['main'])
+    world.agents = [agentInfo('completed'), { ...agentInfo('running'), id: 'a2' }]
+    await clock.advance(2000)
+    expect(await shown()).toEqual(['main', 'a2'])
+    await $.command.run(WORK) // 閉じる
+    world.agents = [agentInfo('completed'), { ...agentInfo('failed'), id: 'a2' }]
+    await $.session.load(CLEAR)
+    await $.command.run(WORK) // 開く
+    await clock.advance(4000)
+    expect(await shown()).toEqual(['main'])
+  })
+
+  test('R227: 動いているサブエージェントは、ステップ数・呼び出し数・触ったファイルごと出し続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    on('tool.call', () => ({ result: {} }))
+    world.agents = [agentInfo('running')]
+    await start($)
+    await clock.settle()
+    for (const name of ['x', 'y']) await $.tool.call({ tool: 'Read', file_path: `/repo/${name}.ts`, agentId: 'a1' })
+    await $.session.load(CLEAR)
+    world.agents = new Error('読めない') // 次の一覧を待たずに出し続けていることを見る
+    await clock.settle()
+    let ui = await mapViewOf($)
+    expect((await sceneOf(ui)).edges.map(e => e.id)).toEqual(expect.arrayContaining(['e:a1:/repo/x.ts', 'e:a1:/repo/y.ts']))
+    await ui.unmount()
+    await treeView($)
+    const shown = await texts($)
+    expect(shown.some(t => t.includes('Explore 調査'))).toBe(true)
+    expect(shown.some(t => t.includes('⚒2'))).toBe(true)
+    expect(shown.some(t => t.includes('Read  y.ts'))).toBe(true)
+  })
+
+  test('R227: サブセッションは、経過・直近の一文・ツール・触ったファイルを引き継いで出し続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    world.herdr = herdrList([['self-0001', 'tA', 'working'], ['s-0002', 'tA', 'working'], ['s-0003', 'tA', 'idle']])
+    world.files[`${ROOT}/-repo/s-0003.jsonl`] = `${said('m1', '調べ終わりました', T0)}\n`
+    world.files[PEER_LOG] = `${said('m1', '下調べ中です', T0)}\n${use('r1', 'Read', { file_path: '/repo/x.ts' })}\n`
+    world.dirs['/home/u/.claude/tasks/s-0002'] = [{ name: '1.json', kind: 'file' }]
+    world.files['/home/u/.claude/tasks/s-0002/1.json'] = JSON.stringify({ id: '1', subject: '材料を集める', status: 'in_progress' })
+    await start($)
+    await clock.advance(40_000)
+    await treeView($)
+    const look = async () => {
+      const ui = await mapViewOf($)
+      const edges = (await sceneOf(ui)).edges.map(e => e.id)
+      const now = (await sceneOf(ui)).nodes.find(n => n.id === 'peer:s-0002')
+      await ui.press({ key: 'view:tree' })
+      const clockText = (await ui.find({ type: 'Text', in: 'peer-clock:s-0002' }))?.text
+      const lines = (await ui.findAll({ type: 'Text' })).map(t => t.text).filter(t => /材料|x\.ts|調べ|セッション/.test(t))
+      await ui.unmount()
+      return { edges, title: now?.title, badge: now?.badge, clockText, lines }
+    }
+    const before = await look()
+    expect(before.clockText).toBe('0:40')
+    expect(before.edges).toContain('e:peer:s-0002:/repo/x.ts')
+    expect(before.lines).toEqual(expect.arrayContaining([' セッション 題 s-0002', '材料を集める', ' · Read  x.ts', ' · 調べ終わりました']))
+    await $.session.load(CLEAR)
+    world.herdr = { exitCode: 0, stdout: 'not json' } // 次の一覧を待たずに出し続けていることを見る
+    expect(await look()).toEqual(before)
+  })
+
+  test('R228: ID が同じままの巻き戻しと、取りやめた入れ替えでは、記録も場所も変えない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const swap = swaps(on, world)
+    on('tool.call', () => ({ result: { task: { id: '1', subject: '続きのタスク' } } }) as never)
+    world.agents = [agentInfo('completed')]
+    await start($)
+    await band($, clock, { columns: 200 })
+    await $.tool.call({ tool: 'TaskCreate', subject: '続きのタスク', description: '' } as never)
+    const same = async () => {
+      const lists = world.agentLists
+      await clock.advance(4000)
+      expect(world.agentLists).toBe(lists + 3) // 読み取りは続ける
+      const ui = await mapViewOf($)
+      expect((await sceneOf(ui)).nodes.map(n => n.id)).toEqual(['main', 'a1'])
+      await ui.unmount()
+      expect((await texts($, 'tasks')).some(t => t.includes('続きのタスク'))).toBe(true)
+      expect([world.opened, world.closed]).toEqual([1, 0])
+    }
+    await $.session.load(REWIND)
+    await same()
+    swap.isRefused = true
+    await $.session.load(CLEAR)
+    await same()
+    expect(world.sessionId).toBe('self-0001')
+  })
+
+  test('R229: 引き継ぎに失敗しても、会話の入れ替えは止めない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const swap = swaps(on, world)
+    await start($)
+    await band($, clock, { columns: 200 })
+    swap.refuse = { get: 'peers' } // 入れ替わる前に読めない
+    await $.session.load(CLEAR)
+    expect(world.sessionId).toBe('self-new-1')
+    swap.refuse = { set: 'isOpen' } // 入れ替わったあとに書けない
+    await $.session.load(CLEAR)
+    expect(world.sessionId).toBe('self-new-2')
+  })
+
+  test('R229: 1 つ書き戻せなくても、残りは引き継いで出し続ける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const swap = swaps(on, world)
+    await start($)
+    await band($, clock, { columns: 200 })
+    await show($, 'tasks')
+    swap.refuse = { set: 'words' }
+    await $.session.load(CLEAR)
+    await clock.advance(4000)
+    expect(await chosen($, ['tab:tasks', 'tab:agents', 'tab:diff'])).toEqual(['tab:tasks'])
+    expect([world.opened, world.closed]).toEqual([1, 0])
+  })
+
+  test('R230: /branch のあとに herdr が前のセッション ID を答えても、ペイン ID で自分のタブを見つける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    world.env.HERDR_PANE_ID = 'pane-self-0001'
+    withPeer(world)
+    await start($)
+    await clock.settle()
+    await treeView($)
+    await $.session.load(BRANCH)
+    await clock.advance(4000)
+    expect((await texts($)).filter(t => t.startsWith(' セッション'))).toEqual([' セッション 題 s-0002']) // 自分の行はサブセッションに数えない
+  })
+
+  test('R230: HERDR_PANE_ID が無ければ、入れ替わったあとの新しいセッション ID で自分のタブを見つける', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    swaps(on, world)
+    withPeer(world)
+    await start($)
+    await clock.settle()
+    await treeView($)
+    await $.session.load(CLEAR)
+    world.herdr = herdrList([[world.sessionId, 'tA', 'working'], ['s-0002', 'tA', 'working']])
+    await clock.advance(4000)
+    expect((await texts($)).filter(t => t.startsWith(' セッション'))).toEqual([' セッション 題 s-0002'])
   })
 })

@@ -1,10 +1,10 @@
-// 同じ herdr タブで動くサブセッションを見つける（R48・R52・R54・R55）。
+// 同じ herdr タブで動くサブセッションを見つける（R48・R52・R54・R55・R230）。
 // herdr agent list の JSON から、このセッションと同じ tab_id にいる、ほかのエージェントを拾う。
 
 import type { Peer } from '../types'
 
 /** herdr の一覧の 1 件から、要る項目だけを写したもの */
-export type HerdrAgent = { sessionId: string; tabId: string; status: string; title: string; cwd: string }
+export type HerdrAgent = { paneId: string; sessionId: string; tabId: string; status: string; title: string; cwd: string }
 
 /** herdr agent list の出力を読む。形が違えば null */
 export function parseAgents(json: string): HerdrAgent[] | null {
@@ -18,6 +18,7 @@ export function parseAgents(json: string): HerdrAgent[] | null {
   if (!Array.isArray(agents)) return null
   return agents.flatMap(raw => {
     const a = raw as {
+      pane_id?: unknown
       agent_session?: { value?: unknown }
       tab_id?: unknown
       agent_status?: unknown
@@ -28,6 +29,7 @@ export function parseAgents(json: string): HerdrAgent[] | null {
     if (typeof sessionId !== 'string' || typeof a.tab_id !== 'string') return []
     return [
       {
+        paneId: typeof a.pane_id === 'string' ? a.pane_id : '',
         sessionId,
         tabId: a.tab_id,
         status: typeof a.agent_status === 'string' ? a.agent_status : 'unknown',
@@ -38,11 +40,15 @@ export function parseAgents(json: string): HerdrAgent[] | null {
   })
 }
 
-/** このセッションと同じタブにいる、ほかのエージェント。このセッションが一覧に無ければ null（R48・R54） */
-export function sameTab(agents: readonly HerdrAgent[], selfId: string): HerdrAgent[] | null {
-  const self = agents.find(a => a.sessionId === selfId)
-  if (self === undefined) return null
-  return agents.filter(a => a.tabId === self.tabId && a.sessionId !== selfId)
+/**
+ * このセッションと同じタブにいる、ほかのエージェント。このセッションの行が一覧に無ければ null（R48・R54）。
+ * 自分の行はペイン ID で探し、見つからないときだけセッション ID で探す（R230）。herdr が答えるセッション ID は、
+ * /branch で会話が入れ替わったあとも古いままになるため
+ */
+export function sameTab(agents: readonly HerdrAgent[], self: { paneId: string | null; sessionId: string | null }): HerdrAgent[] | null {
+  const own = agents.find(a => a.paneId === self.paneId) ?? agents.find(a => a.sessionId === self.sessionId)
+  if (own === undefined) return null
+  return agents.filter(a => a.tabId === own.tabId && a !== own)
 }
 
 /**

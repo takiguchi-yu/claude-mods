@@ -34,9 +34,10 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 ## 仕組み
 
-フックするイベントは 9 つ。ネオンの演出がオンのときは、`ui.press` と、`ui.render` の `Underlay`（会話の余白の背景）が加わる。
+フックするイベントは 10 個。ネオンの演出がオンのときは、`ui.press` と、`ui.render` の `Underlay`（会話の余白の背景）が加わる。
 
 - `session.start`: `/work` を登録し、このセッションの ID を覚えて、出し始める（場所は最初の描画で決める）
+- `session.load`: 会話の入れ替わり（`/clear`・`/resume`・`/branch` など）。エンジンが `$.state` を初期値に戻すので、出している場所・選んだ欄・サブセッションなどを前に読んでおき、後で書き戻す（`holdOver`）。セッションの ID も覚え直す
 - `command.run`: `/work` を受けて、ペインを閉じる・開く
 - `ui.close`: 人がペインを閉じたら、取りに行く読み取りを止める
 - `ui.render`: 右のペイン（`Pane`）か入力欄の上の帯（`AbovePrompt`）に「作業のいま」を描き、端末の幅が境目をまたいだら席を移す（判定は `hooks/seat.ts`）。描画の処理中は `$.state` に書けないので、移すのは `$.clock.after` で描画の後にする
@@ -46,7 +47,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 - `turn.start`: 人の依頼で始まった main のターンで、終わったエージェントを外し、main とサブエージェントの記録を消し、差分の固定を解く
 - `turn.complete`: main のターンが終わったら、流し続ける線を止めて差分を取り直す
 
-使うエンジンの機能: `$.agent.list`（エージェントの木。2 秒ごと）、`$.vcs.detect`・`$.vcs.diff`（ファイル一覧と 1 ファイルの中身）、`$.session.usage`（費用）、`$.session.id`・`$.session.info`（サブセッションとログの置き場を探す）、`$.session.cwd`（作業コピーを探す）、`$.process.run`（`herdr agent list`。2 秒ごと）、`$.fs.read`・`$.fs.list`・`$.fs.exists`・`$.fs.stat`（サブセッションのログとタスクのファイル）、`$.clock`（2 秒ごとの読み取りと時刻）、`$.ui.open`・`$.ui.close`・`$.ui.resolve`（ペイン）、`$.ui.blit`（会話の余白の背景。ネオンの演出だけ）、`$.command.register`（`/work`）、`$.state`（タスク・欄・比較の基準などの記録。契約は `types/index.d.ts`）。
+使うエンジンの機能: `$.agent.list`（エージェントの木。2 秒ごと）、`$.vcs.detect`・`$.vcs.diff`（ファイル一覧と 1 ファイルの中身）、`$.session.usage`（費用）、`$.session.id`・`$.session.info`（サブセッションとログの置き場を探す）、`$.session.cwd`（作業コピーを探す）、`$.env.get`（`HERDR_PANE_ID`。herdr の一覧から自分の行を探す）、`$.process.run`（`herdr agent list`。2 秒ごと）、`$.fs.read`・`$.fs.list`・`$.fs.exists`・`$.fs.stat`（サブセッションのログとタスクのファイル）、`$.clock`（2 秒ごとの読み取りと時刻）、`$.ui.open`・`$.ui.close`・`$.ui.resolve`（ペイン）、`$.ui.blit`（会話の余白の背景。ネオンの演出だけ）、`$.command.register`（`/work`）、`$.state`（タスク・欄・比較の基準などの記録。契約は `types/index.d.ts`）。
 
 グラフは 1 つの `Client` が描く。選択・キー・マウス・時計は `hooks/graph.tsx` が持ち、見た目だけを `Skin`（点字の `dots` か、`hooks/neon/graph.tsx` の `neon`）で差し替える。出すノードとファイルの選び方・エージェントの置き場は `hooks/map.ts`、ノードの位置・円の大きさ・タグ・線の場面は `hooks/scene.ts` が決める。`Client` は点字に塗り（`hooks/raster.ts`）、点を流し、選択とマウスを受ける。タグの下のフェーズとインスペクタの一文は `hooks/doing.ts` が、作業中のタスク・発話・ツールと引数・サブエージェントの説明から作る。
 
@@ -77,4 +78,4 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 - ツールの呼び出しやターンを止めたり、書き換えたりしない。結果もそのまま返し、記録に失敗しても呼び出しは通す
 - 通信しない。ファイルを書かない。実行するコマンドは `herdr agent list` だけ
-- ペインを閉じている間は、エージェント一覧・差分・使用量・ログ・herdr を読みに行かない（タスクと直近のツールの記録は続ける）
+- ペインを閉じている間は、エージェント一覧・差分・使用量・ログ・herdr を読みに行かない（タスクと直近のツールの記録は続ける）。会話が入れ替わったときだけ、終わったサブエージェントを外すために、エージェント一覧を 1 回読む
