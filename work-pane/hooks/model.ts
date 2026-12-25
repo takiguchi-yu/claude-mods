@@ -49,6 +49,26 @@ export function taskView(tasks: readonly Task[]): TaskView {
   return { list: sorted, done: sorted.filter(t => t.status === 'completed').length, total: sorted.length }
 }
 
+/** グラフの下の一覧に出すもの（R215・R216）。folded は 1 行に畳んだ完了の件数、rest は末尾にまとめた件数 */
+export type TaskGlance = { folded: number; list: Task[]; rest: number }
+
+/** 一覧を出す最小の行数。畳んだ完了・タスク 1 件・「… 他 N 件」が入る */
+const GLANCE_MIN_ROWS = 3
+
+/** rows 行に収まる一覧（R215 の決定表）。タスクが無いか、入らなければ null */
+export function taskGlance(view: TaskView, rows: number): TaskGlance | null {
+  if (view.total === 0) return null // R219
+  if (view.total <= rows) return { folded: 0, list: view.list, rest: 0 } // T1
+  if (rows < GLANCE_MIN_ROWS) return null // T2
+  const open = view.list.filter(t => t.status !== 'completed')
+  const left = rows - (view.done > 0 ? 1 : 0)
+  if (open.length <= left) return { folded: view.done, list: open, rest: 0 } // T3
+  // T4・R216: 「… 他 N 件」に 1 行を使い、作業中を先に選ぶ
+  const isActive = (t: Task) => t.status === 'in_progress'
+  const picked = new Set([...open.filter(isActive), ...open.filter(t => !isActive(t))].slice(0, left - 1))
+  return { folded: view.done, list: open.filter(t => picked.has(t)), rest: open.length - picked.size }
+}
+
 // ---- 直近のツール（R11） ----
 
 const ARG_KEYS = ['command', 'pattern', 'file_path', 'notebook_path', 'path', 'url', 'query', 'description', 'prompt', 'subject', 'skill']

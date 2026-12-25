@@ -350,21 +350,221 @@ describe('グラフ', () => {
   })
 })
 
-describe('枠・数値・背景', () => {
-  /** 狭い全画面の端末の、入力欄の上の帯 */
-  async function openBand($: Engine, clock: ReturnType<typeof mock.clock>, maxRows: number) {
-    const ui = await $.ui.mount({
-      plugin: 'work-pane',
-      component: 'AbovePrompt',
-      requestId: 'band',
-      surface: 'terminal',
-      viewport: { columns: 120, rows: 79, isFullscreen: true },
-      props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows, bodyColumns: 115, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
-    } as never)
-    await clock.settle()
-    return ui
+describe('グラフの下のタスク一覧', () => {
+  type Node = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+  const childrenOf = (n: Node): unknown[] => n.children ?? []
+  const nodesIn = (n: unknown): Node[] => (typeof n !== 'object' || n === null ? [] : [n as Node, ...childrenOf(n as Node).flatMap(nodesIn)])
+  /** 1 行に見える文字。回っている印は「*」にする */
+  const lineOf = (n: unknown): string => (typeof n === 'string' ? n : typeof n !== 'object' || n === null ? '' : (n as Node).type === 'Client' ? '*' : childrenOf(n as Node).map(lineOf).join(''))
+  /** 一覧の行。出していなければ null */
+  async function rowsOf(ui: { drawn: () => Promise<unknown> }): Promise<string[] | null> {
+    const box = nodesIn(await ui.drawn()).find(n => n.props?.key === 'glance')
+    return box === undefined ? null : childrenOf(box).map(lineOf)
   }
+  const RULE = '─'.repeat(WIDE.props.bodyColumns - 4)
+  const tall = (bodyRows: number, over: Record<string, unknown> = {}) => ({ ...WIDE, props: { ...WIDE.props, scroll: { offset: 0, bodyRows }, ...over } }) as typeof WIDE
 
+  /** statuses の順にタスクを作る。件名は T1・T2… */
+  async function withTasks($: Engine, on: On, statuses: readonly ('completed' | 'in_progress' | 'pending')[]) {
+    const clock = mock.clock(on, { now: T0 })
+    let n = 0
+    on('tool.call', (_, e) => (e.tool === 'TaskCreate' ? { result: { task: { id: String((n += 1)), subject: e.subject } } } : { result: {} }) as never)
+    on('turn.start', (_, e) => ({ turnId: e.turnId }))
+    on('turn.complete', () => ({ text: '' }))
+    await start($)
+    for (const [i] of statuses.entries()) await $.tool.call({ tool: 'TaskCreate', subject: `T${i + 1}`, description: '' })
+    for (const [i, status] of statuses.entries()) if (status !== 'pending') await $.tool.call({ tool: 'TaskUpdate', taskId: String(i + 1), status })
+    await clock.settle()
+    return clock
+  }
+  const FIVE = ['completed', 'in_progress', 'pending', 'pending', 'pending'] as const
+
+  for (const neon of [true, false])
+    test(`R214: グラフのすぐ下に、欄の幅の区切り線・見出し・全件を ID 順に出す（neon: ${neon}）`, { options: { neon } }, async ($, on) => {
+      engine(on)
+      await withTasks($, on, FIVE)
+      const ui = await openPane($)
+      expect(await rowsOf(ui)).toEqual([RULE, 'タスク', '✓ T1', '⠹ T2', '○ T3', '○ T4', '○ T5'])
+      // 印の色と、控えめな件名はタスクの欄と同じ
+      const inks = nodesIn(nodesIn(await ui.drawn()).find(n => n.props?.key === 'glance')).filter(n => n.type === 'Text' && /^[✓⠹○]$/.test(lineOf(n)))
+      expect(inks.map(n => n.props?.color)).toEqual(['success', 'claude', 'subtle', 'subtle', 'subtle'])
+      expect((await ui.find({ type: 'Text', text: /^ T1$/ }))?.props.dimColor).toBe(true)
+      // 図の Client のすぐ次に置く
+      const parent = nodesIn(await ui.drawn()).find(n => childrenOf(n).some(c => (c as Node).props?.key === 'glance'))!
+      expect(childrenOf(parent).map(c => (c as Node).props?.key)).toEqual([neon ? 'neon' : 'graph', 'glance'])
+      await ui.unmount()
+    })
+
+  test('R214・R22: 欄の幅に入らない件名は、末尾を … にする', async ($, on) => {
+    engine(on)
+    const clock = await withTasks($, on, ['pending'])
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', subject: '長'.repeat(60) })
+    await clock.settle()
+    const ui = await openPane($)
+    expect((await rowsOf(ui))?.[2]).toBe(`○ ${'長'.repeat(41)}…`) // 85 桁から印と空白を引いた 83 桁
+    await ui.unmount()
+  })
+
+  test('R215・R218: 高さが足りなくなるほど、全件、完了を畳んで末尾をまとめた形、隠す、と替え、図の行数は減らさない', async ($, on) => {
+    engine(on)
+    await withTasks($, on, FIVE)
+    const at = async (bodyRows: number) => {
+      const ui = await $.ui.mount(tall(bodyRows))
+      const got = { rows: (await rowsOf(ui))?.slice(2) ?? null, figure: (await sceneIn(ui)).rows }
+      await ui.unmount()
+      return got
+    }
+    // 状況の欄 4 行・ボタン 1 行・枠 2・見出し・凡例・図 40・注記・区切り線・インスペクタ 3・ヒント・余白 1 で 56 行。一覧は区切り線と見出しに 2 行を使う
+    expect(await at(63)).toEqual({ rows: ['✓ T1', '⠹ T2', '○ T3', '○ T4', '○ T5'], figure: 40 })
+    expect(await at(62)).toEqual({ rows: ['✓ 完了 1 件', '⠹ T2', '○ T3', '… 他 2 件'], figure: 40 })
+    expect(await at(61)).toEqual({ rows: ['✓ 完了 1 件', '⠹ T2', '… 他 3 件'], figure: 40 })
+    expect(await at(60)).toEqual({ rows: null, figure: 40 })
+    expect(await at(50)).toEqual({ rows: null, figure: 34 })
+  })
+
+  test('R215: 設定 neon がオフでも、図と欄のほかの行を引いた残りに収める', { options: { neon: false } }, async ($, on) => {
+    engine(on)
+    await withTasks($, on, FIVE)
+    const at = async (bodyRows: number) => {
+      const ui = await $.ui.mount(tall(bodyRows))
+      const got = { rows: (await rowsOf(ui))?.slice(2) ?? null, figure: ((await ui.find({ type: 'Client', key: 'graph' }))?.props.props as NeonScene).rows }
+      await ui.unmount()
+      return got
+    }
+    const { figure } = await at(85)
+    // 状況の欄にバーが無いので、オンのときより 1 行少ない 15 行と、一覧の区切り線と見出しの 2 行を引く
+    expect((await at(figure + 17 + 5)).rows).toEqual(['✓ T1', '⠹ T2', '○ T3', '○ T4', '○ T5'])
+    expect((await at(figure + 17 + 4)).rows).toEqual(['✓ 完了 1 件', '⠹ T2', '○ T3', '… 他 2 件'])
+    expect((await at(figure + 17 + 2)).rows).toBeNull()
+  })
+
+  test('R215: 返事待ちの行が状況の欄に出ると、その分だけ一覧に使える行が減る', async ($, on) => {
+    const world = engine(on)
+    const herdr = (status: string) => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ result: { agents: [
+        { agent: 'claude', agent_status: 'working', cwd: '/repo', tab_id: 'tA', title: 'self', agent_session: { value: 'self-0001' } },
+        { agent: 'claude', agent_status: status, cwd: '/repo', tab_id: 'tA', title: 'sub', agent_session: { value: 's-0002' } },
+      ] } }),
+    })
+    world.herdr = herdr('working')
+    const clock = await withTasks($, on, FIVE)
+    const ui = await $.ui.mount(tall(63))
+    expect((await rowsOf(ui))?.[2]).toBe('✓ T1')
+    world.herdr = herdr('blocked')
+    await clock.advance(2000)
+    expect(await ui.find({ type: 'Text', text: /サブ 1 件 返事待ち/ })).toBeDefined()
+    expect((await rowsOf(ui))?.[2]).toBe('✓ 完了 1 件')
+    await ui.unmount()
+  })
+
+  test('R217: 作業中の印は、ターンの間だけ回し、ターンの外では止める', async ($, on) => {
+    engine(on)
+    const clock = await withTasks($, on, FIVE)
+    const ui = await openPane($)
+    expect((await rowsOf(ui))?.[3]).toBe('⠹ T2')
+    await $.turn.start({ text: '', turnId: 't1' })
+    await clock.settle()
+    expect((await rowsOf(ui))?.[3]).toBe('* T2')
+    expect((await ui.find({ type: 'Client', key: 'task:2' }))?.props.module).toMatch(/spinner\.tsx$/)
+    await endTurn($, 'answer')
+    await clock.settle()
+    expect((await rowsOf(ui))?.[3]).toBe('⠹ T2')
+    // タスクの欄では、今までどおりターンの外でも回す（R23）
+    await ui.press({ key: 'tab:tasks' })
+    expect(await ui.find({ type: 'Client', key: 'task:2' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('R219: タスクが無ければ、見出しも区切り線も出さず、図も伸ばさない', async ($, on) => {
+    engine(on)
+    await withTasks($, on, [])
+    const ui = await openPane($)
+    expect(await rowsOf(ui)).toBeNull()
+    expect((await sceneIn(ui)).rows).toBe(40)
+    await ui.unmount()
+  })
+
+  for (const neon of [true, false])
+    test(`R220: ツリー・タスクの欄・差分の欄・入力欄の上・端末でない画面では、行が余っていても出さない（neon: ${neon}）`, { options: { neon } }, async ($, on) => {
+      engine(on)
+      const clock = await withTasks($, on, FIVE)
+      const inline = await $.ui.mount(tall(85, { placement: 'inline' }))
+      expect(await rowsOf(inline)).toBeNull()
+      await inline.unmount()
+      for (const surface of ['desktop', 'vscode'] as const) {
+        const other = await $.ui.mount({ ...tall(85), surface } as never)
+        expect(await rowsOf(other as never)).toBeNull()
+        await other.unmount()
+      }
+      const ui = await openPane($)
+      expect(await rowsOf(ui)).not.toBeNull()
+      for (const key of ['view:tree', 'tab:tasks', 'tab:diff']) {
+        await ui.press({ key })
+        expect(await rowsOf(ui)).toBeNull()
+      }
+      await ui.press({ key: 'tab:agents' })
+      expect(await rowsOf(ui)).toBeNull() // ツリーのまま
+      await ui.press({ key: 'view:map' })
+      expect(await rowsOf(ui)).not.toBeNull()
+      await ui.unmount()
+      const band = await openBand($, clock, 79)
+      expect(await band.find({ type: 'Client', key: neon ? 'neon' : 'graph' })).toBeDefined()
+      expect(await rowsOf(band)).toBeNull()
+      await band.unmount()
+    })
+
+  test('R221: 一覧を出していても、ボタンの済/全・状況のバー・タスクの欄の全件はそのまま出す', async ($, on) => {
+    engine(on)
+    await withTasks($, on, FIVE)
+    const ui = await openPane($)
+    expect(await rowsOf(ui)).not.toBeNull()
+    expect((await ui.find({ type: 'Button', key: 'tab:tasks' }))?.text).toBe('タスク 1/5')
+    expect(await ui.find({ type: 'Client', key: 'overall' })).toBeDefined()
+    await ui.press({ key: 'tab:tasks' })
+    expect(await ui.find({ type: 'Client', key: 'progress' })).toBeDefined()
+    expect((await ui.findAll({ type: 'Text', text: /^ T\d$/ })).map(t => t.text)).toEqual([' T1', ' T2', ' T3', ' T4', ' T5'])
+    await ui.unmount()
+  })
+
+  test('R222: 一覧が出ても隠れても、グラフで選んだノードを保つ', async ($, on) => {
+    engine(on)
+    const clock = await withTasks($, on, [])
+    await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+    await clock.settle()
+    const ui = await openPane($)
+    const file = (await sceneIn(ui)).nodes.find(n => n.kind === 'file')!
+    await ui.pointer({ type: 'down', button: 'left', x: file.col, y: file.row + 1, in: 'neon' })
+    const title = async () => (await textIn(ui, 'neon')).split('─────').pop()!
+    const selected = await title()
+    expect(selected).toContain('a.ts')
+    await $.tool.call({ tool: 'TaskCreate', subject: 'A', description: '' })
+    await clock.settle()
+    expect(await rowsOf(ui)).toEqual([RULE, 'タスク', '○ A'])
+    expect(await title()).toBe(selected)
+    await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'deleted' })
+    await clock.settle()
+    expect(await rowsOf(ui)).toBeNull()
+    expect(await title()).toBe(selected)
+    await ui.unmount()
+  })
+})
+
+/** 狭い全画面の端末の、入力欄の上の帯 */
+async function openBand($: Engine, clock: ReturnType<typeof mock.clock>, maxRows: number) {
+  const ui = await $.ui.mount({
+    plugin: 'work-pane',
+    component: 'AbovePrompt',
+    requestId: 'band',
+    surface: 'terminal',
+    viewport: { columns: 120, rows: 79, isFullscreen: true },
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows, bodyColumns: 115, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
+  } as never)
+  await clock.settle()
+  return ui
+}
+
+describe('枠・数値・背景', () => {
   test('R187・R196〜R198: 枠の色は、タスクが無ければ青 1 色で、進むほど広がり、全部済むと虹色になる。見出しと費用の色は変えない（R197・R198）', async ($, on) => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })

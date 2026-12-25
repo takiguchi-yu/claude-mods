@@ -31,6 +31,7 @@ import {
   relativeTo,
   shownFile,
   STILL,
+  taskGlance,
   taskView,
   wholeHunks,
   tokens,
@@ -55,6 +56,8 @@ import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches,
 const PANE = 'work-pane'
 /** グラフの操作のヒント（R121）。キーは図をクリックしてから届き、Esc で入力欄に戻る（R116） */
 const MAP_HINT = 'クリックで選択 · n/p 次・前 · hjkl/矢印 移動 · Esc 戻る'
+/** グラフの下の一覧の、区切り線と見出しの行数（R215） */
+const GLANCE_HEAD_ROWS = 2
 const TITLE = '作業のいま'
 const COMMAND = 'work'
 /** エージェント一覧を読み直す間隔（R12） */
@@ -394,6 +397,20 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       </Box>
     )
 
+  /** タスク 1 件の行（R9・R23）。isStill なら作業中の印を回さない（R217） */
+  const taskRow = (t: Task, isStill = false) =>
+    t.status === 'in_progress' ? (
+      <Box flexDirection="row" key={`task-row:${t.id}`}>
+        {isStill ? <Text color="claude">{STILL}</Text> : spinner(`task:${t.id}`)}
+        <Text> {fit(t.subject, inner - 2)}</Text>
+      </Box>
+    ) : (
+      <Text key={`task-row:${t.id}`}>
+        <Text color={t.status === 'completed' ? 'success' : 'subtle'}>{t.status === 'completed' ? '✓' : '○'}</Text>
+        <Text dimColor={t.status === 'completed'}> {fit(t.subject, inner - 2)}</Text>
+      </Text>
+    )
+
   // ---- タスク（R9・R10・R23・R25・R29）: 進捗バーを上に置き、全件の一覧をスクロールさせる ----
   let taskBody: RenderElement
   let taskList: RenderElement | null = null
@@ -408,23 +425,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       ) : (
         <Progress label="完了" value={view.done} max={view.total} valueText={`${view.done}/${view.total}`} color="success" />
       )
-    taskList = (
-      <Box flexDirection="column">
-        {view.list.map((t: Task) =>
-          t.status === 'in_progress' ? (
-            <Box flexDirection="row" key={`task-row:${t.id}`}>
-              {spinner(`task:${t.id}`)}
-              <Text> {fit(t.subject, inner - 2)}</Text>
-            </Box>
-          ) : (
-            <Text key={`task-row:${t.id}`}>
-              <Text color={t.status === 'completed' ? 'success' : 'subtle'}>{t.status === 'completed' ? '✓' : '○'}</Text>
-              <Text dimColor={t.status === 'completed'}> {fit(t.subject, inner - 2)}</Text>
-            </Text>
-          ),
-        )}
-      </Box>
-    )
+    taskList = <Box flexDirection="column">{view.list.map(t => taskRow(t))}</Box>
   }
 
   // ---- エージェント（R12〜R14・R23・R28・R44・R47・R49〜R51） ----
@@ -732,14 +733,21 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   // R104: 流し続ける点のコマは、描いた時刻のコマから数える
   const scene = Client === null ? null : buildScene(mainNode, otherNodes, inner, now, mapSlots, state.kind === 'files' ? { root: state.root, files: state.files } : null, Math.floor(now / TRUNK_MS))
   let mapBody: RenderElement
-  if (scene !== null && Client !== null && glow !== null) {
+  /** 図の下に余る行数（R215） */
+  let spare = 0
+  if (scene !== null && Client !== null) {
     // R168・R169: 図に使える行数は、ほかの行（枠・見出し・ボタン・凡例・区切り線・インスペクタ・ヒント）を引いた残り
-    const taken = 10 + scene.notes.length + (isBand ? 0 : 3 + 1 + (asking > 0 ? 1 : 0) + (view.total > 0 ? 1 : 0))
-    const room = e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows
-    const placed = place(scene, mapSlots, { rows: room - taken, isFill: !isBand })
-    mapBody = <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: mainTools.includes('Bash') ? 'run' : mainTools.length > 0 ? 'other' : null, fx: await recentFx($) }} />
-  } else if (scene !== null && Client !== null) mapBody = <Client key="graph" module="./graph.tsx" props={scene} />
-  else
+    const taken = 10 + scene.notes.length + (isBand ? 0 : 3 + 1 + (asking > 0 ? 1 : 0) + (bars === null ? 0 : 1))
+    const room = (e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows) - taken
+    const placed = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand })
+    spare = room - (placed ?? scene).rows
+    mapBody =
+      glow === null ? (
+        <Client key="graph" module="./graph.tsx" props={scene} />
+      ) : (
+        <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: mainTools.includes('Bash') ? 'run' : mainTools.length > 0 ? 'other' : null, fx: await recentFx($) }} />
+      )
+  } else
     mapBody = (
       <Box flexDirection="column">
         {drawList(mainNode, otherNodes, inner).map((parts, i) => (
@@ -749,6 +757,32 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
         ))}
       </Box>
     )
+
+  // ---- グラフの下のタスク一覧（R214〜R222） ----
+  // R220: 足すのは端末の右のペインだけ。入力欄の上（帯と inline のペイン）では、一覧の分だけ会話の行数が減る
+  const isBeside = e.component === 'Pane' && e.surface === 'terminal' && e.props.placement !== 'inline'
+  const glance = isBeside ? taskGlance(view, spare - GLANCE_HEAD_ROWS) : null
+  const graphBody = (
+    <Box flexDirection="column">
+      {mapBody}
+      {glance === null ? null : (
+        <Box flexDirection="column" key="glance">
+          <Text key="rule" dimColor>
+            {'─'.repeat(inner)}
+          </Text>
+          {glow?.title('タスク') ?? <Text bold>タスク</Text>}
+          {glance.folded === 0 ? null : (
+            <Text key="folded">
+              <Text color="success">✓</Text>
+              <Text dimColor>{` 完了 ${glance.folded} 件`}</Text>
+            </Text>
+          )}
+          {glance.list.map(t => taskRow(t, !isBusy))}
+          {glance.rest === 0 ? null : <Text key="rest" dimColor>{`… 他 ${glance.rest} 件`}</Text>}
+        </Box>
+      )}
+    </Box>
+  )
 
   const others = rows.length - 1 + subs.length
   // ---- 欄の切り替え（R85〜R87・R90）: 選んだ欄のボタンを強調し、ほかは控えめにする ----
@@ -784,7 +818,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
               <Text dimColor>{` ${others} 体`}</Text>
             </Box>,
             null,
-            shownView === 'map' ? mapBody : agentBody,
+            shownView === 'map' ? graphBody : agentBody,
             // R121: キーとクリックを受けるのは Client だけなので、Client のある画面でだけ操作のヒントを出す
             shownView === 'map' && Client !== null ? (
               <Text key="hint" dimColor>

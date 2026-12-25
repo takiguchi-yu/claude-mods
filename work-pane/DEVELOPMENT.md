@@ -50,6 +50,8 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 グラフは 1 つの `Client` が描く。選択・キー・マウス・時計は `hooks/graph.tsx` が持ち、見た目だけを `Skin`（点字の `dots` か、`hooks/neon/graph.tsx` の `neon`）で差し替える。出すノードとファイルの選び方・エージェントの置き場は `hooks/map.ts`、ノードの位置・円の大きさ・タグ・線の場面は `hooks/scene.ts` が決める。`Client` は点字に塗り（`hooks/raster.ts`）、点を流し、選択とマウスを受ける。タグの下のフェーズとインスペクタの一文は `hooks/doing.ts` が、作業中のタスク・発話・ツールと引数・サブエージェントの説明から作る。
 
+グラフの下のタスクの一覧は、`Client` の外に `hooks/register.tsx` が描く。使える行数は図を置いた残りから数え、全件を出す・畳む・隠すのどれにするかは `hooks/model.ts` の `taskGlance` が決める。
+
 ### ネオンの演出（`hooks/neon/`）
 
 設定 `neon`（`plugin.json` の `userConfig`）がオンのときだけ働く、見た目だけの層。出すノード・ファイル・数値は、オフのときと同じものを使う。

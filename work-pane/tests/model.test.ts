@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import type { AgentSnap, DiffFile, Task } from '../types'
-import { activeTask, approach, brief, cellsOf, created, diffRows, fillBar, fit, FLASH_MS, GROW_MS, hideFinished, isFresh, keepDropped, keptPin, newlyFinished, peerDoing, ratioBar, relativeTo, shownFile, SPINNER, summarize, taskView, tree, updated, wholeHunks } from '../hooks/model'
+import { activeTask, approach, brief, cellsOf, created, diffRows, fillBar, fit, FLASH_MS, GROW_MS, hideFinished, isFresh, keepDropped, keptPin, newlyFinished, peerDoing, ratioBar, relativeTo, shownFile, SPINNER, summarize, taskGlance, taskView, tree, updated, wholeHunks } from '../hooks/model'
 
 const task = (id: string, status: Task['status'] = 'pending', subject = `t${id}`): Task => ({ id, subject, status })
 const agent = (id: string, status = 'running', parentId?: string): AgentSnap => ({
@@ -50,6 +50,61 @@ describe('タスク', () => {
     // 1 件でも完了していなければ、始め直さない
     expect(created([task('1', 'completed'), task('2', 'in_progress')], '3', 'C').map(t => t.id)).toEqual(['1', '2', '3'])
     expect(created([], '1', 'A')).toEqual([task('1', 'pending', 'A')])
+  })
+})
+
+describe('グラフの下の一覧', () => {
+  /** [畳んだ完了の件数, 出すタスクの id, まとめた件数]。出さないなら null */
+  const at = (tasks: Task[], rows: number) => {
+    const g = taskGlance(taskView(tasks), rows)
+    return g === null ? null : [g.folded, g.list.map(t => t.id).join(' '), g.rest]
+  }
+
+  test('R215: 全件が入れば全件を出し、入らなければ完了を畳み、3 行に満たなければ出さない（T1〜T3）', () => {
+    const four = [task('1', 'completed'), task('2', 'completed'), task('3', 'in_progress'), task('4')]
+    expect(at(four, 4)).toEqual([0, '1 2 3 4', 0])
+    expect(at(four, 3)).toEqual([2, '3 4', 0])
+    expect(at(four, 2)).toBeNull()
+    // 3 件に満たなければ、全件が入る行数で足りる
+    const two = [task('1', 'completed'), task('2')]
+    expect(at(two, 2)).toEqual([0, '1 2', 0])
+    expect(at(two, 1)).toBeNull()
+    expect(at(two, -5)).toBeNull()
+  })
+
+  test('R215・R216: 完了を畳んでも入らなければ、作業中を残して末尾をまとめ、ID 順に出す（T4）', () => {
+    const many = [task('1', 'completed'), task('2', 'completed'), task('3'), task('4'), task('5'), task('6', 'in_progress'), task('10'), task('7')]
+    expect(at(many, 6)).toEqual([2, '3 4 5 6', 2])
+    expect(at(many, 5)).toEqual([2, '3 4 6', 3])
+    expect(at(many, 3)).toEqual([2, '6', 5])
+    // 完了が無ければ、畳んだ行の分もタスクに使う
+    expect(at([task('1'), task('2'), task('3'), task('4')], 3)).toEqual([0, '1 2', 2])
+    // 作業中だけで入りきらなければ、ID の小さいものから
+    expect(at(['1', '2', '3', '4'].map(id => task(id, 'in_progress')), 3)).toEqual([0, '1 2', 2])
+  })
+
+  test('R215・R216: どの組み合わせでも、使える行数に収まり、件数が合い、作業中より先に未着手を選ばない', () => {
+    const kinds = ['completed', 'in_progress', 'pending'] as const
+    for (let total = 1; total <= 5; total += 1)
+      for (let n = 0; n < 3 ** total; n += 1) {
+        const tasks = Array.from({ length: total }, (_, i) => task(String(i + 1), kinds[Math.floor(n / 3 ** i) % 3]!))
+        for (let rows = 0; rows <= 6; rows += 1) {
+          const g = taskGlance(taskView(tasks), rows)
+          if (g === null) {
+            expect(rows < 3 && rows < total).toBe(true)
+            continue
+          }
+          expect((g.folded > 0 ? 1 : 0) + g.list.length + (g.rest > 0 ? 1 : 0)).toBeLessThanOrEqual(rows)
+          expect(g.folded + g.list.length + g.rest).toBe(total)
+          const left = tasks.filter(t => t.status === 'in_progress' && !g.list.includes(t))
+          if (left.length > 0) expect(g.list.every(t => t.status === 'in_progress')).toBe(true)
+        }
+      }
+  })
+
+  test('R219: タスクが無ければ、行が余っていても出さない', () => {
+    expect(at([], 20)).toBeNull()
+    expect(at([], 0)).toBeNull()
   })
 })
 
