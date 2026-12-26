@@ -222,6 +222,16 @@ export function sync(
 }
 
 /**
+ * 跳ねている・消えかけの者を、その場で消えきらせる（.scratch/narrow/spec.md の R8）。
+ * 帯が隠れている間はコマが進まないので、残しておくと、また出たときに消える途中から始まる
+ */
+export function settleAway(crew: Crew): Crew {
+  const [main = assemble()[0]!, ...agents] = crew
+  const isAway = (m: Member) => m.presence.kind === 'leaping' || m.presence.kind === 'leaving'
+  return [isAway(main) ? { ...assemble()[0]!, wanderer: main.wanderer } : main, ...agents.filter(m => !isAway(m))]
+}
+
+/**
  * サブエージェントが 1 体起動した。ほかの顔ぶれはそのまま。
  * sync は一覧に無い者を外さず消し始めるだけなので、消えかけの者は消えかけのまま残る。
  */

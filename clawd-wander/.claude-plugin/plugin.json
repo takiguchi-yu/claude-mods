@@ -27,6 +27,12 @@
       "title": "Outfits",
       "description": "While Clawd works, now and then he fades out and fades back in wearing an outfit (a crown, shades, headphones or a little bird), then fades out again and returns as himself a few seconds later.",
       "default": true
+    },
+    "min_columns": {
+      "type": "number",
+      "title": "Minimum width",
+      "description": "Clawd and friends stay hidden while the conversation is narrower than this many columns (0 to show them at any width).",
+      "default": 100
     }
   }
 }

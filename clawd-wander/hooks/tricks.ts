@@ -121,9 +121,13 @@ export function parseTrick(args: string, random: () => number): TrickId | null {
 
 /** 演目 `trick` の出番を始める（R1・R7・R8）。いまの演目の後始末をしてから、本体を起こし、待ち始める */
 export function cue(crew: Crew, show: Show | null, trick: TrickId): { crew: Crew; show: Show } {
+  return { crew: poke(cutShort(crew, show), MAIN, false), show: { trick, phase: 'waiting', left: WAIT_FRAMES } }
+}
+
+/** 出番を途中でやめるときの後始末（T1 の「後始末」）。演じていて HOLD 後をまだしていなければ、それを済ませる */
+export function cutShort(crew: Crew, show: Show | null): Crew {
   const finish = show?.phase === 'performing' && show.age < HOLD_FRAMES ? ACTS[show.trick].finish : null
-  const tidied = finish === null ? crew : finish(crew)
-  return { crew: poke(tidied, MAIN, false), show: { trick, phase: 'waiting', left: WAIT_FRAMES } }
+  return finish === null ? crew : finish(crew)
 }
 
 /**

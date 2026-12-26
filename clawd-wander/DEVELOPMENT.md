@@ -13,6 +13,7 @@ claude plugin test clawd-wander
 Clawd が紙吹雪と「読み直しました（#N）」のトーストで知らせる（`.scratch/reload-fanfare/spec.md`）。
 
 絵や動きを直したら、読み直されたあと `/clawd <演目>` で偶然を待たずに確かめられる（`/clawd surf`、`/clawd hammer` など。仕様は `.scratch/tricks/spec.md`）。
+確かめるのは会話欄が 100 桁以上のペインで。狭いと隠れて演じない（`.scratch/narrow/spec.md`）。
 README の GIF は [vhs](https://github.com/charmbracelet/vhs) で撮っている。撮り直す手順は `screenshots/clawd-wander.tape`（作業中の様子）と `screenshots/clawd-tricks.tape`（`/clawd` の演目）の冒頭にある。
 
 ## 仕組み
@@ -26,7 +27,7 @@ README の GIF は [vhs](https://github.com/charmbracelet/vhs) で撮ってい�
 - `session.start`: `/clawd` コマンドを登録する。このセッションで 2 回目以降の読み込み（読み直し）なら、紙吹雪とトーストで知らせる
 - `command.run`: `/clawd <演目>` を受けて、演目の出番を始める（進め方は `hooks/tricks.ts`）
 
-使うエンジンの機能: `$.agent.list`（動いているサブエージェントの一覧。1 秒ごと）、`$.clock`（100 ms ごとのタイマー）、`$.ui.blit`・`$.ui.invalidate`・`$.ui.resolve`（帯の描画）、`$.command.register`（`/clawd`）、`$.ui.toast`（演目を始められなかった理由・読み直しの回数）、`$.state`（このセッションの読み込みの回数と、開いているタスクの id。契約は `types/index.d.ts`）。
+使うエンジンの機能: `$.agent.list`（動いているサブエージェントの一覧。1 秒ごとと、狭くて隠れていた帯がまた出るとき）、`$.clock`（100 ms ごとのタイマー）、`$.ui.blit`・`$.ui.invalidate`・`$.ui.resolve`（帯の描画）、`$.command.register`（`/clawd`）、`$.ui.toast`（演目を始められなかった理由・読み直しの回数）、`$.state`（このセッションの読み込みの回数と、開いているタスクの id。契約は `types/index.d.ts`）。
 
 ## しないこと
 

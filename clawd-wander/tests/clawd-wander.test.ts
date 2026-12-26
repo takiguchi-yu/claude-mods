@@ -31,6 +31,7 @@ import {
   rejoice,
   release,
   setMain,
+  settleAway,
   STARTLE_FRAMES,
   squeeze,
   startPlay,
@@ -40,6 +41,7 @@ import {
   wantsMain,
   wield,
 } from '../hooks/crew'
+import { minColumnsOf } from '../hooks/room'
 import { begin, record, slot, TRAIL } from '../hooks/parade'
 import { decay, grab, type Grip, PROP_COLORS, PROP_FRAMES, PROP_GAP, propFor, type PropId, propPixels, reach, relax, retake, runsTests, spanOf, SWAP_FRAMES } from '../hooks/props'
 import { MOTIONS } from '../hooks/motions'
@@ -55,7 +57,7 @@ import { CHEER_FRAMES, confettiPixels, HOP_FRAMES, hopLift } from '../hooks/chee
 import { DIZZY_FRAMES, DUST_FRAMES, FALL_FRAMES, flatten, settle, SPRING_FRAMES, type Squash, stirPixels, weightPixels } from '../hooks/squash'
 import { BUBBLE_REACH, bubblePixels, drowse, type Nap, POP_FRAMES } from '../hooks/doze'
 import { chooseOutfit, OUTFIT_CHANCE, OUTFIT_COLOR, OUTFIT_HOLD, type OutfitId, outfitLook } from '../hooks/outfits'
-import { BOW_FRAMES, cue, HOLD_FRAMES, parseTrick, perform, PERFORM_CAP, type Show, TRICKS, WAIT_FRAMES } from '../hooks/tricks'
+import { BOW_FRAMES, cue, cutShort, HOLD_FRAMES, parseTrick, perform, PERFORM_CAP, type Show, type TrickId, TRICKS, WAIT_FRAMES } from '../hooks/tricks'
 
 const PLUGIN = 'clawd-wander'
 /** 何千コマも回すテストの時間制限。既定の 5 秒では足りない（空いているときで 2.5〜12 秒、ほかの作業で混んでいるとその 2 倍） */
@@ -74,9 +76,10 @@ const bandProps = (isWorking: boolean, bodyColumns = 40) => ({
 
 /**
  * 実際の帯を使うテストの設定。ひとり遊びと飾りは乱数で決まり、テストから乱数は決められないので止める
+ * 帯の幅は 40〜100 桁で描くので、狭いと隠す境目も 0 にする（.scratch/narrow/spec.md の R5）
  * （偶然の遊びで道具が隠れたり、飾りの白で色が増えたりしないように。.scratch/play/spec.md の R5・.scratch/outfits/spec.md の R3）
  */
-const STEADY = { options: { play: false, outfits: false } }
+const STEADY = { options: { min_columns: 0, play: false, outfits: false } }
 
 const band = (isWorking: boolean, bodyColumns = 40) => ({
   plugin: PLUGIN,
@@ -2236,7 +2239,7 @@ test('config R1: 居眠りまでのコマ数を timing で渡すと、そのコ�
   expect(actors(crew)[0]!.pose).not.toBe('sleep') // 既定（60 秒）ならまだ起きている（R4）
 })
 
-test('config R1・register: doze_seconds = 2 なら、ツールを使わずに 2 秒たつと居眠りの zZ を描く', { options: { play: false, outfits: false, doze_seconds: 2 } }, async ($, on) => {
+test('config R1・register: doze_seconds = 2 なら、ツールを使わずに 2 秒たつと居眠りの zZ を描く', { options: { min_columns: 0, play: false, outfits: false, doze_seconds: 2 } }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   on('agent.list', async () => ({ value: [] }))
@@ -2254,7 +2257,7 @@ test('config R1・register: doze_seconds = 2 なら、ツールを使わずに 2
   await ui.unmount()
 })
 
-test('config R2・register: prop_seconds = 3 なら、道具を使い終えてから 3 秒でしまう', { options: { play: false, outfits: false, prop_seconds: 3 } }, async ($, on) => {
+test('config R2・register: prop_seconds = 3 なら、道具を使い終えてから 3 秒でしまう', { options: { min_columns: 0, play: false, outfits: false, prop_seconds: 3 } }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   on('agent.list', async () => ({ value: [] }))
@@ -2298,7 +2301,7 @@ test('emotes R11〜R13・engage・disengage: 呼び出しが動いている間�
   expect(JSON.stringify(busy)).toBe(snapshot) // crew を変更しない
 })
 
-test('emotes R11・register: 居眠りの秒数を超えてテストが走っても眠らず、フラスコを持ち続け、終わってから眠る', { options: { play: false, outfits: false, doze_seconds: 2 } }, async ($, on) => {
+test('emotes R11・register: 居眠りの秒数を超えてテストが走っても眠らず、フラスコを持ち続け、終わってから眠る', { options: { min_columns: 0, play: false, outfits: false, doze_seconds: 2 } }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   on('agent.list', async () => ({ value: [] }))
@@ -2642,11 +2645,11 @@ async function playsWithin($: Parameters<TestBody>[0], on: On, minutes: number):
   return played
 }
 
-test('play R5・T1・register: play が false なら、10 分ひとりで歩いてもひとり遊びをしない', { options: { play: false, outfits: false, doze_seconds: 3600 }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
+test('play R5・T1・register: play が false なら、10 分ひとりで歩いてもひとり遊びをしない', { options: { min_columns: 0, play: false, outfits: false, doze_seconds: 3600 }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   expect(await playsWithin($, on, 10)).toBe(false)
 })
 
-test('play R1・R5・register: play がオン（既定）なら、10 分ひとりで歩く間にひとり遊びをする', { options: { outfits: false, doze_seconds: 3600 }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
+test('play R1・R5・register: play がオン（既定）なら、10 分ひとりで歩く間にひとり遊びをする', { options: { min_columns: 0, outfits: false, doze_seconds: 3600 }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   expect(await playsWithin($, on, 10)).toBe(true)
 })
 
@@ -3636,7 +3639,7 @@ test('outfit-fade R4: 薄くなっている途中（現れかけ・消えかけ�
 // 飾りは 1/450 /コマで付くので、10 秒（100 コマ）ずつ進めて何度も描かせる。居眠りすると付かないので、居眠りは止める
 const DOZE_OFF = 3600
 
-test('outfit-fade R7・register: outfits を false にすると、長く作業しても飾りの白を描かない', { options: { play: false, outfits: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
+test('outfit-fade R7・register: outfits を false にすると、長く作業しても飾りの白を描かない', { options: { min_columns: 0, play: false, outfits: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   const frames: string[] = []
@@ -3651,7 +3654,7 @@ test('outfit-fade R7・register: outfits を false にすると、長く作業�
   await ui.unmount()
 })
 
-test('outfit-fade R1〜R3・register: outfits がオン（既定）なら、作業中に本体が消えて飾り付きで現れ直し、また消えて飾りなしで戻る', { options: { play: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
+test('outfit-fade R1〜R3・register: outfits がオン（既定）なら、作業中に本体が消えて飾り付きで現れ直し、また消えて飾りなしで戻る', { options: { min_columns: 0, play: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const clock = mock.clock(on)
   beneath(on)
   const frames: string[] = []
@@ -3909,7 +3912,7 @@ test('tricks R6・register: 帯が狭くて始められなければ、10 秒で�
   await ui.unmount()
 })
 
-test('tricks R10・register: 出番の間は、outfits がオンでも、ひとりでに飾りの入れ替えを始めない', { options: { play: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
+test('tricks R10・register: 出番の間は、outfits がオンでも、ひとりでに飾りの入れ替えを始めない', { options: { min_columns: 0, play: false, doze_seconds: DOZE_OFF }, timeoutMs: HEAVY_TIMEOUT_MS }, async ($, on) => {
   const { clock, frames, ui } = await idleStage($, on, 40)
   // 紙吹雪の出番（およそ 2.5 秒）が切れないよう 2 秒ごとに打ち直す。入れ替えを止めなければ 6000 コマのうちに始まらない確率は 100 万分の 2 未満
   for (let i = 0; i < 300; i += 1) {
@@ -3940,4 +3943,186 @@ test('reload-fanfare R1〜R3・register: 最初の読み込みでは何も出さ
   await clock.advance(3000)
   expect(frames.length).toBe(drawn) // 作業していないので、終わると消える
   await ui.unmount()
+})
+
+// ---- 会話欄が狭いときは出さない（.scratch/narrow/spec.md） --------------------------------
+
+/** 境目は既定の 100 桁のまま、乱数で決まる遊びと飾りだけを止める */
+const NARROW = { options: { play: false, outfits: false } }
+
+/** 作業中かどうかと幅を選んで帯を描く。動いているエージェントは返り値の agents を書き換えて変える */
+async function narrowStage($: Parameters<TestBody>[0], on: On, isWorking: boolean, bodyColumns: number) {
+  const agents: { list: AgentInfo[] | null } = { list: [] }
+  const clock = mock.clock(on)
+  beneath(on)
+  engineStart(on)
+  on('agent.list', async () => (agents.list === null ? { deny: '読めない' } : { value: agents.list }))
+  const frames: string[] = []
+  on('ui.blit', async (_$, e) => {
+    if ('cells' in e) frames.push(e.cells)
+    return { value: {} }
+  })
+  const toasts: string[] = []
+  on('ui.toast', async (_$, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...band(isWorking, bodyColumns), surface: 'terminal' })
+  const isShown = async () => (await ui.find({ key: 'clawd' })) !== undefined
+  return { agents, clock, frames, toasts, ui, isShown }
+}
+
+test('narrow R5・R6・R10・契約 minColumnsOf: 0 以上の数を境目にし、それ以外は 100、絵が収まらない幅にはしない', () => {
+  expect(minColumnsOf({})).toBe(100)
+  expect(minColumnsOf({ min_columns: 141 })).toBe(141)
+  expect(minColumnsOf({ min_columns: 80.5 })).toBe(81)
+  expect(minColumnsOf({ min_columns: 0 })).toBe(9)
+  for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, '80', true, null]) expect(minColumnsOf({ min_columns: bad })).toBe(100)
+  const options = { min_columns: 80 }
+  minColumnsOf(options)
+  expect(options).toEqual({ min_columns: 80 })
+})
+
+test('narrow R1・R2・register: 99 桁では描かずほかの mod の分だけ出し、100 桁で出て、狭めるとすぐ消えてタイマーも止まる', NARROW, async ($, on) => {
+  const { clock, frames, ui, isShown } = await narrowStage($, on, true, 99)
+  await clock.advance(2000)
+  expect([await isShown(), frames.length]).toEqual([false, 0])
+  expect(await ui.find({ key: 'beneath' })).toBeDefined()
+  await ui.redraw(bandProps(true, 100))
+  await clock.advance(2000)
+  expect(await isShown()).toBe(true)
+  expect(frames.length).toBeGreaterThan(10)
+  await ui.redraw(bandProps(true, 99))
+  expect(await isShown()).toBe(false)
+  expect(await ui.find({ key: 'beneath' })).toBeDefined()
+  const drawn = frames.length
+  await clock.advance(2000)
+  expect(frames.length).toBe(drawn)
+  await ui.redraw(bandProps(true, 141))
+  await clock.advance(1000)
+  expect([await isShown(), frames.length > drawn]).toEqual([true, true])
+  await ui.unmount()
+})
+
+test('narrow R1・R2・register: 帯ではなく会話欄の幅で比べる（帯は右端の [-] の分だけ狭い）', NARROW, async ($, on) => {
+  mock.clock(on)
+  beneath(on)
+  for (const [columns, shown] of [[100, true], [99, false]] as const) {
+    const viewport = { columns, rows: 50, isFullscreen: true }
+    const ui = await $.ui.mount({ ...band(true, columns - 5), viewport, surface: 'terminal' })
+    expect({ columns, shown: (await ui.find({ key: 'clawd' })) !== undefined }).toEqual({ columns, shown })
+    await ui.unmount()
+  }
+})
+
+test('narrow R5・R10・register: min_columns が 0 なら 70 桁でも出し、8 桁では出さない', STEADY, async ($, on) => {
+  const { ui, isShown } = await narrowStage($, on, true, 70)
+  expect(await isShown()).toBe(true)
+  await ui.redraw(bandProps(true, 8))
+  expect(await isShown()).toBe(false)
+  await ui.unmount()
+})
+
+test('narrow R3・R11・register: 隠れている間の /clawd は幅を添えて断り、知らない演目には一覧を返す。広げても演じない', NARROW, async ($, on) => {
+  const { clock, frames, ui, isShown } = await narrowStage($, on, false, 70)
+  for (const args of ['surf', '']) {
+    expect((await $.command.run(typed(args))).text).toBe('会話欄が狭いので、Clawd は出せません（いま 70 桁。100 桁以上で出ます）')
+  }
+  expect((await $.command.run(typed('dance'))).text).toBe(`知らない演目です: dance\n演目: ${TRICKS.join(', ')}`)
+  await ui.redraw(bandProps(false, 141))
+  await clock.advance(3000)
+  expect([await isShown(), frames.length]).toEqual([false, 0])
+  expect((await $.command.run(typed('confetti'))).text).toBe('Clawd が confetti を演じます')
+  await clock.advance(2000)
+  expect(frames.some(hasConfetti)).toBe(true)
+  await ui.unmount()
+})
+
+/** 演目 trick を演じている途中で狭め、また広げる。作業していないので、広げたあとは何も残らない */
+const cutBySqueeze = (trick: TrickId): TestBody => async ($, on) => {
+  const { clock, frames, ui, isShown } = await narrowStage($, on, false, 141)
+  await $.command.run(typed(trick))
+  await clock.advance(2500)
+  expect(await isShown()).toBe(true)
+  await ui.redraw(bandProps(false, 70))
+  await clock.advance(1000)
+  const drawn = frames.length
+  await ui.redraw(bandProps(false, 141))
+  await clock.advance(5000)
+  expect(await isShown()).toBe(false)
+  // ぺしゃんこだけは、ぽよんと戻るところを見せてから消える（squash の R7）
+  if (trick !== 'squash') expect(frames.length).toBe(drawn)
+  await ui.unmount()
+}
+
+test('narrow R4・register: 波乗りの途中で狭まると打ち切り、広げても続きをしない', NARROW, cutBySqueeze('surf'))
+
+test('narrow R4・register: 居眠りの途中で狭まると打ち切り、広げても続きをしない', NARROW, cutBySqueeze('doze'))
+
+test('narrow R4・register: ぺしゃんこの途中で狭まると打ち切り、広げるとつぶれたまま残らずに消える', NARROW, cutBySqueeze('squash'))
+
+test('narrow R4・契約 cutShort: 演じている間だけ後始末をし、待っている間とお辞儀の間は何もしない', () => {
+  const pressed = rehearse(hereMain(), cue(hereMain(), null, 'squash').show, 5)
+  expect(pressed.crew[0]!.squash?.kind).toBe('pressed')
+  expect(cutShort(pressed.crew, pressed.show)[0]!.squash?.kind).toBe('spring')
+  const crew = hereMain()
+  for (const show of [null, { trick: 'squash', phase: 'waiting', left: 5 }, { trick: 'squash', phase: 'bowing', left: 5 }] as const) {
+    expect(cutShort(crew, show)).toBe(crew)
+  }
+})
+
+test('narrow R7・register: 隠れている間の読み直しはトーストだけを出し、広げても紙吹雪は降らない', NARROW, async ($, on) => {
+  const { clock, frames, toasts, ui } = await narrowStage($, on, false, 70)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  expect(toasts).toEqual(['clawd-wander を読み直しました（#1）'])
+  await ui.redraw(bandProps(false, 141))
+  await clock.advance(4000)
+  expect(frames.length).toBe(0)
+  await ui.unmount()
+})
+
+test('narrow R8・register: 隠れている間に作業と仲間が終わると、広げても何も描かない。動いている仲間は残る', NARROW, async ($, on) => {
+  const { agents, clock, frames, ui, isShown } = await narrowStage($, on, true, 141)
+  agents.list = [agent('a1', 'running'), agent('a2', 'running')]
+  await clock.advance(3000)
+  const colorsNow = () => decode(frames[frames.length - 1]!, 141).colors.size
+  expect(colorsNow()).toBe(3)
+  await ui.redraw(bandProps(true, 70))
+  agents.list = [agent('a1', 'running'), agent('a2', 'completed')]
+  await ui.redraw(bandProps(false, 70))
+  await clock.advance(3000)
+  await ui.redraw(bandProps(false, 141))
+  await clock.advance(200)
+  expect(colorsNow()).toBe(2) // 本体と a1
+  await ui.redraw(bandProps(false, 70))
+  agents.list = [agent('a1', 'completed')]
+  await clock.advance(3000)
+  const drawn = frames.length
+  await ui.redraw(bandProps(false, 141))
+  expect(await isShown()).toBe(false)
+  await clock.advance(3000)
+  expect(frames.length).toBe(drawn)
+  await ui.unmount()
+})
+
+test('narrow R9・register: 一覧を読めなくても、広げると出る', NARROW, async ($, on) => {
+  const { agents, clock, ui, isShown } = await narrowStage($, on, true, 70)
+  agents.list = null
+  await ui.redraw(bandProps(true, 141))
+  await clock.advance(2000)
+  expect(await isShown()).toBe(true)
+  await ui.unmount()
+})
+
+test('narrow R8・契約 settleAway: 跳ねている・消えかけの者だけを外し、いる者は変えない', () => {
+  const crew = advanceBy(sync(hereMain(), ['a', 'b'], () => 0, 200), FADE_FRAMES, 200)
+  expect(settleAway(crew)).toEqual(crew)
+  const leaping = setMain(sync(crew, ['b'], () => 0, 200), false)
+  for (const away of [leaping, advanceBy(leaping, LEAP_FRAMES, 200)]) {
+    const settled = settleAway(away)
+    expect(settled.map(m => [m.id, m.presence.kind])).toEqual([[MAIN, 'gone'], ['b', 'here']])
+    expect(settled[0]!.wanderer).toEqual(away[0]!.wanderer)
+  }
 })

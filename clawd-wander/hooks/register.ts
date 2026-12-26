@@ -26,6 +26,7 @@
 //   （出番の進め方は tricks.ts。.scratch/tricks/spec.md）。
 // session.start: /clawd を登録する。このセッションで 2 回目以降の読み込み（読み直し）なら、紙吹雪の出番と回数のトーストで知らせる
 //   （.scratch/reload-fanfare/spec.md。回数は読み直しでも消えない $.state に持つ）。
+// 狭い会話欄: min_columns（/config。既定 100 桁）より狭ければ、本体も仲間も出さず、/clawd は断る（.scratch/narrow/spec.md）。
 // Raster はターミナルにしかないので、ほかの画面では何も描かない。
 //
 // エンジンは on(...) と $.noun.method(...) をソースから読むので、$ を受け取る
@@ -51,6 +52,7 @@ import {
   rejoice,
   release,
   setMain,
+  settleAway,
   squeeze,
   startPlay,
   sync,
@@ -62,8 +64,8 @@ import {
 } from './crew'
 import { propFor } from './props'
 import { follow, type Joy, newsOf, type OpenTasks } from './tasks'
-import { cue, parseTrick, perform, type Show, type TrickId, TRICKS } from './tricks'
-import { WIDEST } from './mascots'
+import { cue, cutShort, parseTrick, perform, type Show, type TrickId, TRICKS } from './tricks'
+import { FLOOR_COLUMNS, minColumnsOf } from './room'
 import { paint, SPRITE_ROWS } from './sprite'
 
 const KEY = 'clawd'
@@ -105,11 +107,16 @@ let plays = true
 let dresses = true
 /** /clawd で頼まれた演目の出番。出番が無ければ null（.scratch/tricks/spec.md） */
 let show: Show | null = null
+/** 出すのに要る会話欄の桁数（/config。.scratch/narrow/spec.md） */
+let minColumns = minColumnsOf({})
+/** 会話欄が狭くて隠れている間は、その桁数。隠れていなければ null */
+let cramped: number | null = null
 
 export const register: Register = (on, options) => {
   timing = timingOf(options)
   plays = options.play !== false
   dresses = options.outfits !== false
+  minColumns = minColumnsOf(options)
   // tricks の R13: 作業中にも打て、ターンの終わりを待たずにすぐ効く
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -131,6 +138,8 @@ export const register: Register = (on, options) => {
   on('command.run', { command: COMMAND }, async ($, e) => {
     const trick = parseTrick(e.args, Math.random)
     if (trick === null) return { text: `知らない演目です: ${e.args.trim()}\n演目: ${TRICKS.join(', ')}` }
+    // narrow の R3
+    if (cramped !== null) return { text: `会話欄が狭いので、Clawd は出せません（いま ${cramped} 桁。${minColumns} 桁以上で出ます）` }
     summon($, trick)
     return { text: `Clawd が ${trick} を演じます` }
   })
@@ -192,10 +201,24 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const { isWorking, hasSurvey, bodyColumns } = e.props
     lastWorking = isWorking
+    const wasCramped = cramped !== null
+    // 境目は会話欄の幅と比べる。帯の幅（bodyColumns）は右端の [-] の分だけ狭く、端末の桁数と合わない
+    const width = e.viewport?.columns ?? bodyColumns
+    cramped = width < minColumns || bodyColumns < FLOOR_COLUMNS ? width : null
+    if (cramped !== null) {
+      // narrow の R4: 演じている途中で狭まったら、後始末をして打ち切る
+      crew = cutShort(crew, show)
+      show = null
+      lastCanvas = bodyColumns * 2
+    } else if (wasCramped) {
+      await rollCall($, bodyColumns * 2)
+    }
     // 本体は、Claude が作業中か、サブエージェントが動いているか、圧縮でつぶれている・戻っている間だけ出す（.scratch/always/spec.md・.scratch/squash/spec.md の R7）
     // tricks の R4: 出番の間は作業中でなくても出す
     crew = setMain(crew, wantsMain(crew, isWorking || show !== null))
-    if (!isVisible(crew) || hasSurvey || !('Raster' in ui) || bodyColumns * 2 < WIDEST) {
+    // narrow の R8: 隠れている間は消える途中を進められないので、隠れるときも、また出るときも、その場で消えきらせる
+    if (cramped !== null || wasCramped) crew = settleAway(crew)
+    if (!isVisible(crew) || hasSurvey || !('Raster' in ui) || cramped !== null) {
       stage = null
       return next(e)
     }
@@ -308,18 +331,23 @@ async function keepAlive($: EngineInterface) {
 /** エージェントの一覧に顔ぶれを揃える。描く・描かないが変わるなら帯を描き直す */
 function refresh($: EngineInterface, list: readonly AgentInfo[]) {
   const wasVisible = isVisible(crew)
-  crew = sync(
-    crew,
-    list.filter(agent => ACTIVE.has(agent.status)).map(agent => agent.id),
-    Math.random,
-    lastCanvas,
-    timing,
-  )
+  crew = sync(crew, activeIds(list), Math.random, lastCanvas, timing)
   // 仲間がいなくなって Claude も作業しておらず、つぶれても戻ってもいなければ、本体も消え始める
   crew = setMain(crew, wantsMain(crew, lastWorking || show !== null))
   if (isVisible(crew) !== wasVisible) {
     $.ui.invalidate('ui.render')
   }
+}
+
+const activeIds = (list: readonly AgentInfo[]) => list.filter(agent => ACTIVE.has(agent.status)).map(agent => agent.id)
+
+/**
+ * 隠れていた帯がまた出る前に、隠れている間に終わったエージェントの仲間を外す（narrow の R8）。
+ * 一覧を読めなければ顔ぶれはそのまま（次の見直しで揃う）
+ */
+async function rollCall($: EngineInterface, canvas: number) {
+  const list = await $.agent.list().catch(() => null)
+  if (list !== null) crew = sync(crew, activeIds(list), Math.random, canvas, timing)
 }
 
 function frame(at: Stage) {
