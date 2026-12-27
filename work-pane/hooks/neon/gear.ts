@@ -9,7 +9,8 @@ import type { Rgb } from './color'
 
 /** 小道具を使うアクション。テストの虫は foes.ts が描く */
 export type GearKind = Extract<FxKind, 'commit' | 'push' | 'build' | 'browse' | 'plan'>
-export type Gear = { kind: GearKind; t: number; isRare: boolean }
+/** ages は、続けて作ったタスクの芽の、植えてからの秒（R264）。plan だけが使う */
+export type Gear = { kind: GearKind; t: number; isRare: boolean; ages: readonly number[] }
 
 const CHEST_OPEN = ['.YYYYYYYYY.', 'YTTTTTTTTTY', 'YtttttttttY', 'YtttttttttY', '.KKKKKKKKK.', 'KKKKKKKKKKK', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
 const CHEST_SHUT = ['.TTTTTTTTT.', 'TTTTTTTTTTT', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
@@ -53,7 +54,7 @@ export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) =>
     case 'browse':
       return drawWindow(b, t)
     case 'plan':
-      return drawSprout(b, t)
+      return drawGarden(b, gear.ages)
   }
 }
 
@@ -194,14 +195,23 @@ export function drawCloud(canvas: Canvas, p: Point, size: number, t: number, ton
   if (size > 0.5) for (const [i, j] of SQUARE) b.dot(8 + i, -7 + j, PALETTE['S']!)
 }
 
-function drawSprout(b: Brush, t: number): void {
-  const x = 12
+/** タスクの芽が出る順の位置（Clawd の中心からのドット。R264）。4 輪までは、幅 85 桁の図でもファイル名に掛からない */
+export const BEDS = [10, 15, -10, -15, 20, -20, 25, -25] as const
+/** 続けて作ったとみなす間隔と、最後の 1 輪からまとめて消えるまでの長さ（秒） */
+export const SPROUT_S = 1.4
+
+/** ages は、植えた順の、植えてからの秒 */
+function drawGarden(b: Brush, ages: readonly number[]): void {
+  const fade = clamp((SPROUT_S - (ages[ages.length - 1] ?? SPROUT_S)) / 0.3, 0, 1)
+  ages.slice(0, BEDS.length).forEach((t, k) => drawSprout(b, BEDS[k]!, t, fade))
+}
+
+function drawSprout(b: Brush, x: number, t: number, fade: number): void {
   if (t < 0.25) return b.star(x, -8 + (t / 0.25) * 10, YELLOW)
   const grown = Math.min(4, Math.round((t - 0.25) * 16))
-  const fade = clamp((1.4 - t) / 0.3, 0, 1)
   for (let j = 0; j < grown; j += 1) b.dot(x, 3 - j, dim(GREEN, fade))
   if (grown >= 2) b.dot(x - 1, 2, dim(LEAF, fade))
   if (grown >= 3) for (const d of [-2, -1, 1, 2]) b.dot(x + d, d % 2 === 0 ? -1 : 0, dim(GREEN, fade))
-  if (grown >= 4 && t < 1.2) b.star(x, -3, YELLOW)
+  if (grown >= 4 && fade > 0.33) b.star(x, -3, YELLOW)
   for (let i = -2; i <= 2; i += 1) b.dot(x + i, 4, dim(SOIL, fade))
 }

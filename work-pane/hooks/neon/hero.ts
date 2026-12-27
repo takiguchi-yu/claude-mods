@@ -8,7 +8,7 @@ import type { Rgb } from './color'
 import type { Hit, Running, Shot } from './fx'
 import { WAVE_S } from './foes'
 import type { Hunt } from './foes'
-import { LEAVE_S, SHUT_S, STACK_S } from './gear'
+import { LEAVE_S, SHUT_S, SPROUT_S, STACK_S } from './gear'
 import type { Gear } from './gear'
 import { CHAR_EYE, CLAWD_EYE } from './sprites'
 
@@ -48,7 +48,7 @@ const ACTS = [
   ['write', 1.1],
   ['read', 1],
   ['browse', 1.1],
-  ['plan', 1.4],
+  ['plan', SPROUT_S],
   ['look', 0.6],
   ['think', 4], // 出来事としては /work think だけが起こす（R247）
 ] as const
@@ -100,7 +100,7 @@ const blockAt = (t: number) => 18 - Math.round((t % 1.6) * 20)
 /** 粒の、Clawd の口からの桁。4 桁おきに 1 秒 5 桁で寄ってくる */
 const pelletShift = (t: number) => Math.floor(t * 5) % 4
 
-/** side は相手（ファイル・エージェント・虫）のいる側。feet は足踏みのコマ */
+/** side は相手（ファイル・エージェント・虫・芽）のいる側。feet は足踏みのコマ */
 export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
   const toward: Eyes = side === -1 ? 'left' : side === 1 ? 'right' : 'front'
   const plain = (c: Rgb) => c
@@ -147,7 +147,7 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
     case 'ask':
       return pose(s.t % 2.6 > 2.42 ? 'shut' : 'front', { feet: 'stand', tone: c => mix(c, INK.yellow, 0.12) })
     case 'plan':
-      return pose('right', { feet: 'stand', hop: s.t >= 0.25 && s.t < 0.4 ? 1 : 0 })
+      return pose(toward, { feet: 'stand', hop: s.t >= 0.25 && s.t < 0.4 ? 1 : 0 })
     case 'run':
       return pose('right', { feet: 'stand', hop: 2 }) // ロケットの進む向きを見る
     case 'write':
@@ -233,14 +233,14 @@ export function huntOf(s: Scenario, shot: Shot): Hunt | null {
 }
 
 /** アクションの小道具（R204）。使わないアクションは null */
-export function gearOf(s: Scenario): Gear | null {
+export function gearOf(s: Scenario, shot: Shot): Gear | null {
   switch (s.kind) {
     case 'commit':
     case 'push':
     case 'build':
     case 'browse':
     case 'plan':
-      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true }
+      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true, ages: shot.hero.planted.map(at => (shot.ms - at) / 1000) }
     default:
       return null
   }

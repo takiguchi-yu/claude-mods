@@ -11,7 +11,7 @@ import type { Rgb } from './color'
 import { aimOf, drawHunt, freeSpots } from './foes'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
-import { drawCloud, drawGear, drawLight } from './gear'
+import { BEDS, drawCloud, drawGear, drawLight } from './gear'
 import { gridAt, gridInks } from './grid'
 import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, gearOf, huntOf, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
@@ -190,7 +190,8 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   /** 虫の出る場面と、虫を置いても何も隠さない所（R261） */
   const hunt = main === undefined ? null : huntOf(story, shot)
   const free = hunt === null ? [] : freeSpots(at.get(main!.id)!, { columns: width, rows: scene.rows }, (x, y) => plan.owner[y]?.[x] != null)
-  const lean = hunt !== null ? aimOf(hunt, free) : road.length === 0 ? 0 : (Math.sign(road[road.length - 1]!.x - road[0]!.x) as -1 | 0 | 1)
+  const bed = BEDS[Math.min(shot.hero.planted.length, BEDS.length) - 1] ?? 0
+  const lean = hunt !== null ? aimOf(hunt, free) : story.kind === 'plan' ? (Math.sign(bed) as -1 | 0 | 1) : road.length === 0 ? 0 : (Math.sign(road[road.length - 1]!.x - road[0]!.x) as -1 | 0 | 1)
   const aura = look.isStill || !isInTurn || cut === 'particles' ? 0 : auraOf(shot.hero.combo)
   const heroInk = (c: Rgb) => (main === undefined ? c : nodeInk(main.id, c))
 
@@ -259,7 +260,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   plan.words.filter(isFirst).forEach(drawWord)
   const isPlain = look.isStill || cut === 'particles'
   if (home !== undefined && hunt !== null && !isPlain) drawHunt(canvas, hunt, free, home, heroInk)
-  const gear = isPlain ? null : gearOf(story)
+  const gear = isPlain ? null : gearOf(story, shot)
   if (home !== undefined && gear !== null) drawGear(canvas, gear, home, propInk)
   if (home !== undefined && !isPlain) drawCloud(canvas, home, shot.hero.cloud, shot.hero.cloudMs / 1000, heroInk)
   scene.nodes.filter(n => !isMain(n.id)).forEach(drawNode)

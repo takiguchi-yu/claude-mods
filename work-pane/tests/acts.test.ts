@@ -402,6 +402,27 @@ describe('テストの虫と、重なる順', () => {
   })
 })
 
+describe('タスクの花', () => {
+  const FLOWER = hexOf([80, 255, 150])
+  /** 緑の茎が立っている位置 */
+  const stems = (play: Play) => [...new Set(dotsOf(draw(play), [FLOWER]).filter(d => d.y === 2).map(d => d.x))].sort((a, b) => a - b)
+  const plant = (n: number, gap: number) => {
+    const play = new Play().fire({ kind: 'plan' })
+    for (let i = 1; i < n; i += 1) play.wait(gap).fire({ kind: 'plan' })
+    return play.wait(700)
+  }
+
+  test('R264: 続けて作ると前の花を残して 1 輪ずつ増やし、最後の 1 輪からまとめて消す', () => {
+    expect([1, 2, 3, 4].map(n => stems(plant(n, 800)))).toEqual([[10], [10, 15], [-10, 10, 15], [-15, -10, 10, 15]])
+    expect(stems(plant(12, 800))).toEqual([-25, -20, -15, -10, 10, 15, 20, 25])
+    expect(stems(plant(2, 1400))).toEqual([10]) // 間が空いたら 1 輪目から
+    const play = plant(4, 800).wait(650)
+    expect(play.story().kind).toBe('plan')
+    expect(play.wait(50).story().kind).toBe('work')
+    expect(stems(play)).toEqual([])
+  })
+})
+
 describe('考えごとの雲', () => {
   const DOT = hexOf([40, 90, 170])
   /** 雲の白のマスの数と、点のドットの数。Clawd の右だけを数える */
