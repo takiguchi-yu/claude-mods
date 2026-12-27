@@ -1,0 +1,256 @@
+// main の Clawd の小道具（R204・R243）: 虫・宝箱・UFO・ブロック・窓・スポットライト・芽を、Clawd の中心からのドットで描く。
+// 高さが足りない帯では、面の外に出た分だけ欠ける。
+import type { FxKind } from '../../types'
+import type { Canvas } from './canvas'
+import { clamp, dim, hash, mix } from './color'
+import type { Rgb } from './color'
+
+/** 小道具を使うアクション。foe は、テストの失敗で撃ち返す虫（R243） */
+export type GearKind = Extract<FxKind, 'test' | 'pass' | 'commit' | 'push' | 'build' | 'browse' | 'ask' | 'plan'> | 'foe'
+export type Gear = { kind: GearKind; t: number; isRare: boolean }
+
+type Point = { x: number; y: number }
+type Brush = {
+  /** 面の上端（中心からのドット） */
+  top: number
+  dot: (x: number, y: number, c: Rgb) => void
+  art: (lines: readonly string[], x: number, y: number, tone?: (c: Rgb) => Rgb) => void
+  ring: (x: number, y: number, r: number, c: Rgb) => void
+  star: (x: number, y: number, c: Rgb, isBig?: boolean) => void
+}
+
+const WHITE: Rgb = [255, 255, 255]
+const YELLOW: Rgb = [255, 225, 60]
+const ORANGE: Rgb = [255, 150, 40]
+const RED: Rgb = [255, 50, 80]
+const GREEN: Rgb = [80, 255, 150]
+const LEAF: Rgb = [30, 150, 90]
+const CYAN: Rgb = [40, 240, 255]
+const TEAL: Rgb = [30, 130, 170]
+const VIOLET: Rgb = [170, 90, 255]
+const SOIL: Rgb = [95, 50, 160]
+const PINK: Rgb = [255, 60, 200]
+const STEEL: Rgb = [110, 118, 150]
+const PANEL: Rgb = [30, 26, 50]
+const PALETTE: Readonly<Record<string, Rgb>> = { W: WHITE, K: PANEL, Y: YELLOW, R: RED, G: GREEN, g: LEAF, C: CYAN, V: VIOLET, M: PINK, T: [126, 70, 40], t: [84, 46, 30], S: [205, 212, 230] }
+
+const BUG = [
+  ['.G.......G.', '..G.....G..', '...ggggg...', '.gGGGGGGGg.', 'GGRRGGGRRGG', '.gGGgGgGGg.', 'G.GGgGgGG.G', '..G.G.G.G..'],
+  ['..G.....G..', '..G.....G..', '...ggggg...', 'GgGGGGGGGgG', '.GRRGGGRRG.', 'GgGGgGgGGgG', '..GGgGgGG..', '.G..G.G..G.'],
+] as const
+const CHEST_OPEN = ['.YYYYYYYYY.', 'YTTTTTTTTTY', 'YtttttttttY', 'YtttttttttY', '.KKKKKKKKK.', 'KKKKKKKKKKK', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
+const CHEST_SHUT = ['.TTTTTTTTT.', 'TTTTTTTTTTT', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
+const UFO = ['......SSS......', '.....SCCCS.....', '....SCCCCCS....', '.VVVVVVVVVVVVV.', 'VMVVYVVMVVYVVMV', '..VVVVVVVVVVV..'] as const
+const CURSOR = ['W....', 'WW...', 'WWW..', 'WWWW.', 'WWWWW', 'WWW..', 'W.WW.', '...W.'] as const
+/** 横 6・縦 4 のマスをちょうど埋める、落ちる順のブロック */
+const PIECES: readonly { ink: Rgb; at: readonly (readonly [number, number])[] }[] = [
+  { ink: CYAN, at: [[0, 3], [1, 3], [2, 3], [3, 3]] },
+  { ink: YELLOW, at: [[4, 3], [5, 3], [4, 2], [5, 2]] },
+  { ink: [80, 140, 255], at: [[0, 2], [1, 2], [2, 2], [0, 1]] },
+  { ink: PINK, at: [[3, 2], [3, 1], [4, 1], [5, 1]] },
+  { ink: GREEN, at: [[1, 1], [2, 1], [0, 0], [1, 0]] },
+  { ink: VIOLET, at: [[2, 0], [3, 0], [4, 0], [5, 0]] },
+]
+const PLUS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const
+const SQUARE = [[0, 0], [1, 0], [0, 1], [1, 1]] as const
+
+/** 撃つ間隔と、敵の弾の間隔（秒） */
+export const SHOT_S = 0.6
+export const FOE_SHOT_S = 1.2
+/** 宝箱のふたが閉まる時と、UFO が飛び去る時（秒）。火花と花火もここで出す（R246） */
+export const SHUT_S = 0.95
+export const LEAVE_S = 1.5
+/** ブロックを 1 回積み切って消すまで（秒） */
+export const STACK_S = 3.6
+/** 窓のボタンを押す時（秒） */
+const CLICK_S = 0.5
+
+const BUG_X = 17
+const CHEST_X = 11
+const easeOut = (t: number) => 1 - (1 - clamp(t, 0, 1)) ** 3
+
+function brushOn(canvas: Canvas, p: Point, tone: (c: Rgb) => Rgb): Brush {
+  const dot: Brush['dot'] = (x, y, c) => canvas.pixel(p.x + Math.round(x), p.y * 2 + Math.round(y), tone(c))
+  return {
+    top: -p.y * 2,
+    dot,
+    art: (lines, x, y, paint = c => c) =>
+      lines.forEach((line, j) =>
+        [...line].forEach((ch, i) => {
+          const ink = PALETTE[ch]
+          if (ink !== undefined) dot(x + i, y + j, paint(ink))
+        }),
+      ),
+    ring: (x, y, r, c) => {
+      const n = Math.ceil(r * 7)
+      for (let i = 0; i < n; i += 1) canvas.dot(p.x + x + Math.cos((i / n) * Math.PI * 2) * r, p.y + (y + Math.sin((i / n) * Math.PI * 2) * r) / 2, tone(c))
+    },
+    star: (x, y, c, isBig = true) => {
+      dot(x, y, WHITE)
+      if (isBig) for (const [dx, dy] of PLUS) dot(x + dx, y + dy, c)
+    },
+  }
+}
+
+/** 小道具を描く。キャンバスは先に描いたものが勝つので、手前のものから描く */
+export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) => Rgb): void {
+  const { t } = gear
+  const b = brushOn(canvas, p, tone)
+  switch (gear.kind) {
+    case 'test':
+      return drawFight(b, t)
+    case 'pass':
+      return drawVictory(b, t)
+    case 'foe':
+      b.art(BUG[Math.floor(t * 6) % 2]!, BUG_X, -5)
+      if (t < 0.25) for (let x = 7; x < BUG_X; x += 1) for (const y of [-2, -1, 0]) b.dot(x, y, y === -1 ? WHITE : RED)
+      return
+    case 'commit':
+      return drawChest(b, t, gear.isRare)
+    case 'push':
+      return drawUfo(b, t, gear.isRare)
+    case 'build':
+      return drawStack(b, t % STACK_S)
+    case 'browse':
+      return drawWindow(b, t)
+    case 'ask':
+      return drawSpotlight(canvas, b, t, p, tone)
+    case 'plan':
+      return drawSprout(b, t)
+  }
+}
+
+function drawFight(b: Brush, t: number): void {
+  const isHit = t > SHOT_S && t % SHOT_S < 0.12
+  b.art(BUG[Math.floor(t * 4) % 2]!, BUG_X + (isHit ? 1 : 0), -5 + Math.round(Math.sin(t * 3)), c => (isHit ? mix(c, WHITE, 0.6) : c))
+  const shot = (t % SHOT_S) / 0.5
+  if (shot < 1) for (let i = 0; i < 3; i += 1) b.dot(8 + shot * 9 + i, -1, i === 2 ? WHITE : CYAN)
+  const back = (t % FOE_SHOT_S) / 1.1
+  if (back < 1) for (const [x, y] of SQUARE) b.dot(BUG_X - 2 - back * 26 + x, 2 + y, x === 1 ? ORANGE : RED)
+}
+
+function drawVictory(b: Brush, t: number): void {
+  if (t < 0.2) return b.art(BUG[0], BUG_X + (Math.floor(t * 20) % 2), -5, c => mix(c, WHITE, 0.7))
+  const a = t - 0.2
+  const x = BUG_X + 5
+  BUG[0].forEach((line, j) =>
+    [...line].forEach((ch, i) => {
+      const ink = PALETTE[ch]
+      if (ink === undefined || hash(i, j) < a * 0.9) return
+      const spread = 1 + a * 3.4
+      b.dot(x + (i - 5) * spread, -1 + (j - 4) * spread * 0.8 + a * a * 9, t < 0.6 ? mix(YELLOW, ink, t) : ink)
+    }),
+  )
+  for (let k = 0; k < 14; k += 1) {
+    const far = (14 + hash(k, 6) * 16) * (1 - Math.exp(-2.4 * a))
+    if (t < 0.8 + hash(k, 7) * 0.5) b.star(x + Math.cos(k * 0.449) * far, -1 + Math.sin(k * 0.449) * far * 0.8, [YELLOW, ORANGE, GREEN][k % 3]!, t < 0.7)
+  }
+  if (t < 0.9) for (const lag of [0, 1, 2.5, 4]) if (a * 20 > lag) b.ring(x, -1, a * 20 - lag, mix(YELLOW, RED, t))
+}
+
+function drawChest(b: Brush, t: number, isRare: boolean): void {
+  const middle = CHEST_X + 5
+  if (t < SHUT_S) {
+    for (let k = 0; k < 7; k += 1) {
+      const u = (t - k * 0.09) / 0.4
+      if (u < 0 || u > 1) continue
+      const x = middle + (hash(k, 3) - 0.5) * 34
+      const y = Math.max(b.top, -14)
+      b.star(x + (middle - x) * u, y + (-3 - y) * u * u, [CYAN, PINK, YELLOW][k % 3]!, u < 0.75)
+    }
+    if (t > 0.35) for (let i = 1; i < 10; i += 1) for (const y of [-3, -2]) b.dot(CHEST_X + i, y, mix(YELLOW, WHITE, 0.5 + 0.5 * Math.sin(t * 9 + i + y)))
+    return b.art(CHEST_OPEN, CHEST_X, -7)
+  }
+  const a = t - SHUT_S
+  for (let k = 0; k < 6 && a < 0.9; k += 1) {
+    const glint = (a * 1.6 + hash(k, 8)) % 1
+    b.star(middle + Math.cos(k * 1.05) * (8 + glint * 4), -1 - Math.abs(Math.sin(k * 1.05)) * (6 + glint * 4), YELLOW, glint > 0.3 && glint < 0.7)
+  }
+  // 金のときは、ふたの隙間から宝石があふれる
+  for (let k = 0; k < 12 && isRare; k += 1) {
+    const v = a - hash(k, 2) * 0.2
+    if (v > 0) b.dot(middle + (hash(k, 5) - 0.5) * 34 * v, -4 - 22 * v + 30 * v * v, k % 2 === 0 ? YELLOW : WHITE)
+  }
+  b.art(CHEST_SHUT, CHEST_X, a < 0.1 ? -2 : -3)
+}
+
+function drawUfo(b: Brush, t: number, isRare: boolean): void {
+  const high = Math.max(b.top, -15)
+  const away = 1 - easeOut(t / 0.6)
+  const go = clamp((t - LEAVE_S) / 0.7, 0, 1) ** 2
+  const x = CHEST_X - 2 + away * 26 + go * 30
+  const y = high - away * 6 - go * 16
+  const lift = clamp((t - 0.7) / 0.75, 0, 1)
+  // 金に塗り替えると窓と縁が同じ明るさになるので、窓だけ暗くする
+  b.art(UFO, x, y, c => (!isRare ? c : c === CYAN ? [60, 40, 20] : c === PINK ? WHITE : c))
+  if (lift < 1) b.art(CHEST_SHUT, CHEST_X, -3 + (high + 8) * lift * lift, c => mix(c, CYAN, lift * 0.45))
+  if (t >= 0.6 && t < LEAVE_S) {
+    for (let row = y + 6; row < 4; row += 1) {
+      const half = 3 + ((row - y - 6) / Math.max(1, -y - 2)) * 5
+      for (let dx = -Math.round(half); dx <= half; dx += 1) {
+        if (Math.abs(dx) >= half - 1) b.dot(CHEST_X + 5 + dx, row, TEAL)
+        else if (Math.round(row + t * 14) % 4 === 0) b.dot(CHEST_X + 5 + dx, row, dim(CYAN, 0.8))
+      }
+    }
+  }
+  if (go > 0 && go < 1) for (let i = 0; i < 14; i += 1) b.dot(x - 2 - i, y + 3 + Math.round(i * 0.5), dim(mix(CYAN, VIOLET, i / 14), 1 - i / 16))
+}
+
+function drawStack(b: Brush, t: number): void {
+  const [x, y] = [10, -4]
+  const glow = t < 2.8 ? 0 : clamp((t - 2.8) / 0.25, 0, 1) * 0.8
+  PIECES.forEach((piece, k) => {
+    const s = (t - k * 0.45) / 0.36
+    if (s < 0) return
+    const drop = Math.round((1 - Math.min(1, s)) * (4 + Math.min(8, -b.top / 2)))
+    for (const [c, r] of piece.at) {
+      if (t >= 3.05 && Math.abs(c - 2.5) < (t - 3.05) * 9) continue // そろったら、まん中から消える
+      for (const [i, j] of SQUARE) b.dot(x + c * 2 + i, y + (r - drop) * 2 + j, mix(i + j === 0 ? mix(piece.ink, WHITE, 0.45) : i + j === 2 ? dim(piece.ink, 0.6) : piece.ink, WHITE, glow))
+    }
+  })
+  for (let j = -4; j < 8; j += 1) for (const side of [-2, 13]) b.dot(x + side, y + j, STEEL)
+  for (let i = -2; i <= 13; i += 1) b.dot(x + i, y + 8, STEEL)
+}
+
+function drawWindow(b: Brush, t: number): void {
+  const [x, y, w, h] = [10, -7, 21, 11]
+  const isOn = t >= CLICK_S + 0.05
+  const near = 1 - easeOut(t / 0.45)
+  b.art(CURSOR, x + 12 + near * 9, y + 6 + near * 5 + (t >= CLICK_S && t < CLICK_S + 0.12 ? 1 : 0))
+  if (isOn) b.ring(x + 12, y + 6, 2 + (t - CLICK_S - 0.05) * 22, YELLOW)
+  for (let j = 0; j < h; j += 1) {
+    for (let i = 0; i < w; i += 1) {
+      const lamp = j === 0 ? [RED, YELLOW, GREEN][(i - 1) / 2] : undefined
+      const isFrame = j < 2 || i === 0 || i === w - 1 || j === h - 1
+      const isButton = i >= 7 && i <= 14 && j >= 5 && j <= 7
+      const isText = j === 3 && i >= 3 && i <= 17
+      b.dot(x + i, y + j, lamp ?? (isFrame ? STEEL : isButton ? (isOn ? GREEN : TEAL) : isText ? [70, 74, 110] : PANEL))
+    }
+  }
+}
+
+/** 光の強さは文字の濃さで付ける。色を暗くすると、16 段の丸め（hexOf）で赤や緑に濁る */
+function drawSpotlight(canvas: Canvas, b: Brush, t: number, p: Point, tone: (c: Rgb) => Rgb): void {
+  for (let k = 0; k < 4; k += 1) b.dot([-9, 9, -8, 8][k]!, [-5, -2, 0, -7][k]! + Math.round(Math.sin(t * 0.8 + k * 2) * 2), [255, 238, 153])
+  const floor = p.y + 2
+  for (let y = 0; y <= Math.min(floor, canvas.rows - 1); y += 1) {
+    const half = Math.round(3 + (y / Math.max(1, floor)) * 9)
+    for (let x = -half; x <= half; x += 1) {
+      const isEdge = half - Math.abs(x) < 2
+      canvas.put(p.x + x, y, y === floor ? '▓' : isEdge ? '░' : '▒', tone(y === floor ? [255, 221, 68] : [187, 153, 51]))
+      for (const j of [0, 1]) canvas.pixel(p.x + x, y * 2 + j, tone(isEdge ? [51, 51, 34] : [102, 85, 34])) // 体が半分だけ使うマスの、空いた側
+    }
+  }
+}
+
+function drawSprout(b: Brush, t: number): void {
+  const x = 12
+  if (t < 0.25) return b.star(x, -8 + (t / 0.25) * 10, YELLOW)
+  const grown = Math.min(4, Math.round((t - 0.25) * 16))
+  const fade = clamp((1.4 - t) / 0.3, 0, 1)
+  for (let j = 0; j < grown; j += 1) b.dot(x, 3 - j, dim(GREEN, fade))
+  if (grown >= 2) b.dot(x - 1, 2, dim(LEAF, fade))
+  if (grown >= 3) for (const d of [-2, -1, 1, 2]) b.dot(x + d, d % 2 === 0 ? -1 : 0, dim(GREEN, fade))
+  if (grown >= 4 && t < 1.2) b.star(x, -3, YELLOW)
+  for (let i = -2; i <= 2; i += 1) b.dot(x + i, 4, dim(SOIL, fade))
+}

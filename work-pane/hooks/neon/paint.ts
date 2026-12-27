@@ -6,9 +6,10 @@ import type { Painted, Run, View } from '../raster'
 import type { Scene, SceneNode } from '../scene'
 import { drawBurst, GAP_MS } from './burst'
 import { Canvas, sizeOf } from './canvas'
-import { clamp, dim, hash, hexOf, hsv, INK, mix } from './color'
+import { clamp, dim, gold, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
-import type { Hit, Shot } from './fx'
+import { finaleOf } from './fx'
+import type { Hit, Running, Shot } from './fx'
 import { gridAt, gridInks } from './grid'
 import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
@@ -144,8 +145,8 @@ function toneOf(n: SceneNode, isFailing: boolean): (c: Rgb) => Rgb {
 const EDGE_INK = { trunk: INK.violet, read: INK.cyan, write: INK.orange } as const
 const FAINT = 0.35
 
-/** isRunning は main がコマンドを実行中か（R204） */
-export type Look = { isSprite: boolean; isStill: boolean; isRunning?: boolean }
+/** running は main の実行中のツールが続けさせるアクション（R204） */
+export type Look = { isSprite: boolean; isStill: boolean; running?: Running | null }
 
 /** 図を描く。上限を超えるときは、方眼、火花と花火の順に省く（R183） */
 export function paintNeon(scene: Scene, columns: number, view: View, shot: Shot, look: Look): Painted {
@@ -179,7 +180,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   // ---- main の Clawd（R201〜R211） ----
   const main = scene.nodes.find(n => n.kind === 'main')
   const isInTurn = main?.beat !== undefined
-  const story = look.isStill || main === undefined ? ({ kind: isInTurn ? 'work' : 'sleep' } as const) : scenarioOf(shot, main.id, { isInTurn, isRunning: look.isRunning === true })
+  const story = look.isStill || main === undefined ? ({ kind: isInTurn ? 'work' : 'sleep' } as const) : scenarioOf(shot, main.id, { isInTurn, running: look.running ?? null })
   /** アクションの相手（触ったファイル・終わったエージェント）と、そこまでの道 */
   const hit = 'hit' in story ? story.hit : undefined
   const mate = hit === undefined ? undefined : story.kind === 'done' ? hit.who : fileId(hit)
@@ -246,7 +247,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   /** main が書くときは、力をためてから撃つ（R204） */
   const wait = (h: Hit) => (home !== undefined && h.kind === 'write' && h.who === main?.id ? CHARGE_S : 0)
   if (!look.isStill) {
-    if (home !== undefined && cut !== 'particles') drawHero(canvas, story, home, road, heroInk)
+    if (home !== undefined && cut !== 'particles') drawHero(canvas, story, home, road, hit?.isRare === true ? c => heroInk(gold(c)) : heroInk) // R245
     if (home !== undefined) drawAura(canvas, home, aura, ms, heroInk)
     drawBeams(canvas, scene, view, shot, paths, wait)
     drawStars(canvas, scene, view, paths, grows, sec, edgeInk)
@@ -348,7 +349,7 @@ function drawSparks(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>, 
     const isWrite = h.kind === 'write' || h.kind === 'peer-write'
     const target = isWrite ? at.get(fileId(h) ?? '') : undefined
     const p = target ?? at.get(h.who)
-    const a = since(h.start, shot.ms) - (target === undefined ? 0 : LAND_S + wait(h))
+    const a = since(h.start, shot.ms) - (target === undefined ? finaleOf(h.kind) : LAND_S + wait(h))
     if (p === undefined || a < 0) continue
     const count = h.level === 'large' ? 46 : 26
     for (let i = 0; i < count; i += 1) {
@@ -357,7 +358,7 @@ function drawSparks(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>, 
       const speed = 8 + hash(h.seq, i) * 24
       const x = Math.round(p.x + Math.cos(angle) * speed * a * 1.2)
       const y = Math.round(p.y + Math.sin(angle) * speed * a * 0.45 + a * a * 7)
-      const ink = h.level === 'failure' ? mix(INK.red, INK.yellow, hash(i, 2) * 0.5) : hsv(hash(i, 3), 0.75, 1)
+      const ink = h.level === 'failure' ? mix(INK.red, INK.yellow, hash(i, 2) * 0.5) : h.isRare === true ? gold(hsv(hash(i, 3), 0.75, 1)) : hsv(hash(i, 3), 0.75, 1)
       canvas.put(x, y, '✦◆*+·'[Math.min(4, Math.floor(a * 5 + hash(i, 5) * 2))]!, ink)
     }
   }

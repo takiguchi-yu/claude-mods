@@ -5,7 +5,8 @@ import { clawdArt } from './clawd'
 import type { Eyes, Feet } from './clawd'
 import { clamp, dim, hash, INK, mix } from './color'
 import type { Rgb } from './color'
-import type { Hit, Shot } from './fx'
+import type { Hit, Running, Shot } from './fx'
+import { drawGear, FOE_SHOT_S, LEAVE_S, SHOT_S, SHUT_S, STACK_S } from './gear'
 import { CHAR_EYE, CLAWD_EYE } from './sprites'
 
 type Point = { x: number; y: number }
@@ -27,35 +28,51 @@ export const PLAY_CYCLE_MS = 8000
 const ACTS = [
   ['turn', 1.6],
   ['task', 1.2],
+  ['push', 2.8],
+  ['commit', 2],
+  ['pass', 1.6],
   ['done', 1.2],
   ['send', 1],
   ['spawn', 1.5],
+  ['ask', 0.6],
+  ['test', 1.2],
+  ['build', 1.2],
   ['run', 1],
   ['write', 1.1],
   ['read', 1],
+  ['browse', 1.1],
+  ['plan', 1.4],
   ['look', 0.6],
 ] as const
 const PLAYS = ['eat', 'jump', 'shoot'] as const
 
 /** いま演じているもの。t は始まってからの秒 */
 export type Scenario =
-  | { kind: 'fail'; t: number; left: number }
+  | { kind: 'fail'; t: number; left: number; isTest: boolean }
   | { kind: (typeof ACTS)[number][0]; t: number; hit?: Hit }
   | { kind: (typeof PLAYS)[number]; t: number }
   | { kind: 'work' }
   | { kind: 'sleep' }
 
-/** main の様子。isInTurn はターンの間か、isRunning はコマンドの実行中か */
-export type Duty = { isInTurn: boolean; isRunning: boolean }
+/** main の様子。isInTurn はターンの間か、running は実行中のツールが続けさせるアクション */
+export type Duty = { isInTurn: boolean; running: Running | null }
 
 export function scenarioOf(shot: Shot, main: string, duty: Duty): Scenario {
   const fail = shot.fails.get(main)
-  if (fail !== undefined) return { kind: 'fail', t: (shot.ms - fail.from) / 1000, left: (fail.until - shot.ms) / 1000 }
-  for (const [kind, length] of ACTS) {
+  if (fail !== undefined) {
+    const isTest = shot.hits.findLast(h => h.kind === 'fail' && h.who === main)?.isTest === true
+    return { kind: 'fail', t: (shot.ms - fail.from) / 1000, left: (fail.until - shot.ms) / 1000, isTest }
+  }
+  for (const [kind, usual] of ACTS) {
     const hit = shot.hits.findLast(h => h.kind === kind && (kind === 'done' ? h.who !== main : h.who === main) && (kind !== 'send' || h.start === shot.hero.wokeAt))
+    const length = (hit?.holdMs ?? usual * 1000) / 1000
     const t = hit === undefined ? length : (shot.ms - hit.start) / 1000
     if (hit !== undefined && t < length) return { kind, t, hit }
-    if (kind === 'run' && duty.isInTurn && duty.isRunning) return { kind, t: shot.ms / 1000 + 1 }
+    if (kind === duty.running && duty.isInTurn) {
+      // R242: 始まりから数え、出来事で演じている間（上の行）と途切れさせない。途中から描き始めた図は、始まりを知らないので時計で動かす
+      const isKnown = kind !== 'run' && Number.isFinite(shot.hero.begunAt)
+      return { kind, t: isKnown ? (shot.ms - shot.hero.begunAt) / 1000 : shot.ms / 1000 + 1 }
+    }
   }
   if (!duty.isInTurn) return { kind: 'sleep' }
   const played = shot.hero.quietMs - QUIET_MS
@@ -104,6 +121,24 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
       return s.t < 0.5 ? pose('shut', { feet: 'stand', tone: asleep }) : pose('front', { feet: 'stand', hop: s.t < 0.8 ? 2 : 0 })
     case 'spawn':
       return pose('front', { feet: 'stand', hop: 1 })
+    case 'test': {
+      const foe = s.t % FOE_SHOT_S // 敵の弾が足元を通る間、跳んでよける
+      return pose('right', { feet: 'stand', hop: foe > 0.28 && foe < 0.98 ? 2 : 0, dx: s.t % SHOT_S < 0.1 ? -1 : 0 })
+    }
+    case 'pass':
+      return pose(s.t < 0.5 ? 'right' : 'front', { feet: 'stand', hop: Math.round(2 * Math.abs(Math.sin(s.t * 5))) })
+    case 'commit':
+      return pose(s.t < SHUT_S + 0.35 ? 'right' : 'front', { feet: 'stand', hop: s.t >= SHUT_S && s.t < SHUT_S + 0.3 ? 2 : 0 })
+    case 'push':
+      return pose(s.t < LEAVE_S + 0.5 ? 'right' : 'front', { feet: 'stand', hop: s.t >= LEAVE_S + 0.2 && s.t < LEAVE_S + 0.8 ? Math.round(2 * Math.abs(Math.sin((s.t - LEAVE_S) * 10))) : 0 })
+    case 'build':
+      return pose('right', { hop: s.t % STACK_S >= 3 ? (Math.floor(s.t * 6) % 2) * 2 : 0 })
+    case 'browse':
+      return pose('right', { feet: 'stand' })
+    case 'ask':
+      return pose(s.t % 2.6 > 2.42 ? 'shut' : 'front', { feet: 'stand', tone: c => mix(c, INK.yellow, 0.12) })
+    case 'plan':
+      return pose('right', { feet: 'stand', hop: s.t >= 0.25 && s.t < 0.4 ? 1 : 0 })
     case 'run':
       return pose('right', { feet: 'stand', hop: 2 }) // ロケットの進む向きを見る
     case 'write':
@@ -191,6 +226,7 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
   }
   switch (s.kind) {
     case 'fail':
+      if (s.isTest) drawGear(canvas, { kind: 'foe', t: s.t, isRare: false }, p, tone)
       if (s.t < RED_S) return
       for (let i = 0; i < 7; i += 1) {
         const rise = (s.t * 4 + hash(i, 4) * 3) % 3
@@ -282,6 +318,15 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
       if (t >= 1 && t < 1.4) ellipse({ x: p.x, y }, 1 + (t - 1) * 10, 8, 0, (x, at) => put(x, at, '*', INK.yellow))
       return
     }
+    case 'test':
+    case 'pass':
+    case 'commit':
+    case 'push':
+    case 'build':
+    case 'browse':
+    case 'ask':
+    case 'plan':
+      return drawGear(canvas, { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true }, p, tone)
     case 'work':
     case 'sleep':
   }

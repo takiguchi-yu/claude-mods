@@ -49,7 +49,10 @@ import { addTouch, assignSlots, drawList, isHumanAsk, MAX_MAP_AGENTS, touchOf, T
 import type { MapNode, Part } from './map'
 import { BEAT } from './beat'
 import { buildScene } from './scene'
-import { coverWith, installNeon, noteEnd, noteFx, noteStart, recentFx } from './neon/layer'
+import { callingOf, foremost } from './neon/fx'
+import type { Running } from './neon/fx'
+import { coverWith, installNeon, noteEnd, noteFx, noteStart, perform, recentFx } from './neon/layer'
+import { parseShow, SHOW_HELP, SHOWS } from './neon/show'
 import { litDigits, partsOf } from './neon/parts'
 import { place } from './neon/place'
 import { BAND_MIN_ROWS, BAND_SHARE, seatFromDock, seatOf } from './seat'
@@ -124,8 +127,12 @@ const peerCwd = new Map<string, string>()
 const peerAsking = new Set<string>()
 /** ノードごとの、直近のツールの呼び出しの時刻（R134）。鼓動の速さにだけ使うので、読み直しで消えてもよい */
 const callTimes = new Map<string, number[]>()
-/** main が実行中のツールの名前（R204・R207・R209）。同時に呼ばれた分だけ並ぶ */
-let mainTools: string[] = []
+/** main が実行中のツールが続けさせるもの（R204・R207・R209・R241）。同時に呼ばれた分だけ並ぶ */
+let mainCalls: (Running | 'other')[] = []
+/** グラフに Clawd を出しているか（R249）。clawd はドット絵、glyph は 1 文字の記号、hidden はほかの欄や表示。まだ描いていなければ null */
+let stageKind: 'clawd' | 'glyph' | 'hidden' | null = null
+/** 開いてから演じるまで（ms。R250）。描き始めたときの記録には反応しない（R180）ので、描き始めるのを待つ */
+const OPENING_MS = 1000
 /** サブセッションごとの、数えた tool_use の ID（R134）。ログを重ねて読み返すので、同じ呼び出しを 2 回数えない */
 const peerCalls = new Map<string, string[]>()
 /** 覚えておく ID の数。重ねて読み返す範囲より十分多ければよい */
@@ -160,7 +167,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     loadedAt = await $.clock.now()
     const started = await next(e)
-    await $.command.register({ name: COMMAND, description: '作業のいま（状況・タスク・エージェント・差分）のペインを開閉する' })
+    await $.command.register({ name: COMMAND, description: '作業のいま（状況・タスク・エージェント・差分）のペインを開閉する。名前を付けると、グラフの Clawd が演じる', argumentHint: `[${SHOWS.join('|')}] [gold]` })
     await learnSession($).catch(() => undefined) // 取れなくてもペインは開く（サブセッションが見えなくなるだけ）
     await show($) // R1: 置き場所は、最初の描画で端末の幅を見て決める
     return started
@@ -198,6 +205,20 @@ export const register: Register = (on, options) => {
 
   // R2
   on('command.run', { command: COMMAND }, async ($, e) => {
+    const act = parseShow(e.args)
+    if (act === 'unknown') return { text: SHOW_HELP } // R248
+    if (act !== null) {
+      if (!isNeon) return { text: excuseFor('hidden') }
+      if (!(await read($, isOpen))) {
+        await show($)
+        if (seatOf(e.presentation) === 'dock') moveTo($, 'dock')
+        $.clock.after(OPENING_MS, () => (stageKind === 'clawd' ? perform($, act) : $.ui.toast(excuseFor(stageKind)))) // R250
+        return { text: `${TITLE}を開いて、${act.kind} を演じます` }
+      }
+      if (stageKind !== 'clawd') return { text: excuseFor(stageKind) } // R249
+      perform($, act)
+      return { text: `Clawd が ${act.kind} を演じます` }
+    }
     if (await read($, isOpen)) {
       await $.ui.close({ id: PANE })
       await closed($)
@@ -220,16 +241,17 @@ export const register: Register = (on, options) => {
 
   on('tool.call', async ($, e, next) => {
     const who = e.agentId ?? MAIN
-    if (who === MAIN) mainTools = [...mainTools, e.tool]
     const input = e as unknown as Readonly<Record<string, unknown>>
+    const calling = callingOf(e.tool, input)
+    if (who === MAIN) mainCalls = [...mainCalls, calling]
     await update($, tools, all => ({ ...all, [who]: brief(e.tool, input) })) // R11
     await update($, nowOf, all => ({ ...all, [who]: { ...(all[who] ?? EMPTY_NOW), ...stepOf(e.tool, input) } })) // R125・R126
     count($, who, 'calls') // R46
     noteCall(who, await $.clock.now()) // R134
-    if (isNeon) noteStart($, who, e.tool)
+    if (isNeon) noteStart($, who, { tool: e.tool, input })
     const ran = await next(e).finally(() => {
-      const i = who === MAIN ? mainTools.indexOf(e.tool) : -1
-      if (i >= 0) mainTools = mainTools.filter((_, j) => j !== i)
+      const i = who === MAIN ? mainCalls.indexOf(calling) : -1
+      if (i >= 0) mainCalls = mainCalls.filter((_, j) => j !== i)
     })
     const failed = ran.deny !== undefined || ran.isError === true // R8
     const touched = failed ? null : touchOf(e.tool, input) // R63・R64
@@ -267,7 +289,7 @@ export const register: Register = (on, options) => {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
-      mainTools = []
+      mainCalls = []
       const at = await $.clock.now()
       await update($, turnAt, () => at) // R106・R111: main はターンの途中。動き出した時刻を覚える
     }
@@ -352,6 +374,9 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   const isBusy = (await read($, turnAt)) !== null
   /** ネオンの部品（R159）。オフの設定と、端末でない画面では null（R160・R193） */
   const glow = isNeon && e.surface === 'terminal' && 'Client' in ui ? partsOf(ui, width, isBusy, view.total === 0 ? 0 : view.done / view.total) : null
+  // R249: Clawd を出す描画なら、大きさが決まるところで書く（途中で hidden にすると、描いている間の /work が断られる）
+  const isStage = glow !== null && shownTab === 'agents' && shownView === 'map'
+  if (!isStage) stageKind = 'hidden'
   coverWith(isBand ? 0 : width)
   const costOf = (usd: number | null) => glow?.cost(usd) ?? <Text dimColor>{costText(usd)}</Text>
 
@@ -762,11 +787,12 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     const room = (e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows) - taken
     const placed = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand })
     spare = room - (placed ?? scene).rows
+    if (isStage) stageKind = placed === null ? 'glyph' : 'clawd'
     mapBody =
       glow === null ? (
         <Client key="graph" module="./graph.tsx" props={scene} />
       ) : (
-        <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: mainTools.includes('Bash') ? 'run' : mainTools.length > 0 ? 'other' : null, fx: await recentFx($) }} />
+        <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($) }} />
       )
   } else
     mapBody = (
@@ -872,6 +898,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
 
 /** R155: 帯が低くて欄が入らないときの 1 行。返事待ち・作業中のタスク・件数・費用 */
 async function drawLine($: EngineInterface, e: RenderInput<'AbovePrompt'>, bodyColumns: number) {
+  stageKind = 'hidden' // R249
   const { Box, Text } = $.ui.resolve(e)
   const view = taskView(await read($, tasks))
   const subs = await read($, peers)
@@ -905,6 +932,14 @@ async function drawLine($: EngineInterface, e: RenderInput<'AbovePrompt'>, bodyC
     </Box>
   )
 }
+
+/** /work <名前> で演じられない理由（R249） */
+const excuseFor = (kind: typeof stageKind): string =>
+  !isNeon
+    ? '設定 neon がオフなので演じられません'
+    : kind === 'glyph'
+      ? '幅か高さが足りず、Clawd を絵で出せないので演じられません'
+      : 'エージェントの欄のグラフを出しているときだけ演じられます（a でエージェントの欄、m でグラフ）'
 
 /** 出し始める。どこに描くかは、描画のフックか /work が決める */
 async function show($: EngineInterface) {
@@ -1004,6 +1039,7 @@ async function settle($: EngineInterface) {
 }
 
 async function closed($: EngineInterface) {
+  stageKind = null
   wantedSeat = null
   isPaneOpen = false
   await update($, isOpen, () => false)

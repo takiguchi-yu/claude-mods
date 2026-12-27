@@ -42,6 +42,12 @@ export function hexOf(c: Rgb): string {
   return `#${c.map(v => (Math.round(clamp(v, 0, 255) / 17) * 17).toString(16).padStart(2, '0')).join('')}`
 }
 
+/** 金色に塗り替える（R245）。明るさの差は広げる。狭い幅に寄せると、縁や窓が消えて別の物に見える */
+export function gold(c: Rgb): Rgb {
+  const k = clamp(((c[0] * 0.35 + c[1] * 0.45 + c[2] * 0.2) / 255 - 0.12) / 0.7, 0, 1)
+  return k < 0.55 ? mix([80, 40, 0], [255, 180, 20], (k / 0.55) ** 1.6) : mix([255, 180, 20], [255, 252, 225], (k - 0.55) / 0.45)
+}
+
 /** 進み具合の色の起点の色相（青） */
 const BLUE = 0.58
 

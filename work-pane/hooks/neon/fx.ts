@@ -5,7 +5,9 @@ import { GLOW_MS } from '../map'
 import { MAIN } from '../model'
 import { BURST_MS, GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
+import { LEAVE_S, SHUT_S } from './gear'
 import { PLAY_CYCLE_MS, QUIET_MS } from './hero'
+import { usesOf } from './shell'
 
 export type Level = 'small' | 'medium' | 'large' | 'failure'
 
@@ -13,12 +15,20 @@ export type Level = 'small' | 'medium' | 'large' | 'failure'
 export const LEVEL: Readonly<Record<FxKind, Level>> = {
   read: 'small',
   look: 'small',
+  browse: 'small',
+  ask: 'small',
+  plan: 'small',
   write: 'medium',
   run: 'medium',
+  test: 'medium',
+  build: 'medium',
+  pass: 'medium',
   'peer-read': 'medium',
   'peer-write': 'medium',
   send: 'medium',
   press: 'medium',
+  commit: 'large',
+  push: 'large',
   spawn: 'large',
   done: 'large',
   task: 'large',
@@ -40,15 +50,54 @@ export function push(log: FxLog, ev: Omit<Fx, 'seq'>): FxLog {
 /** 大の出来事で上げる花火の数（R177） */
 export const burstsFor = (kind: FxKind): number => (LEVEL[kind] !== 'large' ? 0 : kind === 'turn' ? 7 : 4)
 
-/** ツールの呼び出しが始まったときの出来事（R161）。無ければ null */
-export const startOf = (tool: string): FxKind | null => (tool === 'Bash' ? 'run' : tool === 'Agent' ? 'spawn' : null)
+/** 金色になる確率（R244） */
+export const RARE_RATE = 0.05
+/** この出来事を金色にするか。random は 0 以上 1 未満 */
+export const isRareAt = (kind: FxKind, random: number): boolean => LEVEL[kind] === 'large' && random < RARE_RATE
 
-/** ツールが成功したときの出来事（R161）。始めたときに出したものは null */
-export function endOf(tool: string, input: Readonly<Record<string, unknown>>, touch: 'read' | 'write' | null): FxKind | null {
-  if (startOf(tool) !== null) return null
-  if (tool === 'TaskUpdate' && input['status'] === 'completed') return 'task'
-  return touch ?? 'look'
+/** 火花と花火を出すまでの遅れ（秒。R246） */
+export const finaleOf = (kind: FxKind): number => (kind === 'commit' ? SHUT_S : kind === 'push' ? LEAVE_S : 0)
+
+type Input = Readonly<Record<string, unknown>>
+const commandOf = (input: Input): string => (typeof input['command'] === 'string' ? input['command'] : '')
+/** playwright と claude-in-chrome のツール。プラグインが持つサーバーは、名前の前にプラグイン名が付く */
+const BROWSER = /^mcp__(?:plugin_.+_)?(?:playwright|claude-in-chrome)__/
+
+/** ツールの呼び出しが始まったときの出来事（R161・R238）。無ければ null */
+export function startOf(tool: string, input: Input): FxKind | null {
+  if (tool === 'Agent') return 'spawn'
+  if (tool === 'AskUserQuestion') return 'ask'
+  if (tool !== 'Bash') return null
+  const uses = usesOf(commandOf(input))
+  return uses.has('test') ? 'test' : uses.has('build') ? 'build' : 'run'
 }
+
+/** ツールが成功したときの出来事（R161・R239）。始めたときに出して、結果で言うことが無いものは null */
+export function endOf(tool: string, input: Input, touch: 'read' | 'write' | null): FxKind | null {
+  if (tool === 'Bash') {
+    const uses = usesOf(commandOf(input))
+    return uses.has('push') ? 'push' : uses.has('commit') ? 'commit' : uses.has('test') ? 'pass' : null
+  }
+  if (startOf(tool, input) !== null) return null
+  if (tool === 'TaskUpdate' && input['status'] === 'completed') return 'task'
+  if (tool === 'TaskCreate') return 'plan'
+  return touch ?? (BROWSER.test(tool) ? 'browse' : 'look')
+}
+
+/** Bash がバックグラウンドに回ったか（R240）。時間切れで回ったものは、頼んでいなくても結果に ID が付く */
+export const isDetached = (input: Input, result: unknown): boolean =>
+  input['run_in_background'] === true || (typeof result === 'object' && result !== null && 'backgroundTaskId' in result && result.backgroundTaskId !== undefined)
+
+/** 実行中ずっと続けるアクション。順位の高い順（R204・R241） */
+export const RUNNING = ['ask', 'test', 'build', 'run'] as const
+export type Running = (typeof RUNNING)[number]
+/** 実行中のツール 1 つが続けさせるもの。続けるアクションが無ければ other */
+export const callingOf = (tool: string, input: Input): Running | 'other' => {
+  const kind = startOf(tool, input)
+  return RUNNING.find(k => k === kind) ?? 'other'
+}
+/** 同時に動いているものから、演じる 1 つ（R241） */
+export const foremost = (calls: readonly (Running | 'other')[]): Running | 'other' | null => RUNNING.find(k => calls.includes(k)) ?? (calls.length > 0 ? 'other' : null)
 
 /** 揺れの長さと、次に揺らすまでの間（R176・R181） */
 const SHAKE_MS = 200
@@ -57,17 +106,20 @@ const SHAKE_GAP_MS = 500
 export const FAIL_MS = 1300
 /** 1 つの出来事に反応している長さ。いちばん長いもの（main が書いたときの火花。ため 0.2 + 遅れ 0.45 + 1.1 秒）に合わせる */
 const HIT_MS = 1800
+/** 出来事に反応している長さ。長いアクションと、/work で演じさせたもの（R247）は、終わるまで残す */
+const lifeOf = (h: Fx): number => Math.max(HIT_MS, h.kind === 'push' ? 2800 : h.kind === 'commit' ? 2000 : 0, h.holdMs ?? 0)
 
 export type Hit = Fx & { level: Level; start: number }
 
 /** ツールの呼び出しとして数える出来事（R206） */
-const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'write', 'run', 'spawn', 'task'])
+const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'browse', 'write', 'run', 'test', 'build', 'ask', 'plan', 'spawn', 'task'])
 
 /**
  * main の Clawd の時計（R204〜R210）。combo は続いた呼び出しの回数、quietMs はターンの間にツールを使っていない長さ、
- * plays はこれまでに遊んだ数（次の遊びの順番）、wokeAt はターンの外から依頼を受けた時計
+ * plays はこれまでに遊んだ数（次の遊びの順番）、wokeAt はターンの外から依頼を受けた時計、
+ * begunAt は続けるアクション（R242）が始まった時計
  */
-export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number }
+export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number }
 
 /** ある時点の演出（R175〜R181）。時計はどれも ms */
 export type Shot = {
@@ -86,7 +138,7 @@ export type Shot = {
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY } }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY } }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -105,6 +157,7 @@ export class Stage {
   private quietFrom = 0
   private plays = 0
   private wokeAt = Number.NEGATIVE_INFINITY
+  private begunAt = Number.NEGATIVE_INFINITY
 
   /** 記録のうち、まだ見ていないものを時計 ms で始める。初めて受け取った記録には反応しない（R180） */
   absorb(list: readonly Fx[], ms: number): void {
@@ -134,12 +187,13 @@ export class Stage {
     }
     if (level !== 'small' && ms - this.shakeAt >= SHAKE_GAP_MS) this.shakeAt = ms
     const count = burstsFor(ev.kind)
-    if (count > 0) this.bursts = launch(this.bursts, ev.seq, count, ms)
+    if (count > 0) this.bursts = launch(this.bursts, ev.seq, count, ms, { delay: finaleOf(ev.kind) * 1000, isRare: ev.isRare === true })
   }
 
   private beginMain(kind: FxKind, ms: number): void {
     if (kind === 'fail') this.combo = 0
     if (kind === 'send' && !this.isBusy) this.wokeAt = ms
+    if (kind === 'ask' || kind === 'test' || kind === 'build') this.begunAt = ms
     if (!CALLS.has(kind)) return
     this.combo = this.comboAt(ms) + 1
     this.touch(ms)
@@ -168,7 +222,7 @@ export class Stage {
     this.isBusy = isBusy
     if (isBusy) this.flow += ms - this.last
     this.last = ms
-    this.hits = this.hits.filter(h => ms - h.start < HIT_MS)
+    this.hits = this.hits.filter(h => ms - h.start < lifeOf(h))
     this.bursts = this.bursts.filter(b => ms - b.at < BURST_MS)
     for (const [who, f] of this.fails) if (ms >= f.until) this.fails.delete(who)
     for (const [who, at] of this.whites) if (ms - at > GLOW_MS) this.whites.delete(who)
@@ -182,6 +236,6 @@ export class Stage {
   at(ms: number): Shot {
     const age = ms - this.shakeAt
     const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt } }
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt } }
   }
 }

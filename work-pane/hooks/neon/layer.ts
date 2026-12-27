@@ -9,9 +9,11 @@ import { MAIN } from '../model'
 import { encode, paintSky } from './backdrop'
 import { launch } from './burst'
 import type { Burst } from './burst'
-import { burstsFor, endOf, push, startOf } from './fx'
+import { burstsFor, endOf, finaleOf, isDetached, isRareAt, push, startOf } from './fx'
 import type { FxLog } from './fx'
+import { STACK_S } from './gear'
 import { COLUMN_MS } from './grid'
+import type { Show } from './show'
 
 /** 背景の Raster の key */
 const SKY = 'sky'
@@ -20,7 +22,7 @@ const PACE = { burst: 66, busy: COLUMN_MS, denied: 1000 } as const
 /** 時計がこれより長く止まっていたら、終わったものとみなして始め直す */
 const STALL_MS = 3000
 
-const fx = atom({ plugin: 'work-pane', key: 'fx' } as const, { seq: 0, list: [] } as FxLog, { shape: 'fx-1' })
+const fx = atom({ plugin: 'work-pane', key: 'fx' } as const, { seq: 0, list: [] } as FxLog, { shape: 'fx-2' })
 // register.tsx が書く値。ここでは読むだけだが、エンジンは読む値の宣言が同じファイルにあることを求めるので、
 // 同じ宣言をここにも置く（shape を上げるときは両方を上げる）
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
@@ -40,13 +42,13 @@ let loop = 0
 let paneColumns = 0
 
 /** 出来事を記録する（R161）。呼び出し元を待たせず、失敗しても投げない（R162） */
-export function noteFx($: EngineInterface, kind: FxKind, who: string, file?: string): void {
-  void record($, { kind, who, ...(file === undefined ? {} : { file }) }).catch(() => undefined)
+export function noteFx($: EngineInterface, kind: FxKind, who: string, file?: string, more: Pick<Fx, 'isRare' | 'isTest' | 'holdMs'> = {}): void {
+  void record($, { isRare: isRareAt(kind, Math.random()), kind, who, ...(file === undefined ? {} : { file }), ...more }).catch(() => undefined)
 }
 
 /** ツールの呼び出しが始まった（R161） */
-export function noteStart($: EngineInterface, who: string, tool: string): void {
-  const kind = startOf(tool)
+export function noteStart($: EngineInterface, who: string, call: { tool: string; input: Readonly<Record<string, unknown>> }): void {
+  const kind = startOf(call.tool, call.input)
   if (kind !== null) noteFx($, kind, who)
 }
 
@@ -55,12 +57,24 @@ export function noteEnd(
   $: EngineInterface,
   who: string,
   call: { tool: string; input: Readonly<Record<string, unknown>> },
-  ran: { deny?: unknown; isError?: boolean },
+  ran: { deny?: unknown; isError?: boolean; result?: unknown },
   touched: { path: string; kind: 'read' | 'write' } | null,
 ): void {
   if (ran.deny !== undefined) return
-  const kind = ran.isError === true ? 'fail' : endOf(call.tool, call.input, touched?.kind ?? null)
+  if (ran.isError === true) return noteFx($, 'fail', who, touched?.path, startOf(call.tool, call.input) === 'test' ? { isTest: true } : {}) // R243
+  if (call.tool === 'Bash' && isDetached(call.input, ran.result)) return // R240
+  const kind = endOf(call.tool, call.input, touched?.kind ?? null)
   if (kind !== null) noteFx($, kind, who, touched?.path)
+}
+
+/** 実行中ずっと続けるアクションを、/work で演じさせる長さ（ms） */
+const HOLD_MS: Partial<Record<Show['kind'], number>> = { test: 3600, build: STACK_S * 1000, ask: 4000 }
+
+/** 頼まれたアクションを 1 回演じさせる（R247）。done はサブエージェントの出来事なので、図に居ない id で起こす */
+export function perform($: EngineInterface, show: Show): void {
+  const holdMs = HOLD_MS[show.kind]
+  noteFx($, show.kind, show.kind === 'done' ? 'show' : MAIN, undefined, { isRare: show.isRare, ...(holdMs === undefined ? {} : { holdMs }) })
+  if (show.kind === 'test') $.clock.after(holdMs ?? 0, () => noteFx($, 'pass', MAIN))
 }
 
 async function record($: EngineInterface, ev: Omit<Fx, 'seq' | 'at'>): Promise<void> {
@@ -69,7 +83,7 @@ async function record($: EngineInterface, ev: Omit<Fx, 'seq' | 'at'>): Promise<v
   const log = await update($, fx, prev => push(prev, { ...ev, at }))
   const count = burstsFor(ev.kind)
   if (count === 0 || stand === null) return
-  bursts = launch(bursts, log.seq, count, ms)
+  bursts = launch(bursts, log.seq, count, ms, { delay: finaleOf(ev.kind) * 1000, isRare: ev.isRare === true })
   await wake($) // ターンの外では時計が止まっている（R200）
 }
 

@@ -38,7 +38,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 
 - `session.start`: `/work` を登録し、このセッションの ID を覚えて、出し始める（場所は最初の描画で決める）
 - `session.load`: 会話の入れ替わり（`/clear`・`/resume`・`/branch` など）。エンジンが `$.state` を初期値に戻すので、出している場所・選んだ欄・サブセッションなどを前に読んでおき、後で書き戻す（`holdOver`）。セッションの ID も覚え直す
-- `command.run`: `/work` を受けて、ペインを閉じる・開く
+- `command.run`: `/work` を受けて、ペインを閉じる・開く。名前が付いていれば Clawd に演じさせる（`neon/show.ts`・`neon/layer.ts` の `perform`）
 - `ui.close`: 人がペインを閉じたら、取りに行く読み取りを止める
 - `ui.render`: 右のペイン（`Pane`）か入力欄の上の帯（`AbovePrompt`）に「作業のいま」を描き、端末の幅が境目をまたいだら席を移す（判定は `hooks/seat.ts`）。描画の処理中は `$.state` に書けないので、移すのは `$.clock.after` で描画の後にする
 - `tool.call`: 直近のツールと呼び出し数を数え（インスペクタの一文に使うツールと引数も覚える）、TaskCreate・TaskUpdate でタスクを、Read・Edit・Write・NotebookEdit・Grep で触ったファイルを記録する。Edit・Write・NotebookEdit・Bash のあとは差分を取り直す
@@ -63,6 +63,9 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 | `fx.ts` | 出来事の段階（小・中・大・失敗）と、演出の時計 `Stage`。明滅の間隔もここで抑える |
 | `graph.tsx`・`paint.ts`・`place.ts`・`sprites.ts` | ネオンのグラフ。`place.ts` が `scene.ts` の場面をドット絵の並びに置き直し、`paint.ts` が塗る |
 | `clawd.ts`・`hero.ts` | main の Clawd。`clawd.ts` が目・口・足の位置から絵を作り、`hero.ts` が出来事と時計からアクションを選んで、姿とまわりに描くものを決める。続いた呼び出しの回数と、静かだった時間は `fx.ts` の `Stage` が数える |
+| `gear.ts` | テスト・commit・push などの小道具（虫・宝箱・UFO・ブロック・窓・スポットライト・芽）の絵 |
+| `shell.ts` | Bash のコマンドの文字列から、テスト・ビルド・commit・push を見分ける |
+| `show.ts` | `/work <名前> [gold]` の引数を読む |
 | `burst.ts`・`grid.ts`・`backdrop.ts` | 花火・方眼・会話の余白の背景 |
 | `parts.tsx` と `edge.tsx`・`cost.tsx`・`bar.tsx` | 欄の枠・見出し・費用・進捗バー |
 | `canvas.ts`・`color.ts`・`tween.ts` | 図の面、色の計算（`tint` がタスクの進み具合を色にする）、費用とバーを新しい値まで動かす時計 |

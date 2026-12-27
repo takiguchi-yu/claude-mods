@@ -13,7 +13,7 @@ import type { Eyes } from '../hooks/neon/clawd'
 import { dim, hexOf } from '../hooks/neon/color'
 import type { Rgb } from '../hooks/neon/color'
 import { Stage } from '../hooks/neon/fx'
-import type { Shot } from '../hooks/neon/fx'
+import type { Running, Shot } from '../hooks/neon/fx'
 import { AURA_INK, auraOf, poseOf, scenarioOf } from '../hooks/neon/hero'
 import { legendOf, MAX_CHARS, paintNeon } from '../hooks/neon/paint'
 import { place } from '../hooks/neon/place'
@@ -41,7 +41,7 @@ const VIEW: View = { focus: null, frame: 0, flashes: {}, beats: {}, grows: {}, g
 const draw = (scene: Scene, shot: Shot, isStill = false) => paintNeon(scene, WIDTH, VIEW, shot, { isSprite: true, isStill })
 const textOf = (p: Painted) => p.rows.map(r => r.map(x => x.text).join('')).join('\n')
 
-type Ev = { kind: FxKind; who?: string; file?: string }
+type Ev = { kind: FxKind; who?: string; file?: string; isRare?: boolean; isTest?: boolean; holdMs?: number }
 /** 時計を 50 ms ずつ進めながら出来事を起こす、グラフの演出の時計 */
 class Play {
   readonly stage = new Stage()
@@ -63,8 +63,8 @@ class Play {
   get shot(): Shot {
     return this.stage.at(this.ms)
   }
-  story(isRunning = false) {
-    return scenarioOf(this.shot, 'main', { isInTurn: this.isBusy, isRunning })
+  story(running: Running | null = null) {
+    return scenarioOf(this.shot, 'main', { isInTurn: this.isBusy, running })
   }
 }
 /** main の中心から dx 桁・dy ドットの色を引く関数。何も描いていなければ undefined */
@@ -181,10 +181,10 @@ describe('main の Clawd', () => {
     expect(new Play(false).fire({ kind: 'send' }).wait(300).story().kind).toBe('send')
     expect(new Play(true).fire({ kind: 'send' }).wait(300).story().kind).toBe('work')
     const long = new Play().fire({ kind: 'run' }).wait(60_000, true)
-    expect(long.story(true).kind).toBe('run')
+    expect(long.story('run').kind).toBe('run')
     // 相手がどちら側にいても、ロケットの進む右を見る
-    for (const side of [-1, 0, 1] as const) expect(poseOf(long.story(true), side, 'stand').art).toEqual(clawdArt({ eyes: 'right', isMouthOpen: false, feet: 'stand' }))
-    expect(long.story(false).kind).toBe('work')
+    for (const side of [-1, 0, 1] as const) expect(poseOf(long.story('run'), side, 'stand').art).toEqual(clawdArt({ eyes: 'right', isMouthOpen: false, feet: 'stand' }))
+    expect(long.story().kind).toBe('work')
   })
 
   test('R205: 重なったら順位の高いものを、同じ順位なら新しいものを演じる。ボタンでは何もしない', () => {
@@ -237,7 +237,7 @@ describe('main の Clawd', () => {
     const legs = [-4, -2, 2, 4]
     for (let ms = 1000; ms < 3000; ms += 100) {
       for (const n of [0, 30]) {
-        const ride = paintNeon(scene, WIDTH, VIEW, new Play().fire(...calls(n), { kind: 'run' }).wait(ms, true).shot, { isSprite: true, isStill: false, isRunning: true })
+        const ride = paintNeon(scene, WIDTH, VIEW, new Play().fire(...calls(n), { kind: 'run' }).wait(ms, true).shot, { isSprite: true, isStill: false, running: 'run' })
         const at = pixelsOf(ride, main)
         // 足は体と同じ色で 2 ドットだけ。その下は、体と似ない白と灰の胴。先は右、炎は左の後ろ
         for (const x of legs) expect([0, 1].map(y => at(x, y))).toEqual([at(0, -6), at(0, -6)])
@@ -349,7 +349,7 @@ describe('浮く絵の上の余白', () => {
     return [-4, -3, -2, -1, 0, 1, 2, 3, 4].every(x => at(x, -4 - hop) === hexOf(BODY))
   }
   /** 実行し続けて、始まりの白い光が消えたところ */
-  const riding = (scene: Scene) => paintNeon(scene, WIDTH, VIEW, new Play().fire({ kind: 'run' }).wait(2500, true).shot, { isSprite: true, isStill: false, isRunning: true })
+  const riding = (scene: Scene) => paintNeon(scene, WIDTH, VIEW, new Play().fire({ kind: 'run' }).wait(2500, true).shot, { isSprite: true, isStill: false, running: 'run' })
 
   test('R231: 帯の図は、いちばん上の絵の上に 1 行を空け、ロケットで浮いた main の頭が切れない', () => {
     const alone = build(true, [], 40, false)

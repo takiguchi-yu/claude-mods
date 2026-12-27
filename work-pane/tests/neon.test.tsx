@@ -841,3 +841,109 @@ describe('枠・数値・背景', () => {
     await close()
   })
 })
+
+describe('用途ごとの出来事と /work <名前>', () => {
+  const fxOf = async (ui: Ui) => (await sceneIn(ui)).fx
+  const say = ($: Engine, args: string) => $.command.run({ ...WORK, args } as never) as unknown as Promise<{ text: string }>
+
+  test('R238〜R240・R243: コマンドの用途ごとに、始めたときと成功したときの出来事を記録する', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const answer = tools(on)
+    await start($)
+    const ui = await openPane($)
+    const kinds = async (command: string, ran: Record<string, unknown>, more = {}) => {
+      const from = (await fxOf(ui)).at(-1)?.seq ?? 0
+      answer.ran = ran
+      await $.tool.call({ tool: 'Bash', command, ...more })
+      await clock.settle()
+      return (await fxOf(ui)).filter(f => f.seq > from).map(f => (f.isTest === true ? `${f.kind}:test` : f.kind))
+    }
+    const ok = { result: { stdout: '' } }
+    expect(await kinds('npm test', ok)).toEqual(['test', 'pass'])
+    expect(await kinds('npm test && git commit -m x && git push', ok)).toEqual(['test', 'push'])
+    expect(await kinds('npm ci', ok)).toEqual(['build'])
+    expect(await kinds('npm test', { ...ok, isError: true })).toEqual(['test', 'fail:test'])
+    expect(await kinds('git push', { ...ok, isError: true })).toEqual(['run', 'fail'])
+    expect(await kinds('git push', { deny: 'no' })).toEqual(['run'])
+    expect(await kinds('npm test', ok, { run_in_background: true })).toEqual(['test'])
+    expect(await kinds('npm test', { result: { backgroundTaskId: 'b1' } })).toEqual(['test'])
+    await ui.unmount()
+  })
+
+  test('R247・R251: /work push gold で金色の push を起こし、引数が無ければ開閉する', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openPane($)
+    expect((await say($, 'push gold')).text).toContain('push')
+    await clock.settle()
+    expect((await fxOf(ui)).map(f => [f.kind, f.isRare])).toEqual([['push', true]])
+    await say($, 'test')
+    await clock.settle()
+    await clock.advance(3600)
+    await clock.settle()
+    expect((await fxOf(ui)).map(f => f.kind)).toEqual(['push', 'test', 'pass'])
+    expect(world.closed).toBe(0)
+    expect((await say($, '')).text).toContain('閉じました')
+    await ui.unmount()
+  })
+
+  test('R248: 知らない名前では、開閉せずに一覧を返す', async ($, on) => {
+    const world = engine(on)
+    mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openPane($)
+    expect((await say($, 'psuh')).text).toContain('commit, push')
+    expect(world.closed).toBe(0)
+    await ui.unmount()
+  })
+
+  test('R249: グラフに Clawd が出ていなければ、演じずに理由を返す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    const small = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await say($, 'push')).text).toContain('幅か高さが足りず')
+    expect(await fxOf(small)).toEqual([])
+    await small.unmount()
+    const ui = await openPane($)
+    await ui.press({ key: 'tab:tasks' })
+    await clock.settle()
+    expect((await say($, 'push')).text).toContain('グラフを出しているときだけ')
+    await ui.unmount()
+  })
+
+  test('R249: 設定 neon がオフなら、開閉もせずに理由を返す', { options: { neon: false } }, async ($, on) => {
+    const world = engine(on)
+    mock.clock(on, { now: T0 })
+    await start($)
+    expect((await say($, 'push')).text).toContain('neon')
+    expect(world.closed).toBe(0)
+  })
+
+  test('R250: 閉じていれば開き、1 秒後に演じる。Clawd が出ていなければトーストで知らせる', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const toasts: string[] = []
+    on('ui.toast', (_, e) => {
+      toasts.push(JSON.stringify(e))
+      return { value: undefined } as never
+    })
+    await start($)
+    await say($, '')
+    await say($, 'commit')
+    const ui = await openPane($)
+    await clock.settle()
+    expect(await fxOf(ui)).toEqual([])
+    await clock.advance(1000)
+    await clock.settle()
+    expect((await fxOf(ui)).map(f => f.kind)).toEqual(['commit'])
+    await ui.unmount()
+    await say($, '')
+    await say($, 'commit')
+    await clock.advance(1000)
+    await clock.settle()
+    expect(toasts.length).toBe(1)
+  })
+})

@@ -7,10 +7,11 @@ import type { Skin, State } from '../graph'
 import type { Scene } from '../scene'
 import { NIGHT } from './color'
 import { Stage, STILL_SHOT } from './fx'
+import type { Running } from './fx'
 import { legendOf, paintNeon } from './paint'
 
-/** isSprite はドット絵で描くか（R168）、isBusy は main のターンの間か、calling は main が実行中のツール（run はコマンド。無ければ null）、fx は直近の出来事（R161） */
-export type NeonScene = Scene & { isSprite: boolean; isBusy: boolean; calling: 'run' | 'other' | null; fx: readonly Fx[] }
+/** isSprite はドット絵で描くか（R168）、isBusy は main のターンの間か、calling は main の実行中のツール（続けるアクションの無いものは other、動いていなければ null）、fx は直近の出来事（R161） */
+export type NeonScene = Scene & { isSprite: boolean; isBusy: boolean; calling: Running | 'other' | null; fx: readonly Fx[] }
 
 /** ターンの間に描き直す間隔（ms）。✦ が 1 マス進む時間に合わせる。間を空けると ✦ が 2 マスずつ飛ぶ */
 const FLOW_MS = 100
@@ -30,7 +31,7 @@ const neon: Skin<NeonScene> = {
     const stage = stageOf(surface)
     if (view.isMotionReduced) stage.skip(scene.fx) // R182
     else stage.absorb(scene.fx, ms)
-    return paintNeon(scene, columns, view, view.isMotionReduced ? STILL_SHOT : stage.at(ms), { isSprite: scene.isSprite, isStill: view.isMotionReduced, isRunning: scene.calling === 'run' })
+    return paintNeon(scene, columns, view, view.isMotionReduced ? STILL_SHOT : stage.at(ms), { isSprite: scene.isSprite, isStill: view.isMotionReduced, running: scene.calling === 'other' ? null : scene.calling })
   },
   legend: (columns, isMotionReduced, scene) => legendOf(columns, { isSprite: scene.isSprite, isStill: isMotionReduced }),
   tick: (scene, ms, surface) => {
