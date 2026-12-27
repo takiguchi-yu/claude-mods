@@ -190,6 +190,31 @@ describe('用途ごとのアクション', () => {
     expect(inksOf(draw(new Play().fire({ kind: 'ask' }).wait(300))).has(lit)).toBe(true)
   })
 
+  test('R255: 飛び去る UFO は、図の幅に関わらず止まらずに進み、0.7 秒で図の外へ出る', () => {
+    for (const width of [85, 140]) {
+      const wide = place(buildScene(MAIN_NODE, [], width, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
+      /** UFO の本体の、いちばん左の桁。見えなければ null */
+      const leftAt = (ms: number): number | null => {
+        const painted = paintNeon(wide, width, VIEW, new Play().fire({ kind: 'push' }).wait(ms).shot, { isSprite: true, isStill: false })
+        const lefts = painted.rows.flatMap(runs => {
+          let x = 0
+          return runs.flatMap(r => {
+            const at = x
+            x += cellsOf(r.text)
+            return [r.color, r.bg].includes(hexOf([170, 90, 255])) ? [at] : []
+          })
+        })
+        return lefts.length === 0 ? null : Math.min(...lefts)
+      }
+      const flight = [1700, 1800, 1900, 2000, 2050].map(leftAt)
+      expect(flight.every((x, i) => x !== null && (i === 0 || x > flight[i - 1]!))).toBe(true)
+      // 図の途中では消えず、右端の近くまで見えている
+      const seen = [2050, 2100, 2150, 2200].map(leftAt).filter(x => x !== null)
+      expect(Math.max(...seen)).toBeGreaterThan(width - 16)
+      for (let ms = 2200; ms < 2800; ms += 100) expect([width, ms, leftAt(ms)]).toEqual([width, ms, null])
+    }
+  })
+
   test('R241: 同時に動いているツールからは、質問・テスト・ビルド・ほかのコマンドの順で選ぶ', () => {
     expect(foremost([])).toBeNull()
     expect(foremost(['other'])).toBe('other')

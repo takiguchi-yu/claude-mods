@@ -11,8 +11,9 @@ export type Gear = { kind: GearKind; t: number; isRare: boolean }
 
 type Point = { x: number; y: number }
 type Brush = {
-  /** 面の上端（中心からのドット） */
+  /** 面の上端と右端（中心からのドット） */
   top: number
+  right: number
   dot: (x: number, y: number, c: Rgb) => void
   art: (lines: readonly string[], x: number, y: number, tone?: (c: Rgb) => Rgb) => void
   ring: (x: number, y: number, r: number, c: Rgb) => void
@@ -60,6 +61,10 @@ export const FOE_SHOT_S = 1.2
 /** 宝箱のふたが閉まる時と、UFO が飛び去る時（秒）。火花と花火もここで出す（R246） */
 export const SHUT_S = 0.95
 export const LEAVE_S = 1.5
+/** UFO が飛び去り始めてから、面の外へ出切るまで（秒。R255） */
+const AWAY_S = 0.7
+/** UFO の後ろに付く光の長さ */
+const TRAIL = 14
 /** ブロックを 1 回積み切って消すまで（秒） */
 export const STACK_S = 3.6
 /** 窓のボタンを押す時（秒） */
@@ -73,6 +78,7 @@ function brushOn(canvas: Canvas, p: Point, tone: (c: Rgb) => Rgb): Brush {
   const dot: Brush['dot'] = (x, y, c) => canvas.pixel(p.x + Math.round(x), p.y * 2 + Math.round(y), tone(c))
   return {
     top: -p.y * 2,
+    right: canvas.columns - p.x,
     dot,
     art: (lines, x, y, paint = c => c) =>
       lines.forEach((line, j) =>
@@ -175,8 +181,11 @@ function drawChest(b: Brush, t: number, isRare: boolean): void {
 function drawUfo(b: Brush, t: number, isRare: boolean): void {
   const high = Math.max(b.top, -15)
   const away = 1 - easeOut(t / 0.6)
-  const go = clamp((t - LEAVE_S) / 0.7, 0, 1) ** 2
-  const x = CHEST_X - 2 + away * 26 + go * 30
+  const go = clamp((t - LEAVE_S) / AWAY_S, 0, 1) ** 2
+  if (go === 1) return
+  const from = CHEST_X - 2
+  // R255: 決まった距離で止めると、広い面では端に残って固まって見える。後ろの光まで右端を抜ける所を目指す
+  const x = from + away * 26 + go * (b.right + TRAIL + 2 - from)
   const y = high - away * 6 - go * 16
   const lift = clamp((t - 0.7) / 0.75, 0, 1)
   // 金に塗り替えると窓と縁が同じ明るさになるので、窓だけ暗くする
@@ -191,7 +200,7 @@ function drawUfo(b: Brush, t: number, isRare: boolean): void {
       }
     }
   }
-  if (go > 0 && go < 1) for (let i = 0; i < 14; i += 1) b.dot(x - 2 - i, y + 3 + Math.round(i * 0.5), dim(mix(CYAN, VIOLET, i / 14), 1 - i / 16))
+  if (go > 0) for (let i = 0; i < TRAIL; i += 1) b.dot(x - 2 - i, y + 3 + Math.round(i * 0.5), dim(mix(CYAN, VIOLET, i / TRAIL), 1 - i / (TRAIL + 2)))
 }
 
 function drawStack(b: Brush, t: number): void {
