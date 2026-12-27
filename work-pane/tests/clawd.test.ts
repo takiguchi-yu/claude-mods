@@ -359,7 +359,7 @@ describe('浮く絵の上の余白', () => {
     expect(textOf(riding(alone)).split('\n')[5]).toContain('main')
     for (const n of [1, 2, 3, 4, 5, 6]) {
       const scene = build(true, others(n), 40, false)
-      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, 18, 'agent', 3])
+      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, n === 1 ? 12 : 18, 'agent', 3])
     }
   })
 
@@ -381,10 +381,29 @@ describe('浮く絵の上の余白', () => {
     expect([low.rows, topOf(low).row]).toEqual([5, 2])
     expect(headAt(riding(low), topOf(low), 0)).toBe(true)
     expect(build(true, [], 4, false)).toBeNull()
-    expect(build(true, others(1), 17, false).rows).toBe(17)
-    expect(build(true, others(1), 16, false)).toBeNull()
+    expect(build(true, others(1), 11, false).rows).toBe(11)
+    expect(build(true, others(1), 10, false)).toBeNull()
+    expect(build(true, others(2), 17, false).rows).toBe(17)
+    expect(build(true, others(2), 16, false)).toBeNull()
     // 右のペインでも、使える行数がちょうどなら同じ
     expect(build(true, [], 5, true).rows).toBe(5)
+  })
+
+  test('R235: 帯では、エージェントのいない側の行を取らない。上と下にいれば main を中央に置く', () => {
+    const rowOf = (scene: Scene, id: string) => scene.nodes.find(n => n.id === id)!.row
+    const up = build(true, others(1), 40, false)
+    expect([up.rows, rowOf(up, 'a1'), rowOf(up, 'main')]).toEqual([12, 3, 9])
+    expect(textOf(draw(up, new Play().wait(500).shot)).split('\n')[11]).toContain('main') // タグがいちばん下の行に入る
+    // 1 体目が消えて、下の 2 体目だけが残ったとき
+    const slots = assignSlots(new Map(), ['a1', 'a2'])
+    const main: MapNode = { id: 'main', mark: { kind: 'text', text: '●', color: 'claude' }, label: 'main', touches: [] }
+    const down = place(buildScene(main, [others(2)[1]!], WIDTH, T, slots, null, 0), slots, { rows: 40, isFill: false })!
+    expect([down.rows, rowOf(down, 'main'), rowOf(down, 'a2')]).toEqual([12, 3, 9])
+    const both = build(true, others(2), 40, false)
+    expect([both.rows, rowOf(both, 'a1'), rowOf(both, 'main'), rowOf(both, 'a2')]).toEqual([18, 3, 9, 15])
+    // 右のペインでは、1 体でも上下を同じだけ取る
+    expect(build(true, others(1), 16, true)).toBeNull()
+    expect([rowOf(build(true, others(1)), 'main'), rowOf(build(true, others(2)), 'main')]).toEqual([19, 19])
   })
 
   test('R234: 右のペインの 40 行の図では、main の位置も浮く高さも変わらない', () => {

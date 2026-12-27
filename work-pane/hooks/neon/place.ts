@@ -58,18 +58,25 @@ export function place(scene: Scene, slots: ReadonlyMap<string, number>, room: Ro
   })
   const sides = ([-1, 1] as const).map(h => ({ h, ...sideOf(h) }))
 
-  const half = Math.max(inBand(-1).length > 0 ? above + APART : 0, inBand(1).length > 0 ? below + APART : 0)
+  /** main の中心から、いちばん上・いちばん下のエージェントの側に要る行数 */
+  const reach = { up: inBand(-1).length > 0 ? above + APART : 0, down: inBand(1).length > 0 ? below + APART : 0 }
+  const half = Math.max(reach.up, reach.down)
+  // 右のペインでは main を中央から動かさないように上下を同じにし、帯では使わない側の行を取らない（R235）
+  const { up, down } = room.isFill ? { up: half, down: half } : reach
+  const body = up + down + BLOCK
   const crowd = Math.max(...sides.map(s => s.top.length + s.middle.length + s.bottom.length))
-  const needed = Math.max(2 * half + BLOCK, crowd)
+  const needed = Math.max(body, crowd)
   const limit = Math.min(MAX_ROWS, room.rows)
   if (needed > limit) return null
   /** 余白を足さないときの、いちばん上の絵の上の行数。上にエージェントがいなければ main がいちばん上 */
-  const overhead = inBand(-1).length > 0 ? half - APART : half
+  const overhead = inBand(-1).length > 0 ? up - APART : up
   const lift = Math.max(0, HEADROOM - overhead)
   // 余白が入らない高さでは、記号に変えずに余白を諦める（R232・R233）。はみ出す分は drawSprite が浮かせない
-  const rows = room.isFill ? limit : Math.min(limit, Math.max(needed, 2 * half + BLOCK + lift))
+  const rows = room.isFill ? limit : Math.min(limit, Math.max(needed, body + lift))
 
-  const mid = Math.max(Math.floor((rows - 1) / 2), Math.min(half + 2 + lift, rows - 3 - half))
+  // 中央に寄せる。上下のエージェントと main のタグが入る範囲からは出さない
+  const lowest = rows - 3 - down
+  const mid = Math.min(lowest, Math.max(Math.floor((rows - 1) / 2), up + 2 + lift))
   const topRow = Math.min(mid - APART, Math.max(above + 2, 2 + HEADROOM, Math.round(0.17 * (rows - 1))))
   const bottomRow = Math.max(mid + APART, Math.min(rows - 3 - below, Math.round(0.82 * (rows - 1))))
   const at = new Map<string, { col: number; row: number; side: -1 | 0 | 1 }>()
