@@ -6,7 +6,8 @@ import { cellsOf } from '../hooks/model'
 import type { Painted, View } from '../hooks/raster'
 import { buildScene } from '../hooks/scene'
 import { launch } from '../hooks/neon/burst'
-import { gold, hexOf, INK } from '../hooks/neon/color'
+import { BUGS, bugOf } from '../hooks/neon/gear'
+import { gold, hexOf, INK, mix } from '../hooks/neon/color'
 import { callingOf, endOf, finaleOf, foremost, isDetached, isRareAt, LEVEL, Stage, startOf } from '../hooks/neon/fx'
 import type { Running, Shot } from '../hooks/neon/fx'
 import { poseOf, scenarioOf } from '../hooks/neon/hero'
@@ -23,7 +24,7 @@ const MAIN_NODE: MapNode = { id: 'main', mark: { kind: 'text', text: '●', colo
 const scene = place(buildScene(MAIN_NODE, [], 85, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
 const main = scene.nodes.find(n => n.id === 'main')!
 
-type Ev = Omit<Fx, 'seq' | 'at' | 'who'> & { who?: string }
+type Ev = Omit<Fx, 'seq' | 'at' | 'who'> & { who?: string; at?: number }
 /** 時計を 50 ms ずつ進めながら出来事を起こす */
 class Play {
   readonly stage = new Stage()
@@ -34,7 +35,7 @@ class Play {
     this.stage.advance(0, isBusy)
   }
   fire(ev: Ev): this {
-    this.list.push({ who: 'main', ...ev, seq: this.list.length + 1, at: 0 })
+    this.list.push({ who: 'main', at: 0, ...ev, seq: this.list.length + 1 })
     this.stage.absorb(this.list, this.ms)
     return this
   }
@@ -174,7 +175,7 @@ describe('用途ごとのアクション', () => {
 
   test('R204: 小道具を Clawd の右に描く。動きを減らす設定では描かない（R182）', () => {
     const seen: [FxKind, number, string][] = [
-      ['test', 300, hexOf([80, 255, 150])], // 虫
+      ['pass', 100, hexOf(mix([255, 225, 60], INK.white, 0.7))], // 爆発する前の、白く光った虫
       ['commit', 300, hexOf([126, 70, 40])], // 宝箱
       ['push', 1000, hexOf([170, 90, 255])], // UFO
       ['build', 900, hexOf([255, 225, 60])], // 2 つ目のブロック（1 つ目の水色は、タグの色と同じ）
@@ -257,7 +258,7 @@ describe('用途ごとのアクション', () => {
     const play = new Play().fire({ kind: 'ask' }).wait(1000, 'ask').fire({ kind: 'test' }).wait(100, 'test')
     expect(play.story('test').kind).toBe('test')
     expect(play.shot.hero.light).toBeGreaterThan(0.5)
-    expect(rightInks(draw(play, 'test')).has(hexOf([80, 255, 150]))).toBe(true)
+    expect(BUG_INKS.some(ink => rightInks(draw(play, 'test')).has(ink))).toBe(true)
     // 光だけの色の数が、薄れるほど減り、最後は 0 になる
     const beam = (p: Painted) => p.rows.slice(0, main.row - 4).flat().filter(r => /[░▒]/.test(r.text)).length
     expect(beam(draw(play, 'test'))).toBeGreaterThan(0)
@@ -273,10 +274,69 @@ describe('用途ごとのアクション', () => {
   })
 
   test('R243: テストの失敗だけ、虫に撃たれてから黒焦げになる', () => {
-    const bug = hexOf([80, 255, 150])
+    const bug = hexOf(INK.yellow) // テストの始まりを見ていないときは、まるい虫
     expect(rightInks(draw(new Play().fire({ kind: 'fail', isTest: true }).wait(100))).has(bug)).toBe(true)
     expect(rightInks(draw(new Play().fire({ kind: 'fail' }).wait(100))).has(bug)).toBe(false)
     expect(new Play().fire({ kind: 'fail', isTest: true }).wait(100).story()).toMatchObject({ kind: 'fail', isTest: true })
+  })
+})
+
+/** 虫ごとの、ほかに使わない色（まるい虫・てんとう虫・いも虫） */
+const BUG_INKS = ([[255, 225, 60], [110, 118, 150], [80, 255, 150]] as const).map(c => hexOf([...c]))
+/** その虫が出る、出来事の時刻 */
+const timeOf = (bug: number) => Array.from({ length: 200 }, (_, at) => at).find(at => new Play().fire({ kind: 'test', at }).shot.hero.bug === bug)!
+
+describe('テストの虫と、重なる順', () => {
+  test('R256: 3 種類の小さな虫から 1 匹を選び、通っても落ちても同じ虫が演じる', () => {
+    expect([0, 0.34, 0.67, 0.999].map(bugOf)).toEqual([0, 1, 2, 2])
+    for (const art of BUGS.flat()) expect([art.length <= 6, art.every(l => l.length === art[0].length && l.length <= 9)]).toEqual([true, true])
+    const counts = [0, 0, 0]
+    for (let at = 0; at < 3000; at += 1) counts[new Play().fire({ kind: 'test', at: 1_790_000_000_000 + at * 7919 }).shot.hero.bug]! += 1
+    expect(counts.every(n => n > 800 && n < 1200)).toBe(true) // どれも同じくらい出る
+    for (const bug of [0, 1, 2]) {
+      const only = (p: Painted) => BUG_INKS.map(ink => rightInks(p).has(ink))
+      const want = [0, 1, 2].map(i => i === bug)
+      const play = new Play().fire({ kind: 'test', at: timeOf(bug) }).wait(1500, 'test')
+      expect(only(draw(play, 'test'))).toEqual(want)
+      expect(play.fire({ kind: 'pass' }).shot.hero.bug).toBe(bug)
+      const failed = new Play().fire({ kind: 'test', at: timeOf(bug) }).wait(1500, 'test').fire({ kind: 'fail', isTest: true }).wait(900)
+      expect(only(draw(failed))).toEqual(want)
+    }
+  })
+
+  test('R257: 小道具はほかのノードより手前、main の名前より後ろに描く。光はほかのノードの後ろに描く', () => {
+    const agentOf = (id: string): MapNode => ({ id, mark: { kind: 'spin' }, label: 'Explore a1', touches: [], kind: 'agent', type: 'Explore', badge: { label: '調査中', color: 'suggestion' }, calls: [] })
+    const slots = new Map([['a1', 0]])
+    const crowded = place(buildScene(MAIN_NODE, [agentOf('a1')], 85, 0, slots, null, 0), slots, { rows: 24, isFill: false })!
+    const alone = place(buildScene(MAIN_NODE, [], 85, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
+    /** 指定の色のあるマス。main からの位置で返す */
+    const cells = (s: typeof crowded, play: Play, ink: string) => {
+      const at = s.nodes.find(n => n.id === 'main')!
+      const found = new Set<string>()
+      paintNeon(s, 85, VIEW, play.shot, { isSprite: true, isStill: false }).rows.forEach((runs, y) => {
+        let x = 0
+        for (const r of runs) for (const ch of r.text) {
+          if (r.bg === ink || (r.color === ink && ch !== ' ')) found.add(`${x - at.col},${y - at.row}`)
+          x += cellsOf(ch)
+        }
+      })
+      return found
+    }
+    const [ufo, body] = [hexOf([170, 90, 255]), hexOf([255, 60, 200])]
+    const push = () => new Play().fire({ kind: 'push' }).wait(1200)
+    const seen = cells(crowded, push(), ufo)
+    const wanted = [...cells(alone, push(), ufo)]
+    expect(wanted.length).toBeGreaterThan(10)
+    expect(wanted.filter(c => !seen.has(c))).toEqual([])
+    // エージェントは UFO の分だけ隠れ、質問の光では隠れない
+    expect(cells(crowded, push(), body).size).toBeLessThan(cells(crowded, new Play().wait(1200), body).size)
+    // 5 体目は main の真上に来て、光と重なる
+    const five = new Map(['a1', 'a2', 'a3', 'a4', 'a5'].map((id, i) => [id, i]))
+    const full = place(buildScene(MAIN_NODE, [...five.keys()].map(agentOf), 85, 0, five, null, 0), five, { rows: 40, isFill: true })!
+    const lit = cells(full, new Play().fire({ kind: 'ask' }).wait(2500, 'ask'), body)
+    expect([...cells(full, new Play().wait(2500), body)].filter(c => !lit.has(c))).toEqual([])
+    for (const kind of ['push', 'commit', 'build', 'pass', 'test', 'browse', 'plan'] as const)
+      for (let ms = 100; ms < 1000; ms += 200) expect([kind, draw(new Play().fire({ kind }).wait(ms)).rows.some(r => r.some(x => x.text.includes('main')))]).toEqual([kind, true])
   })
 })
 

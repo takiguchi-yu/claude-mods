@@ -10,9 +10,9 @@ import { clamp, dim, gold, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
-import { drawLight } from './gear'
+import { drawGear, drawLight } from './gear'
 import { gridAt, gridInks } from './grid'
-import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, poseOf, scenarioOf } from './hero'
+import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, gearOf, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
 
 /** 図の 1 回の描画の上限（文字。R183）。エンジンは 10 万字を超えた Client を外す */
@@ -191,16 +191,16 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   const heroInk = (c: Rgb) => (main === undefined ? c : nodeInk(main.id, c))
 
   // ---- 絵と印 ----
-  for (const n of scene.nodes) {
+  const drawNode = (n: SceneNode): void => {
     const p = at.get(n.id)!
     const gathered = shown.get(n.id) ?? 1
-    if (gathered <= 0) continue
+    if (gathered <= 0) return
     if (n.kind === 'file') {
       const ink = byEdge(scene, n.id)
       const hot = touchedAt.has(n.id) ? Math.exp(-2.2 * since(touchedAt.get(n.id)!, ms)) : 0
       canvas.put(p.x, p.y, gathered < 0.4 ? '·' : gathered < 1 ? '◇' : '◆', nodeInk(n.id, mix(ink, INK.white, hot)), undefined, true)
       if (hot > 0.25) for (const d of [-1, 1]) canvas.put(p.x + d, p.y, '✦', nodeInk(n.id, hsv(sec * 0.15 + (d + 1) * 0.25, 0.7, 1)))
-      continue
+      return
     }
     const fail = shot.fails.get(n.id)
     const tone = toneOf(n, fail !== undefined)
@@ -225,9 +225,9 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   }
 
   // ---- タグと名前 ----
-  for (const w of plan.words) {
+  const drawWord = (w: Word): void => {
     const n = byId.get(w.id)!
-    if ((shown.get(w.id) ?? 1) < 1) continue
+    if ((shown.get(w.id) ?? 1) < 1) return
     const isFailing = shot.fails.has(w.id)
     const ink =
       w.part === 'name'
@@ -244,11 +244,23 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
     canvas.text(w.x, w.y, w.text, nodeInk(w.id, ink), w.part === 'tag' || w.id === view.focus)
   }
 
+  // ---- 重ねる順（先に描いたものが手前になる） ----
+  // R257: main の Clawd と名前、アクションの小道具、ほかのノードと名前の順。隠れるのは演じている間だけ
   const home = main === undefined || !look.isSprite ? undefined : at.get(main.id)
+  /** 金色の当たりの小道具は、金に塗り替える（R245） */
+  const propInk = hit?.isRare === true ? (c: Rgb) => heroInk(gold(c)) : heroInk
+  const isMain = (id: string) => id === main?.id
+  if (main !== undefined) drawNode(main)
+  plan.words.filter(w => isMain(w.id)).forEach(drawWord)
+  const gear = look.isStill || cut === 'particles' ? null : gearOf(story, shot.hero.bug)
+  if (home !== undefined && gear !== null) drawGear(canvas, gear, home, propInk)
+  scene.nodes.filter(n => !isMain(n.id)).forEach(drawNode)
+  plan.words.filter(w => !isMain(w.id)).forEach(drawWord)
+
   /** main が書くときは、力をためてから撃つ（R204） */
   const wait = (h: Hit) => (home !== undefined && h.kind === 'write' && h.who === main?.id ? CHARGE_S : 0)
   if (!look.isStill) {
-    if (home !== undefined && cut !== 'particles') drawHero(canvas, story, home, road, hit?.isRare === true ? c => heroInk(gold(c)) : heroInk) // R245
+    if (home !== undefined && cut !== 'particles') drawHero(canvas, story, home, road, propInk)
     if (home !== undefined && cut !== 'particles') drawLight(canvas, home, shot.hero.light, sec, heroInk)
     if (home !== undefined) drawAura(canvas, home, aura, ms, heroInk)
     drawBeams(canvas, scene, view, shot, paths, wait)

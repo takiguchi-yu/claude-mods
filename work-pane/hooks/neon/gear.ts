@@ -7,7 +7,8 @@ import type { Rgb } from './color'
 
 /** 小道具を使うアクション。foe は、テストの失敗で撃ち返す虫（R243） */
 export type GearKind = Extract<FxKind, 'test' | 'pass' | 'commit' | 'push' | 'build' | 'browse' | 'plan'> | 'foe'
-export type Gear = { kind: GearKind; t: number; isRare: boolean }
+/** bug は、テストの相手の虫の番号（BUGS） */
+export type Gear = { kind: GearKind; t: number; isRare: boolean; bug: number }
 
 type Point = { x: number; y: number }
 type Brush = {
@@ -33,12 +34,25 @@ const SOIL: Rgb = [95, 50, 160]
 const PINK: Rgb = [255, 60, 200]
 const STEEL: Rgb = [110, 118, 150]
 const PANEL: Rgb = [30, 26, 50]
-const PALETTE: Readonly<Record<string, Rgb>> = { W: WHITE, K: PANEL, Y: YELLOW, R: RED, G: GREEN, g: LEAF, C: CYAN, V: VIOLET, M: PINK, T: [126, 70, 40], t: [84, 46, 30], S: [205, 212, 230] }
+const PALETTE: Readonly<Record<string, Rgb>> = { W: WHITE, K: PANEL, Y: YELLOW, R: RED, G: GREEN, g: LEAF, C: CYAN, V: VIOLET, M: PINK, y: [170, 120, 20], D: STEEL, T: [126, 70, 40], t: [84, 46, 30], S: [205, 212, 230] }
 
-const BUG = [
-  ['.G.......G.', '..G.....G..', '...ggggg...', '.gGGGGGGGg.', 'GGRRGGGRRGG', '.gGGgGgGGg.', 'G.GGgGgGG.G', '..G.G.G.G..'],
-  ['..G.....G..', '..G.....G..', '...ggggg...', 'GgGGGGGGGgG', '.GRRGGGRRG.', 'GgGGgGgGGgG', '..GGgGgGG..', '.G..G.G..G.'],
+/** テストの相手の虫（R256）。Clawd の半分ほどの幅で、2 コマずつ。まるい虫・てんとう虫・いも虫 */
+export const BUGS = [
+  [
+    ['.y...y.', '..YYY..', '.YYYYY.', 'YWKYWKY', 'YYYYYYY', '.y.y.y.'],
+    ['.y...y.', '..YYY..', '.YYYYY.', 'YWKYWKY', 'YYYYYYY', 'y..y..y'],
+  ],
+  [
+    ['.D.....', '..RRRR.', 'DDRKRRR', 'WDRRRKR', 'DDRRKRR', '.D.D.D.'],
+    ['.D.....', '..RRRR.', 'DDRKRRR', 'WDRRRKR', 'DDRRKRR', 'D..D..D'],
+  ],
+  [
+    ['g.g......', 'GGGG.....', 'KGKG.GGg.', 'GGGGgGGgG', '.g..g.g.g'],
+    ['g.g......', 'GGGG.....', 'KGKG.gGG.', 'GGGGGgGGg', 'g..g.g.g.'],
+  ],
 ] as const
+/** 今回の虫を決める（R256）。0 以上 1 未満の数から選ぶ */
+export const bugOf = (random: number): number => Math.floor(random * BUGS.length)
 const CHEST_OPEN = ['.YYYYYYYYY.', 'YTTTTTTTTTY', 'YtttttttttY', 'YtttttttttY', '.KKKKKKKKK.', 'KKKKKKKKKKK', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
 const CHEST_SHUT = ['.TTTTTTTTT.', 'TTTTTTTTTTT', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
 const UFO = ['......SSS......', '.....SCCCS.....', '....SCCCCCS....', '.VVVVVVVVVVVVV.', 'VMVVYVVMVVYVVMV', '..VVVVVVVVVVV..'] as const
@@ -71,6 +85,8 @@ export const STACK_S = 3.6
 const CLICK_S = 0.5
 
 const BUG_X = 17
+/** Clawd の足元（中心からのドット）。虫はここに立つ */
+const GROUND = 4
 const CHEST_X = 11
 const easeOut = (t: number) => 1 - (1 - clamp(t, 0, 1)) ** 3
 
@@ -101,15 +117,16 @@ function brushOn(canvas: Canvas, p: Point, tone: (c: Rgb) => Rgb): Brush {
 /** 小道具を描く。キャンバスは先に描いたものが勝つので、手前のものから描く */
 export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) => Rgb): void {
   const { t } = gear
+  const bug = BUGS[gear.bug] ?? BUGS[0]
   const b = brushOn(canvas, p, tone)
   switch (gear.kind) {
     case 'test':
-      return drawFight(b, t)
+      return drawFight(b, t, bug)
     case 'pass':
-      return drawVictory(b, t)
+      return drawVictory(b, t, bug[0])
     case 'foe':
-      b.art(BUG[Math.floor(t * 6) % 2]!, BUG_X, -5)
-      if (t < 0.25) for (let x = 7; x < BUG_X; x += 1) for (const y of [-2, -1, 0]) b.dot(x, y, y === -1 ? WHITE : RED)
+      b.art(bug[Math.floor(t * 6) % 2]!, BUG_X, GROUND - bug[0].length)
+      if (t < 0.25) for (let x = 7; x < BUG_X; x += 1) for (const y of [-1, 0, 1]) b.dot(x, y, y === 0 ? WHITE : RED)
       return
     case 'commit':
       return drawChest(b, t, gear.isRare)
@@ -124,32 +141,35 @@ export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) =>
   }
 }
 
-function drawFight(b: Brush, t: number): void {
+function drawFight(b: Brush, t: number, bug: (typeof BUGS)[number]): void {
   const isHit = t > SHOT_S && t % SHOT_S < 0.12
-  b.art(BUG[Math.floor(t * 4) % 2]!, BUG_X + (isHit ? 1 : 0), -5 + Math.round(Math.sin(t * 3)), c => (isHit ? mix(c, WHITE, 0.6) : c))
+  b.art(bug[Math.floor(t * 4) % 2]!, BUG_X + (isHit ? 1 : 0), GROUND - bug[0].length - Math.round(Math.abs(Math.sin(t * 3))), c => (isHit ? mix(c, WHITE, 0.6) : c))
   const shot = (t % SHOT_S) / 0.5
-  if (shot < 1) for (let i = 0; i < 3; i += 1) b.dot(8 + shot * 9 + i, -1, i === 2 ? WHITE : CYAN)
+  if (shot < 1) for (let i = 0; i < 3; i += 1) b.dot(8 + shot * 9 + i, 0, i === 2 ? WHITE : CYAN)
   const back = (t % FOE_SHOT_S) / 1.1
   if (back < 1) for (const [x, y] of SQUARE) b.dot(BUG_X - 2 - back * 26 + x, 2 + y, x === 1 ? ORANGE : RED)
 }
 
-function drawVictory(b: Brush, t: number): void {
-  if (t < 0.2) return b.art(BUG[0], BUG_X + (Math.floor(t * 20) % 2), -5, c => mix(c, WHITE, 0.7))
+function drawVictory(b: Brush, t: number, art: readonly string[]): void {
+  const top = GROUND - art.length
+  if (t < 0.2) return b.art(art, BUG_X + (Math.floor(t * 20) % 2), top, c => mix(c, WHITE, 0.7))
   const a = t - 0.2
-  const x = BUG_X + 5
-  BUG[0].forEach((line, j) =>
+  const [middle, waist] = [Math.floor(art[0]!.length / 2), Math.floor(art.length / 2)]
+  const x = BUG_X + middle
+  const y = top + waist
+  art.forEach((line, j) =>
     [...line].forEach((ch, i) => {
       const ink = PALETTE[ch]
       if (ink === undefined || hash(i, j) < a * 0.9) return
       const spread = 1 + a * 3.4
-      b.dot(x + (i - 5) * spread, -1 + (j - 4) * spread * 0.8 + a * a * 9, t < 0.6 ? mix(YELLOW, ink, t) : ink)
+      b.dot(x + (i - middle) * spread, y + (j - waist) * spread * 0.8 + a * a * 9, t < 0.6 ? mix(YELLOW, ink, t) : ink)
     }),
   )
   for (let k = 0; k < 14; k += 1) {
     const far = (14 + hash(k, 6) * 16) * (1 - Math.exp(-2.4 * a))
-    if (t < 0.8 + hash(k, 7) * 0.5) b.star(x + Math.cos(k * 0.449) * far, -1 + Math.sin(k * 0.449) * far * 0.8, [YELLOW, ORANGE, GREEN][k % 3]!, t < 0.7)
+    if (t < 0.8 + hash(k, 7) * 0.5) b.star(x + Math.cos(k * 0.449) * far, y + Math.sin(k * 0.449) * far * 0.8, [YELLOW, ORANGE, GREEN][k % 3]!, t < 0.7)
   }
-  if (t < 0.9) for (const lag of [0, 1, 2.5, 4]) if (a * 20 > lag) b.ring(x, -1, a * 20 - lag, mix(YELLOW, RED, t))
+  if (t < 0.9) for (const lag of [0, 1, 2.5, 4]) if (a * 20 > lag) b.ring(x, y, a * 20 - lag, mix(YELLOW, RED, t))
 }
 
 function drawChest(b: Brush, t: number, isRare: boolean): void {

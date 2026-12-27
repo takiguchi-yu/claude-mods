@@ -6,7 +6,8 @@ import type { Eyes, Feet } from './clawd'
 import { clamp, dim, hash, INK, mix } from './color'
 import type { Rgb } from './color'
 import type { Hit, Running, Shot } from './fx'
-import { drawGear, FOE_SHOT_S, LEAVE_S, SHOT_S, SHUT_S, STACK_S } from './gear'
+import { FOE_SHOT_S, LEAVE_S, SHOT_S, SHUT_S, STACK_S } from './gear'
+import type { Gear } from './gear'
 import { CHAR_EYE, CLAWD_EYE } from './sprites'
 
 type Point = { x: number; y: number }
@@ -214,6 +215,24 @@ export function drawAura(canvas: Canvas, p: Point, level: Aura, ms: number, ink:
   }
 }
 
+/** アクションの小道具（R204・R243）。使わないアクションは null */
+export function gearOf(s: Scenario, bug: number): Gear | null {
+  switch (s.kind) {
+    case 'fail':
+      return s.isTest ? { kind: 'foe', t: s.t, isRare: false, bug } : null
+    case 'test':
+    case 'pass':
+    case 'commit':
+    case 'push':
+    case 'build':
+    case 'browse':
+    case 'plan':
+      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true, bug }
+    default:
+      return null
+  }
+}
+
 /** アクションのまわりに描くもの（R204・R208・R209）。path は main から相手への道 */
 export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly Point[], tone: (c: Rgb) => Rgb): void {
   const put = (x: number, y: number, ch: string, c: Rgb) => canvas.put(Math.round(x), Math.round(y), ch, tone(c), undefined, true)
@@ -229,7 +248,6 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
   }
   switch (s.kind) {
     case 'fail':
-      if (s.isTest) drawGear(canvas, { kind: 'foe', t: s.t, isRare: false }, p, tone)
       if (s.t < RED_S) return
       for (let i = 0; i < 7; i += 1) {
         const rise = (s.t * 4 + hash(i, 4) * 3) % 3
@@ -327,8 +345,7 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
     case 'push':
     case 'build':
     case 'browse':
-    case 'plan':
-      return drawGear(canvas, { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true }, p, tone)
+    case 'plan': // 小道具は、ほかのノードより前に描くので、paint.ts が gearOf から描く（R257）
     case 'ask': // 光は、次のアクションに移ったあとも残るので、paint.ts が drawLight で描く（R253）
     case 'work':
     case 'sleep':
