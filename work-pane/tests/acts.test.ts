@@ -177,7 +177,7 @@ describe('用途ごとのアクション', () => {
     const seen: [FxKind, number, string][] = [
       ['commit', 300, hexOf([126, 70, 40])], // 宝箱
       ['push', 1000, hexOf([170, 90, 255])], // UFO
-      ['build', 900, hexOf([255, 225, 60])], // 2 つ目のブロック（1 つ目の水色は、タグの色と同じ）
+      ['build', 1150, hexOf([255, 60, 200])], // 2 つ目のブロック（1 つ目の水色は、タグの色と同じ）
       ['browse', 300, hexOf([110, 118, 150])], // 窓
       ['plan', 700, hexOf([80, 255, 150])], // 芽
     ]
@@ -379,7 +379,7 @@ describe('テストの虫と、重なる順', () => {
     const push = () => new Play().fire({ kind: 'push' }).wait(1200)
     const seen = cells(crowded, push(), ufo)
     const wanted = [...cells(alone, push(), ufo)]
-    expect(wanted.length).toBeGreaterThan(10)
+    expect(wanted.length).toBeGreaterThan(5)
     expect(wanted.filter(c => !seen.has(c))).toEqual([])
     // エージェントは UFO の分だけ隠れ、質問の光では隠れない
     expect(cells(crowded, push(), body).size).toBeLessThan(cells(crowded, new Play().wait(1200), body).size)
@@ -423,6 +423,22 @@ describe('タスクの花', () => {
   })
 })
 
+test('R265: 小道具と雲は、虫と同じくらいの大きさで描く', () => {
+  /** その色の絵の、幅と高さ */
+  const sizeIn = (p: Painted, inks: readonly (readonly [number, number, number])[], left = 8) => {
+    const dots = dotsOf(p, inks.map(c => hexOf([...c]))).filter(d => d.x >= left)
+    const span = (at: readonly number[]) => Math.max(...at) - Math.min(...at) + 1
+    return [span(dots.map(d => d.x)), span(dots.map(d => d.y))]
+  }
+  const after = (kind: FxKind, ms: number, running: Running | null = null) => draw(new Play().fire({ kind }).wait(ms, running), running)
+  const [brown, violet, steel] = [[126, 70, 40], [170, 90, 255], [110, 118, 150]] as const
+  expect(sizeIn(after('commit', 1900), [brown])).toEqual([7, 4])
+  expect(sizeIn(after('push', 650), [violet])[0]).toBe(9)
+  expect(sizeIn(after('build', 2000, 'build'), [steel])).toEqual([10, 9])
+  expect(sizeIn(after('browse', 300), [steel])).toEqual([11, 8])
+  expect(sizeIn(draw(new Play().wait(5000)), [[205, 212, 230], [255, 255, 255]], 10)).toEqual([11, 6]) // Clawd との間の泡は、雲より左にある
+})
+
 describe('考えごとの雲', () => {
   const DOT = hexOf([40, 90, 170])
   /** 雲の白のマスの数と、点のドットの数。Clawd の右だけを数える */
@@ -443,7 +459,7 @@ describe('考えごとの雲', () => {
     expect([1950, 2000, 9950].map(ms => new Play().wait(ms).story().kind)).toEqual(['work', 'think', 'think'])
     expect(cloudOf(draw(new Play().wait(1950))).white).toBe(0)
     const dots = [2300, 2600, 3100, 3600, 4100].map(ms => cloudOf(draw(new Play().wait(ms))).dots)
-    expect(dots).toEqual([0, 4, 8, 12, 0])
+    expect(dots).toEqual([0, 1, 2, 3, 0])
     expect(new Play().wait(5000, 'other').shot.hero.cloud).toBe(0)
     expect(new Play(false).wait(5000).shot.hero.cloud).toBe(0)
     expect(cloudOf(draw(new Play().wait(5000), null, true)).white).toBe(0) // R182
@@ -471,7 +487,7 @@ describe('考えごとの雲', () => {
       const shades = paintNeon(band, 85, VIEW, new Play().wait(3600).shot, { isSprite: true, isStill: false }).rows.flat()
       return shades.reduce((n, r) => n + cellsOf(r.text) * ((r.bg === DOT ? 1 : 0) + (r.color === DOT && r.text.trim() !== '' ? 1 : 0)), 0)
     }
-    expect([dotsIn([]), dotsIn([agent])]).toEqual([12, 12])
+    expect([dotsIn([]), dotsIn([agent])]).toEqual([3, 3])
   })
 
   test('R247・R258: /work think は、ターンの外でも雲を出して、終わるとしぼむ', () => {

@@ -12,18 +12,16 @@ export type GearKind = Extract<FxKind, 'commit' | 'push' | 'build' | 'browse' | 
 /** ages は、続けて作ったタスクの芽の、植えてからの秒（R264）。plan だけが使う */
 export type Gear = { kind: GearKind; t: number; isRare: boolean; ages: readonly number[] }
 
-const CHEST_OPEN = ['.YYYYYYYYY.', 'YTTTTTTTTTY', 'YtttttttttY', 'YtttttttttY', '.KKKKKKKKK.', 'KKKKKKKKKKK', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
-const CHEST_SHUT = ['.TTTTTTTTT.', 'TTTTTTTTTTT', 'YYYYYYYYYYY', 'TTTTYYYTTTT', 'TTTTYKYTTTT', 'YTTTTYTTTTY', 'TTTTTTTTTTT'] as const
-const UFO = ['......SSS......', '.....SCCCS.....', '....SCCCCCS....', '.VVVVVVVVVVVVV.', 'VMVVYVVMVVYVVMV', '..VVVVVVVVVVV..'] as const
-const CURSOR = ['W....', 'WW...', 'WWW..', 'WWWW.', 'WWWWW', 'WWW..', 'W.WW.', '...W.'] as const
-/** 横 6・縦 4 のマスをちょうど埋める、落ちる順のブロック */
+/** 小道具は、虫（foes.ts）と同じくらいの大きさにする（R265） */
+const CHEST_OPEN = ['.YYYYY.', 'YTTTTTY', '.KKKKK.', 'YYYYYYY', 'TTYKYTT', 'TTTTTTT'] as const
+const CHEST_SHUT = ['.TTTTT.', 'YYYYYYY', 'TTYKYTT', 'TTTTTTT'] as const
+const UFO = ['...SCS...', '..SCCCS..', 'VVYVMVYVV', '.VVVVVVV.'] as const
+const CURSOR = ['W...', 'WW..', 'WWW.', 'WWWW', '.WW.'] as const
+/** 横 4・縦 3 のマスをちょうど埋める、落ちる順のブロック */
 const PIECES: readonly { ink: Rgb; at: readonly (readonly [number, number])[] }[] = [
-  { ink: CYAN, at: [[0, 3], [1, 3], [2, 3], [3, 3]] },
-  { ink: YELLOW, at: [[4, 3], [5, 3], [4, 2], [5, 2]] },
-  { ink: [80, 140, 255], at: [[0, 2], [1, 2], [2, 2], [0, 1]] },
-  { ink: PINK, at: [[3, 2], [3, 1], [4, 1], [5, 1]] },
-  { ink: GREEN, at: [[1, 1], [2, 1], [0, 0], [1, 0]] },
-  { ink: VIOLET, at: [[2, 0], [3, 0], [4, 0], [5, 0]] },
+  { ink: CYAN, at: [[0, 2], [1, 2], [2, 2], [3, 2]] },
+  { ink: PINK, at: [[0, 1], [0, 0], [1, 1], [2, 1]] },
+  { ink: YELLOW, at: [[1, 0], [2, 0], [3, 0], [3, 1]] },
 ]
 /** 宝箱のふたが閉まる時と、UFO が飛び去る時（秒）。火花と花火もここで出す（R246） */
 export const SHUT_S = 0.95
@@ -31,13 +29,13 @@ export const LEAVE_S = 1.5
 /** UFO が飛び去り始めてから、面の外へ出切るまで（秒。R255） */
 const AWAY_S = 0.7
 /** UFO の後ろに付く光の長さ */
-const TRAIL = 14
+const TRAIL = 9
 /** ブロックを 1 回積み切って消すまで（秒） */
 export const STACK_S = 3.6
 /** 窓のボタンを押す時（秒） */
 const CLICK_S = 0.5
 
-const CHEST_X = 11
+const CHEST_X = 10
 const easeOut = (t: number) => 1 - (1 - clamp(t, 0, 1)) ** 3
 
 /** 小道具を描く。キャンバスは先に描いたものが勝つので、手前のものから描く */
@@ -59,84 +57,84 @@ export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) =>
 }
 
 function drawChest(b: Brush, t: number, isRare: boolean): void {
-  const middle = CHEST_X + 5
+  const middle = CHEST_X + 3
   if (t < SHUT_S) {
     for (let k = 0; k < 7; k += 1) {
       const u = (t - k * 0.09) / 0.4
       if (u < 0 || u > 1) continue
-      const x = middle + (hash(k, 3) - 0.5) * 34
-      const y = Math.max(b.top, -14)
-      b.star(x + (middle - x) * u, y + (-3 - y) * u * u, [CYAN, PINK, YELLOW][k % 3]!, u < 0.75)
+      const x = middle + (hash(k, 3) - 0.5) * 24
+      const y = Math.max(b.top, -11)
+      b.star(x + (middle - x) * u, y + (-1 - y) * u * u, [CYAN, PINK, YELLOW][k % 3]!, u < 0.75)
     }
-    if (t > 0.35) for (let i = 1; i < 10; i += 1) for (const y of [-3, -2]) b.dot(CHEST_X + i, y, mix(YELLOW, WHITE, 0.5 + 0.5 * Math.sin(t * 9 + i + y)))
-    return b.art(CHEST_OPEN, CHEST_X, -7)
+    if (t > 0.35) for (let i = 1; i < 6; i += 1) b.dot(CHEST_X + i, 0, mix(YELLOW, WHITE, 0.5 + 0.5 * Math.sin(t * 9 + i)))
+    return b.art(CHEST_OPEN, CHEST_X, -2)
   }
   const a = t - SHUT_S
   for (let k = 0; k < 6 && a < 0.9; k += 1) {
     const glint = (a * 1.6 + hash(k, 8)) % 1
-    b.star(middle + Math.cos(k * 1.05) * (8 + glint * 4), -1 - Math.abs(Math.sin(k * 1.05)) * (6 + glint * 4), YELLOW, glint > 0.3 && glint < 0.7)
+    b.star(middle + Math.cos(k * 1.05) * (6 + glint * 3), 1 - Math.abs(Math.sin(k * 1.05)) * (5 + glint * 3), YELLOW, glint > 0.3 && glint < 0.7)
   }
   // 金のときは、ふたの隙間から宝石があふれる
   for (let k = 0; k < 12 && isRare; k += 1) {
     const v = a - hash(k, 2) * 0.2
-    if (v > 0) b.dot(middle + (hash(k, 5) - 0.5) * 34 * v, -4 - 22 * v + 30 * v * v, k % 2 === 0 ? YELLOW : WHITE)
+    if (v > 0) b.dot(middle + (hash(k, 5) - 0.5) * 24 * v, -1 - 18 * v + 26 * v * v, k % 2 === 0 ? YELLOW : WHITE)
   }
-  b.art(CHEST_SHUT, CHEST_X, a < 0.1 ? -2 : -3)
+  b.art(CHEST_SHUT, CHEST_X, a < 0.1 ? 1 : 0)
 }
 
 function drawUfo(b: Brush, t: number, isRare: boolean): void {
-  const high = Math.max(b.top, -15)
+  const high = Math.max(b.top, -12)
   const away = 1 - easeOut(t / 0.6)
   const go = clamp((t - LEAVE_S) / AWAY_S, 0, 1) ** 2
   if (go === 1) return
-  const from = CHEST_X - 2
+  const from = CHEST_X - 1
   // R255: 決まった距離で止めると、広い面では端に残って固まって見える。後ろの光まで右端を抜ける所を目指す
   const x = from + away * 26 + go * (b.right + TRAIL + 2 - from)
   const y = high - away * 6 - go * 16
   const lift = clamp((t - 0.7) / 0.75, 0, 1)
   // 金に塗り替えると窓と縁が同じ明るさになるので、窓だけ暗くする
   b.art(UFO, x, y, c => (!isRare ? c : c === CYAN ? [60, 40, 20] : c === PINK ? WHITE : c))
-  if (lift < 1) b.art(CHEST_SHUT, CHEST_X, -3 + (high + 8) * lift * lift, c => mix(c, CYAN, lift * 0.45))
+  if (lift < 1) b.art(CHEST_SHUT, CHEST_X, (high + 4) * lift * lift, c => mix(c, CYAN, lift * 0.45))
   if (t >= 0.6 && t < LEAVE_S) {
-    for (let row = y + 6; row < 4; row += 1) {
-      const half = 3 + ((row - y - 6) / Math.max(1, -y - 2)) * 5
+    for (let row = y + 4; row < 4; row += 1) {
+      const half = 2 + ((row - y - 4) / Math.max(1, -y)) * 2.5
       for (let dx = -Math.round(half); dx <= half; dx += 1) {
-        if (Math.abs(dx) >= half - 1) b.dot(CHEST_X + 5 + dx, row, TEAL)
-        else if (Math.round(row + t * 14) % 4 === 0) b.dot(CHEST_X + 5 + dx, row, dim(CYAN, 0.8))
+        if (Math.abs(dx) >= half - 1) b.dot(CHEST_X + 3 + dx, row, TEAL)
+        else if (Math.round(row + t * 14) % 4 === 0) b.dot(CHEST_X + 3 + dx, row, dim(CYAN, 0.8))
       }
     }
   }
-  if (go > 0) for (let i = 0; i < TRAIL; i += 1) b.dot(x - 2 - i, y + 3 + Math.round(i * 0.5), dim(mix(CYAN, VIOLET, i / TRAIL), 1 - i / (TRAIL + 2)))
+  if (go > 0) for (let i = 0; i < TRAIL; i += 1) b.dot(x - 2 - i, y + 2 + Math.round(i * 0.5), dim(mix(CYAN, VIOLET, i / TRAIL), 1 - i / (TRAIL + 2)))
 }
 
 function drawStack(b: Brush, t: number): void {
-  const [x, y] = [10, -4]
+  const [x, y] = [10, -2]
   const glow = t < 2.8 ? 0 : clamp((t - 2.8) / 0.25, 0, 1) * 0.8
   PIECES.forEach((piece, k) => {
-    const s = (t - k * 0.45) / 0.36
+    const s = (t - k * 0.8) / 0.36
     if (s < 0) return
     const drop = Math.round((1 - Math.min(1, s)) * (4 + Math.min(8, -b.top / 2)))
     for (const [c, r] of piece.at) {
-      if (t >= 3.05 && Math.abs(c - 2.5) < (t - 3.05) * 9) continue // そろったら、まん中から消える
+      if (t >= 3.05 && Math.abs(c - 1.5) < (t - 3.05) * 7) continue // そろったら、まん中から消える
       for (const [i, j] of SQUARE) b.dot(x + c * 2 + i, y + (r - drop) * 2 + j, mix(i + j === 0 ? mix(piece.ink, WHITE, 0.45) : i + j === 2 ? dim(piece.ink, 0.6) : piece.ink, WHITE, glow))
     }
   })
-  for (let j = -4; j < 8; j += 1) for (const side of [-2, 13]) b.dot(x + side, y + j, STEEL)
-  for (let i = -2; i <= 13; i += 1) b.dot(x + i, y + 8, STEEL)
+  for (let j = -2; j < 6; j += 1) for (const side of [-1, 8]) b.dot(x + side, y + j, STEEL)
+  for (let i = -1; i <= 8; i += 1) b.dot(x + i, y + 6, STEEL)
 }
 
 function drawWindow(b: Brush, t: number): void {
-  const [x, y, w, h] = [10, -7, 21, 11]
+  const [x, y, w, h] = [9, -4, 11, 8]
   const isOn = t >= CLICK_S + 0.05
   const near = 1 - easeOut(t / 0.45)
-  b.art(CURSOR, x + 12 + near * 9, y + 6 + near * 5 + (t >= CLICK_S && t < CLICK_S + 0.12 ? 1 : 0))
-  if (isOn) b.ring(x + 12, y + 6, 2 + (t - CLICK_S - 0.05) * 22, YELLOW)
+  b.art(CURSOR, x + 6 + near * 7, y + 5 + near * 4 + (t >= CLICK_S && t < CLICK_S + 0.12 ? 1 : 0))
+  if (isOn) b.ring(x + 6, y + 5, 2 + (t - CLICK_S - 0.05) * 14, YELLOW)
   for (let j = 0; j < h; j += 1) {
     for (let i = 0; i < w; i += 1) {
       const lamp = j === 0 ? [RED, YELLOW, GREEN][(i - 1) / 2] : undefined
-      const isFrame = j < 2 || i === 0 || i === w - 1 || j === h - 1
-      const isButton = i >= 7 && i <= 14 && j >= 5 && j <= 7
-      const isText = j === 3 && i >= 3 && i <= 17
+      const isFrame = j === 0 || i === 0 || i === w - 1 || j === h - 1
+      const isButton = i >= 3 && i <= 7 && j >= 4 && j <= 5
+      const isText = j === 2 && i >= 2 && i <= 8
       b.dot(x + i, y + j, lamp ?? (isFrame ? STEEL : isButton ? (isOn ? GREEN : TEAL) : isText ? [70, 74, 110] : PANEL))
     }
   }
@@ -174,8 +172,8 @@ export function drawLight(canvas: Canvas, p: Point, light: number, t: number, to
 }
 
 /** 考えごとの雲。Clawd の右上に浮かべる */
-const CLOUD = ['....SSSSSSS......', '..SSWWWWWWWSSS...', '.SWWWWWWWWWWWWS..', 'SWWWWWWWWWWWWWWS.', 'SWWWWWWWWWWWWWWWS', 'SWWWWWWWWWWWWWWWS', '.SWWWWWWWWWWWWWS.', '..SSSWWWWWWSSSS..', '.....SSSSSS......'] as const
-const CLOUD_AT = { x: 10, y: -16 } as const
+const CLOUD = ['..SSSSSSS..', '.SWWWWWWWS.', 'SWWWWWWWWWS', 'SWWWWWWWWWS', '.SWWWWWWWS.', '..SSSSSSS..'] as const
+const CLOUD_AT = { x: 10, y: -12 } as const
 /** 雲の中の点の色と、点が 1 つ増えるまで（秒） */
 const THOUGHT: Rgb = [40, 90, 170]
 const THOUGHT_S = 0.5
@@ -186,13 +184,13 @@ export function drawCloud(canvas: Canvas, p: Point, size: number, t: number, ton
   const b = brushOn(canvas, p, tone)
   const [wide, high] = [CLOUD[0].length, CLOUD.length]
   const y = Math.max(b.top, CLOUD_AT.y + Math.round(Math.sin(t * 2) * 0.6)) // 低い帯では、上端に合わせて下げる
-  if (size === 1) for (let k = 0; k < Math.floor(t / THOUGHT_S) % 4; k += 1) for (const [i, j] of SQUARE) b.dot(CLOUD_AT.x + 4 + k * 4 + i, y + 4 + j, THOUGHT)
+  if (size === 1) for (let k = 0; k < Math.floor(t / THOUGHT_S) % 4; k += 1) b.dot(CLOUD_AT.x + 2 + k * 3, y + 3, THOUGHT)
   // 小さい間は、元の絵のマスを間引いて、まん中に寄せる
   const [w, h] = [Math.max(1, Math.round(wide * size)), Math.max(1, Math.round(high * size))]
   const small = Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => CLOUD[Math.floor(((j + 0.5) * high) / h)]![Math.floor(((i + 0.5) * wide) / w)]!).join(''))
   b.art(small, CLOUD_AT.x + Math.floor((wide - w) / 2), y + Math.floor((high - h) / 2))
   b.dot(7, -3, PALETTE['S']!)
-  if (size > 0.5) for (const [i, j] of SQUARE) b.dot(8 + i, -7 + j, PALETTE['S']!)
+  if (size > 0.5) for (const [i, j] of SQUARE) b.dot(8 + i, -6 + j, PALETTE['S']!)
 }
 
 /** タスクの芽が出る順の位置（Clawd の中心からのドット。R264）。4 輪までは、幅 85 桁の図でもファイル名に掛からない */
