@@ -54,6 +54,7 @@ import type { Running } from './neon/fx'
 import { coverWith, installNeon, noteEnd, noteFx, noteStart, perform, recentFx } from './neon/layer'
 import { parseShow, SHOW_HELP, SHOWS } from './neon/show'
 import { litDigits, partsOf } from './neon/parts'
+import { SpriteHold } from './neon/hold'
 import { place } from './neon/place'
 import { Revival } from './revive'
 import { BAND_MIN_ROWS, BAND_SHARE, seatFromPane, seatOf } from './seat'
@@ -134,6 +135,8 @@ let mainCalls: (Running | 'other')[] = []
 let stageKind: 'clawd' | 'glyph' | 'hidden' | null = null
 /** 外れたグラフの出し直し（R266） */
 const graphs = new Revival(['neon', 'graph'])
+/** ドット絵へ戻すのを待つ（R269） */
+const sprites = new SpriteHold()
 /** 開いてから演じるまで（ms。R250）。描き始めたときの記録には反応しない（R180）ので、描き始めるのを待つ */
 const OPENING_MS = 1000
 /** サブセッションごとの、数えた tool_use の ID（R134）。ログを重ねて読み返すので、同じ呼び出しを 2 回数えない */
@@ -799,7 +802,10 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     // R168・R169: 図に使える行数は、ほかの行（枠・見出し・ボタン・凡例・区切り線・インスペクタ・ヒント）を引いた残り
     const taken = 10 + scene.notes.length + (isBand ? 0 : 3 + 1 + (asking > 0 ? 1 : 0) + (bars === null ? 0 : 1))
     const room = (e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows) - taken
-    const placed = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand })
+    const fitted = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand })
+    const { isSprite, wait } = glow === null ? { isSprite: false, wait: null } : sprites.look(e.component, fitted !== null, now) // R269
+    if (wait !== null) $.clock.after(wait, () => $.ui.invalidate('ui.render'))
+    const placed = isSprite ? fitted : null
     spare = room - (placed ?? scene).rows
     if (isStage) stageKind = placed === null ? 'glyph' : 'clawd'
     mapBody =
@@ -1054,6 +1060,7 @@ async function settle($: EngineInterface) {
 
 async function closed($: EngineInterface) {
   stageKind = null
+  sprites.reset()
   wantedSeat = null
   isPaneOpen = false
   await update($, isOpen, () => false)

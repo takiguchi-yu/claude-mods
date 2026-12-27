@@ -6,6 +6,7 @@ import type { Engine } from 'claude-code/testing'
 import type { NeonScene } from '../hooks/neon/graph'
 import { hexOf, tint } from '../hooks/neon/color'
 import { MAX_CHARS } from '../hooks/neon/paint'
+import { HOLD_MS, SpriteHold } from '../hooks/neon/hold'
 import { Revival } from '../hooks/revive'
 import { agentInfo, bytes, engine, PANE, ROOT, WORK } from './engine'
 
@@ -986,5 +987,42 @@ describe('外れたグラフ', () => {
 
   test('R267: 読み込めなかったグラフは出し直さない', () => {
     expect(new Revival(['neon']).fell('neon', 'load', T0)).toBeNull()
+  })
+})
+
+describe('記号からドット絵へ戻す間', () => {
+  test('R269: 足りる状態が 5 秒続いてから戻す。途中で足りなくなったら数え直す。足りなくなったらすぐ記号にする', () => {
+    const hold = new SpriteHold()
+    const seen = ([[0, true], [100, false], [1000, true], [5900, true], [5950, false], [6000, true], [10_999, true], [11_000, true], [11_001, false]] as const).map(([at, fits]) => hold.look('AbovePrompt', fits, T0 + at))
+    expect(seen.map(s => s.isSprite)).toEqual([true, false, false, false, false, false, false, true, false])
+    expect(seen.map(s => s.wait)).toEqual([null, null, HOLD_MS, null, null, HOLD_MS, null, null, null])
+  })
+
+  test('R269: 描く場所が変わったときと、開き直したときは待たない', () => {
+    const hold = new SpriteHold()
+    hold.look('AbovePrompt', false, T0)
+    expect(hold.look('Pane', true, T0 + 1).isSprite).toBe(true)
+    hold.look('Pane', false, T0 + 2)
+    hold.reset()
+    expect(hold.look('Pane', true, T0 + 3).isSprite).toBe(true)
+  })
+
+  test('R269: 高さが戻っても 5 秒は記号のまま描き、5 秒たつと自分でドット絵に描き直す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    const at = (bodyRows: number) => ({ ...WIDE, props: { ...WIDE.props, scroll: { offset: 0, bodyRows } } }) as const
+    const low = await $.ui.mount(at(12))
+    expect((await sceneIn(low)).isSprite).toBe(false)
+    await low.unmount()
+    const tall = await $.ui.mount(at(85))
+    const seen = [(await sceneIn(tall)).isSprite]
+    for (const ms of [HOLD_MS - 1, 1]) {
+      await clock.advance(ms)
+      await clock.settle()
+      seen.push((await sceneIn(tall)).isSprite)
+    }
+    expect(seen).toEqual([false, false, true])
+    await tall.unmount()
   })
 })

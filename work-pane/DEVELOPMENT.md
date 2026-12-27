@@ -63,6 +63,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 | `fx.ts` | 出来事の段階（小・中・大・失敗）と、演出の時計 `Stage`。明滅の間隔もここで抑える |
 | `graph.tsx`・`paint.ts`・`place.ts`・`sprites.ts` | ネオンのグラフ。`place.ts` が `scene.ts` の場面をドット絵の並びに置き直し、`paint.ts` が塗る |
 | `clawd.ts`・`hero.ts` | main の Clawd。`clawd.ts` が目・口・足の位置から絵を作り、`hero.ts` が出来事と時計からアクションを選んで、姿とまわりに描くものを決める。続いた呼び出しの回数と、静かだった時間は `fx.ts` の `Stage` が数える |
+| `hold.ts` | 使える行数が増えたり減ったりしても、ドット絵と記号が数秒おきに入れ替わらないようにする |
 | `foes.ts` | テストの虫。いつ・どの方向に・何匹出るかと、倒れるところ・成功の爆発・失敗の反撃の絵 |
 | `brush.ts` | 小道具と虫を、Clawd の中心からのドットで描く筆と色 |
 | `gear.ts` | commit・push・ビルドなどの小道具（宝箱・UFO・ブロック・窓・スポットライト・芽・考えごとの雲）の絵 |
