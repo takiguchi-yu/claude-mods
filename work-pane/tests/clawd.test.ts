@@ -359,7 +359,7 @@ describe('浮く絵の上の余白', () => {
     expect(textOf(riding(alone)).split('\n')[5]).toContain('main')
     for (const n of [1, 2, 3, 4, 5, 6]) {
       const scene = build(true, others(n), 40, false)
-      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, n === 1 ? 12 : 18, 'agent', 3])
+      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, n <= 2 ? 12 : 18, 'agent', 3])
     }
   })
 
@@ -383,8 +383,8 @@ describe('浮く絵の上の余白', () => {
     expect(build(true, [], 4, false)).toBeNull()
     expect(build(true, others(1), 11, false).rows).toBe(11)
     expect(build(true, others(1), 10, false)).toBeNull()
-    expect(build(true, others(2), 17, false).rows).toBe(17)
-    expect(build(true, others(2), 16, false)).toBeNull()
+    expect(build(true, others(3), 17, false).rows).toBe(17)
+    expect(build(true, others(3), 16, false)).toBeNull()
     // 右のペインでも、使える行数がちょうどなら同じ
     expect(build(true, [], 5, true).rows).toBe(5)
   })
@@ -394,16 +394,32 @@ describe('浮く絵の上の余白', () => {
     const up = build(true, others(1), 40, false)
     expect([up.rows, rowOf(up, 'a1'), rowOf(up, 'main')]).toEqual([12, 3, 9])
     expect(textOf(draw(up, new Play().wait(500).shot)).split('\n')[11]).toContain('main') // タグがいちばん下の行に入る
-    // 1 体目が消えて、下の 2 体目だけが残ったとき
-    const slots = assignSlots(new Map(), ['a1', 'a2'])
+    // 上の 2 体が消えて、下の 3 体目だけが残ったとき
+    const slots = assignSlots(new Map(), ['a1', 'a2', 'a3'])
     const main: MapNode = { id: 'main', mark: { kind: 'text', text: '●', color: 'claude' }, label: 'main', touches: [] }
-    const down = place(buildScene(main, [others(2)[1]!], WIDTH, T, slots, null, 0), slots, { rows: 40, isFill: false })!
-    expect([down.rows, rowOf(down, 'main'), rowOf(down, 'a2')]).toEqual([12, 3, 9])
-    const both = build(true, others(2), 40, false)
-    expect([both.rows, rowOf(both, 'a1'), rowOf(both, 'main'), rowOf(both, 'a2')]).toEqual([18, 3, 9, 15])
+    const down = place(buildScene(main, [others(3)[2]!], WIDTH, T, slots, null, 0), slots, { rows: 40, isFill: false })!
+    expect([down.rows, rowOf(down, 'main'), rowOf(down, 'a3')]).toEqual([12, 3, 9])
+    const both = build(true, others(3), 40, false)
+    expect([both.rows, rowOf(both, 'a1'), rowOf(both, 'main'), rowOf(both, 'a3')]).toEqual([18, 3, 9, 15])
     // 右のペインでは、1 体でも上下を同じだけ取る
     expect(build(true, others(1), 16, true)).toBeNull()
     expect([rowOf(build(true, others(1)), 'main'), rowOf(build(true, others(2)), 'main')]).toEqual([19, 19])
+  })
+
+  test('R236: 帯では 2 体目を左上に置いて横に並べ、3 体目が増えても左右は動かさない。右のペインでは左下のまま', () => {
+    const at = (scene: Scene, id: string) => {
+      const [n, main] = [id, 'main'].map(x => scene.nodes.find(m => m.id === x)!) as [Scene['nodes'][number], Scene['nodes'][number]]
+      return `${n.col < main.col ? '左' : '右'}${n.row < main.row ? '上' : '下'}`
+    }
+    const two = build(true, others(2), 11, false)
+    expect([two.rows, at(two, 'a1'), at(two, 'a2')]).toEqual([11, '右上', '左上'])
+    const four = build(true, others(4), 40, false)
+    expect(['a1', 'a2', 'a3', 'a4'].map(id => at(four, id))).toEqual(['右上', '左上', '左下', '右下'])
+    const pane = build(true, others(4))
+    expect(['a1', 'a2', 'a3', 'a4'].map(id => at(pane, id))).toEqual(['右上', '左下', '左上', '右下'])
+    // 2 体のどちらの絵とタグも、もう 1 体に隠れない
+    const text = textOf(draw(build(true, others(2), 40, false), new Play().wait(500).shot))
+    for (const n of two.nodes.filter(x => x.kind === 'agent')) expect(text).toContain(n.tag)
   })
 
   test('R234: 右のペインの 40 行の図では、main の位置も浮く高さも変わらない', () => {

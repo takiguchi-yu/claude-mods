@@ -23,6 +23,9 @@ const SLOTS: readonly { h: -1 | 0 | 1; v: -1 | 1 }[] = [
   { h: 0, v: 1 },
 ]
 
+/** 帯での向き。2 体までは上に横に並べて、下の行を取らない（R236）。番号 1 と 2 だけを入れ替える */
+const BAND_SLOTS: typeof SLOTS = [SLOTS[0]!, SLOTS[2]!, SLOTS[1]!, ...SLOTS.slice(3)]
+
 /** isFill は使える行数を埋めるか（右のペイン）。帯では要る行数だけにして、会話の行数を減らさない */
 export type Room = { rows: number; isFill: boolean }
 
@@ -44,7 +47,8 @@ export function place(scene: Scene, slots: ReadonlyMap<string, number>, room: Ro
   const filesOf = (id: string) => scene.edges.filter(e => e.kind !== 'trunk' && e.from === id).flatMap(e => byId.get(e.to) ?? [])
   const main = scene.nodes.find(n => n.kind === 'main')
   if (main === undefined) return null
-  const agents = scene.nodes.filter(n => n.kind === 'agent' || n.kind === 'session').map(node => ({ node, ...SLOTS[slots.get(node.id) ?? 0]! }))
+  const facing = room.isFill ? SLOTS : BAND_SLOTS
+  const agents = scene.nodes.filter(n => n.kind === 'agent' || n.kind === 'session').map(node => ({ node, ...facing[slots.get(node.id) ?? 0]! }))
   const inBand = (v: -1 | 1) => agents.filter(a => a.v === v)
   /** 真上・真下のエージェントのファイルを、その外側に 2 つずつ並べる行数 */
   const extra = (v: -1 | 1) => Math.max(0, ...inBand(v).map(a => (a.h === 0 ? Math.ceil(filesOf(a.node.id).length / 2) : 0)))
