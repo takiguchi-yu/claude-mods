@@ -30,3 +30,11 @@ export function seatOf(viewport: Viewport | undefined): Seat {
 export function seatFromDock(viewport: Viewport, paneBody: number): Seat {
   return seatOf({ ...viewport, columns: viewport.columns + paneBody + DOCK_FRAME + SLACK })
 }
+
+/**
+ * ペインにいるときの、次の席。一気に 110 桁未満まで狭まると、エンジンはペインを入力欄の上（inline）へ動かす。
+ * そこでは viewport.columns が全幅なので、そのまま比べる（R268）
+ */
+export function seatFromPane(placement: string, viewport: Viewport, paneBody: number): Seat {
+  return placement === 'inline' ? seatOf(viewport) : seatFromDock(viewport, paneBody)
+}

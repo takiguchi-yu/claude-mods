@@ -56,7 +56,7 @@ import { parseShow, SHOW_HELP, SHOWS } from './neon/show'
 import { litDigits, partsOf } from './neon/parts'
 import { place } from './neon/place'
 import { Revival } from './revive'
-import { BAND_MIN_ROWS, BAND_SHARE, seatFromDock, seatOf } from './seat'
+import { BAND_MIN_ROWS, BAND_SHARE, seatFromPane, seatOf } from './seat'
 import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, toolUsesIn, Transcript } from './transcript'
 
 const PANE = 'work-pane'
@@ -336,8 +336,8 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     // R152: 右にいる間の viewport は会話の幅なので、全幅に戻して比べる
-    if (e.surface === 'terminal' && e.props.placement === 'dock' && e.viewport !== undefined) {
-      if (seatFromDock(e.viewport, e.props.bodyColumns) === 'band') moveAfterDraw($, 'band')
+    if (e.surface === 'terminal' && (e.props.placement === 'dock' || e.props.placement === 'inline') && e.viewport !== undefined) {
+      if (seatFromPane(e.props.placement, e.viewport, e.props.bodyColumns) === 'band') moveAfterDraw($, 'band') // R268
     }
     return draw($, e, e.props.bodyColumns)
   })

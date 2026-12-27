@@ -121,6 +121,21 @@ describe('出す場所', () => {
     expect(world.closed).toBe(1)
   })
 
+  test('R268: 一気に狭まって入力欄の上へ動いたペインからも、帯へ移る。全画面でない端末では移らない', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on)
+    await start($)
+    await band($, clock, { columns: 215 })
+    const inline = async (isFullscreen: boolean) => {
+      const ui = await $.ui.mount({ ...PANE, surface: 'terminal', viewport: { columns: 108, rows: 81, isFullscreen }, props: { ...PANE.props, placement: 'inline', bodyColumns: 102 } } as never)
+      await clock.settle()
+      await ui.unmount()
+      return world.closed
+    }
+    expect([await inline(false), await inline(true)]).toEqual([0, 1])
+    expect((await band($, clock, { columns: 108 })).join()).toContain('エージェント')
+  })
+
   test('R153・R154: 帯のボタンで欄を切り替えられる', async ($, on) => {
     engine(on)
     const clock = mock.clock(on)
