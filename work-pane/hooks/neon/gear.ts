@@ -1,4 +1,4 @@
-// main の Clawd の小道具（R204・R243）とスポットライト（R252〜R254）: 虫・宝箱・UFO・ブロック・窓・スポットライト・芽を、Clawd の中心からのドットで描く。
+// main の Clawd の小道具（R204・R243）とスポットライト（R252〜R254）と考えごとの雲（R258・R259）: 虫・宝箱・UFO・ブロック・窓・スポットライト・芽を、Clawd の中心からのドットで描く。
 // 高さが足りない帯では、面の外に出た分だけ欠ける。
 import type { FxKind } from '../../types'
 import type { Canvas } from './canvas'
@@ -285,6 +285,28 @@ export function drawLight(canvas: Canvas, p: Point, light: number, t: number, to
       for (const j of [0, 1]) canvas.pixel(p.x + x, y * 2 + j, tone(rest))
     }
   }
+}
+
+/** 考えごとの雲。Clawd の右上に浮かべる */
+const CLOUD = ['....SSSSSSS......', '..SSWWWWWWWSSS...', '.SWWWWWWWWWWWWS..', 'SWWWWWWWWWWWWWWS.', 'SWWWWWWWWWWWWWWWS', 'SWWWWWWWWWWWWWWWS', '.SWWWWWWWWWWWWWS.', '..SSSWWWWWWSSSS..', '.....SSSSSS......'] as const
+const CLOUD_AT = { x: 10, y: -16 } as const
+/** 雲の中の点の色と、点が 1 つ増えるまで（秒） */
+const THOUGHT: Rgb = [40, 90, 170]
+const THOUGHT_S = 0.5
+
+/** 考えている間の雲（R258）。size は 0〜1 で、大きさだけを変える（R259）。薄くすると、重なったノードを暗い雲が覆うため */
+export function drawCloud(canvas: Canvas, p: Point, size: number, t: number, tone: (c: Rgb) => Rgb): void {
+  if (size <= 0) return
+  const b = brushOn(canvas, p, tone)
+  const [wide, high] = [CLOUD[0].length, CLOUD.length]
+  const y = Math.max(b.top, CLOUD_AT.y + Math.round(Math.sin(t * 2) * 0.6)) // 低い帯では、上端に合わせて下げる
+  if (size === 1) for (let k = 0; k < Math.floor(t / THOUGHT_S) % 4; k += 1) for (const [i, j] of SQUARE) b.dot(CLOUD_AT.x + 4 + k * 4 + i, y + 4 + j, THOUGHT)
+  // 小さい間は、元の絵のマスを間引いて、まん中に寄せる
+  const [w, h] = [Math.max(1, Math.round(wide * size)), Math.max(1, Math.round(high * size))]
+  const small = Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => CLOUD[Math.floor(((j + 0.5) * high) / h)]![Math.floor(((i + 0.5) * wide) / w)]!).join(''))
+  b.art(small, CLOUD_AT.x + Math.floor((wide - w) / 2), y + Math.floor((high - h) / 2))
+  b.dot(7, -3, PALETTE['S']!)
+  if (size > 0.5) for (const [i, j] of SQUARE) b.dot(8 + i, -7 + j, PALETTE['S']!)
 }
 
 function drawSprout(b: Brush, t: number): void {

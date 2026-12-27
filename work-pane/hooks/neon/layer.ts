@@ -68,7 +68,7 @@ export function noteEnd(
 }
 
 /** 実行中ずっと続けるアクションを、/work で演じさせる長さ（ms） */
-const HOLD_MS: Partial<Record<Show['kind'], number>> = { test: 3600, build: STACK_S * 1000, ask: 4000 }
+const HOLD_MS: Partial<Record<Show['kind'], number>> = { test: 3600, build: STACK_S * 1000, ask: 4000, think: 5000 }
 
 /** 頼まれたアクションを 1 回演じさせる（R247）。done はサブエージェントの出来事なので、図に居ない id で起こす */
 export function perform($: EngineInterface, show: Show): void {

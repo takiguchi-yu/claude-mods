@@ -20,10 +20,11 @@ const BLAST_S = 0.4
 /** 失敗で赤くずれている長さ（秒）と、復活の点滅の 1 コマ（R181・R208） */
 const RED_S = 0.3
 const BLINK_S = 0.34
-/** 遊び始めるまで・1 つの遊び・次の遊びまでの間（ms。R209） */
+/** 考えごとの雲を出すまで（R258）・遊び始めるまで・1 つの遊び・遊び 1 つと次の雲を合わせた長さ（ms。R209） */
+const THINK_MS = 2000
 export const QUIET_MS = 10_000
 const PLAY_MS = 6000
-export const PLAY_CYCLE_MS = 8000
+export const PLAY_CYCLE_MS = 12_000
 
 /** 質問のアクションの、いちばん短い長さ（ms） */
 export const ASK_MS = 600
@@ -47,6 +48,7 @@ const ACTS = [
   ['browse', 1.1],
   ['plan', 1.4],
   ['look', 0.6],
+  ['think', 4], // 出来事としては /work think だけが起こす（R247）
 ] as const
 const PLAYS = ['eat', 'jump', 'shoot'] as const
 
@@ -84,6 +86,7 @@ export function scenarioOf(shot: Shot, main: string, duty: Duty): Scenario {
     const kind = PLAYS[(shot.hero.plays + Math.floor(played / PLAY_CYCLE_MS)) % PLAYS.length]!
     return { kind, t: (played % PLAY_CYCLE_MS) / 1000 }
   }
+  if (shot.hero.quietMs >= THINK_MS) return { kind: 'think', t: (shot.hero.quietMs - THINK_MS) / 1000 }
   return { kind: 'work' }
 }
 
@@ -152,6 +155,8 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
       return pose(toward, { isMouthOpen: s.t > 0.2 && Math.floor(s.t / 0.15) % 2 === 0 })
     case 'look':
       return pose(s.t < 0.3 ? 'left' : 'right')
+    case 'think': // 雲を見る
+      return pose('right')
     case 'eat':
       return pose('right', { isMouthOpen: pelletShift(s.t) >= 2 })
     case 'jump': {
@@ -347,6 +352,7 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
     case 'browse':
     case 'plan': // 小道具は、ほかのノードより前に描くので、paint.ts が gearOf から描く（R257）
     case 'ask': // 光は、次のアクションに移ったあとも残るので、paint.ts が drawLight で描く（R253）
+    case 'think': // 雲も、次のアクションに移ったあとにしぼむので、drawCloud で描く（R259）
     case 'work':
     case 'sleep':
   }

@@ -249,7 +249,7 @@ describe('main の Clawd', () => {
     const total = [5, 15, 30].map(n => {
       let count = 0
       for (let ms = 1000; ms < 5000; ms += 100) {
-        const aura = draw(scene, new Play().fire(...calls(n)).wait(ms).shot)
+        const aura = draw(scene, new Play().fire(...calls(n)).wait(ms, 'other').shot) // ツールの実行中にして、雲（R258）を出さない
         const at = pixelsOf(aura, main)
         const lit = all.filter(([x, y]) => at(x, y) !== undefined && !(Math.abs(x) <= 6 && y >= -4 && y <= 3))
         // 体から 1 ドット以上離し、足の下にも描かない
@@ -291,13 +291,13 @@ describe('main の Clawd', () => {
     for (const i of [2, 3]) expect(Math.abs(seen[i + 1]![1] - seen[i]![1] - 340)).toBeLessThan(50)
   })
 
-  test('R209: ターンの間に 10 秒静かなら、3 つの遊びを 6 秒ずつ、2 秒空けて順番に演じる', () => {
+  test('R209: ターンの間に 10 秒静かなら、3 つの遊びを 6 秒ずつ、雲を 6 秒挟んで順番に演じる', () => {
     const at = (ms: number) => new Play().wait(ms).story().kind
-    expect([9950, 10_000, 15_950, 16_000, 17_950, 18_000, 26_000, 34_000].map(at)).toEqual(['work', 'eat', 'eat', 'work', 'work', 'jump', 'shoot', 'eat'])
+    expect([9950, 10_000, 15_950, 16_000, 21_950, 22_000, 34_000, 46_000].map(at)).toEqual(['think', 'eat', 'eat', 'think', 'think', 'jump', 'shoot', 'eat'])
     expect(new Play().wait(60_000, 'run').story().kind).toBe('work') // ツールの実行中は遊ばない
     expect(new Play(false).wait(12_000).story().kind).toBe('sleep')
     // 障害物が体の下（左右 6 桁）を通る間は、浮いている
-    for (let ms = 18_000; ms < 24_000; ms += 50) {
+    for (let ms = 22_000; ms < 28_000; ms += 50) {
       const play = new Play().wait(ms)
       const rows = draw(build(true), play.shot).rows
       const main = build(true).nodes.find(n => n.id === 'main')!

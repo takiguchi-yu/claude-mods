@@ -43,7 +43,7 @@ export type Touch = { path: string; kind: 'read' | 'write'; at: number }
 export type Now = { said: string; tool: string; arg: string }
 
 /** ネオンの演出が反応する出来事の種類（R161 の表） */
-export type FxKind = 'read' | 'look' | 'browse' | 'write' | 'run' | 'test' | 'build' | 'pass' | 'commit' | 'push' | 'ask' | 'plan' | 'peer-read' | 'peer-write' | 'send' | 'press' | 'spawn' | 'done' | 'task' | 'turn' | 'fail'
+export type FxKind = 'read' | 'look' | 'browse' | 'write' | 'run' | 'test' | 'build' | 'pass' | 'commit' | 'push' | 'ask' | 'plan' | 'think' | 'peer-read' | 'peer-write' | 'send' | 'press' | 'spawn' | 'done' | 'task' | 'turn' | 'fail'
 
 /**
  * 起きた出来事 1 件（R161）。seq は 1 から増える番号、who は起こしたノードの id、file は触ったファイルの絶対パス、at は時刻。

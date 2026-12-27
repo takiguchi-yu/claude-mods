@@ -152,14 +152,14 @@ describe('コマンドの用途', () => {
 })
 
 describe('用途ごとのアクション', () => {
-  test('R204: 決めた長さだけ演じて足踏みに戻る。2 ドットより高く浮かず、文字も足さない', () => {
+  test('R204: 決めた長さだけ演じて足踏み（2 秒を過ぎていれば雲。R258）に戻る。2 ドットより高く浮かず、文字も足さない', () => {
     const words = (p: Painted) => p.rows.map(r => r.map(x => x.text).join('')).join('\n').match(/[A-Za-z?]+/g)?.sort()
     const plain = words(draw(new Play()))
     const length: [FxKind, number][] = [['push', 2800], ['commit', 2000], ['pass', 1600], ['ask', 600], ['test', 1200], ['build', 1200], ['browse', 1100], ['plan', 1400]]
     for (const [kind, ms] of length) {
       const play = new Play().fire({ kind }).wait(ms - 50)
       expect(play.story().kind).toBe(kind)
-      expect(play.wait(50).story().kind).toBe('work')
+      expect(play.wait(50).story().kind).toBe(ms >= 2000 ? 'think' : 'work')
       for (let at = 0; at < ms; at += 50) {
         const now = new Play().fire({ kind }).wait(at)
         expect(poseOf(now.story(), 0, 'stand').hop).toBeLessThanOrEqual(2)
@@ -337,6 +337,65 @@ describe('テストの虫と、重なる順', () => {
     expect([...cells(full, new Play().wait(2500), body)].filter(c => !lit.has(c))).toEqual([])
     for (const kind of ['push', 'commit', 'build', 'pass', 'test', 'browse', 'plan'] as const)
       for (let ms = 100; ms < 1000; ms += 200) expect([kind, draw(new Play().fire({ kind }).wait(ms)).rows.some(r => r.some(x => x.text.includes('main')))]).toEqual([kind, true])
+  })
+})
+
+describe('考えごとの雲', () => {
+  const DOT = hexOf([40, 90, 170])
+  /** 雲の白のマスの数と、点のドットの数。Clawd の右だけを数える */
+  const cloudOf = (p: Painted) => {
+    let [white, dots] = [0, 0]
+    for (const runs of p.rows.slice(0, main.row)) {
+      let x = 0
+      for (const r of runs) for (const ch of r.text) {
+        if (x > main.col + 6 && x < main.col + 28 && (r.bg === '#ffffff' || (ch === '▀' && r.color === '#ffffff'))) white += 1
+        dots += (r.bg === DOT ? 1 : 0) + (r.color === DOT && ch !== ' ' ? 1 : 0) // 1 マスに上下 2 ドット
+        x += cellsOf(ch)
+      }
+    }
+    return { white, dots }
+  }
+
+  test('R258: ターンの間に 2 秒静かなら雲を出し、点を 1 つずつ増やす。ツールの実行中とターンの外では出さない', () => {
+    expect([1950, 2000, 9950].map(ms => new Play().wait(ms).story().kind)).toEqual(['work', 'think', 'think'])
+    expect(cloudOf(draw(new Play().wait(1950))).white).toBe(0)
+    const dots = [2300, 2600, 3100, 3600, 4100].map(ms => cloudOf(draw(new Play().wait(ms))).dots)
+    expect(dots).toEqual([0, 4, 8, 12, 0])
+    expect(new Play().wait(5000, 'other').shot.hero.cloud).toBe(0)
+    expect(new Play(false).wait(5000).shot.hero.cloud).toBe(0)
+    expect(cloudOf(draw(new Play().wait(5000), null, true)).white).toBe(0) // R182
+  })
+
+  test('R259: 0.3 秒でふくらみ、次のアクションを待たせずに 0.3 秒でしぼむ', () => {
+    const grown = [2100, 2200, 2300].map(ms => cloudOf(draw(new Play().wait(ms))).white)
+    expect(grown[0]).toBeGreaterThan(0)
+    expect([grown[1]! > grown[0]!, grown[2]! > grown[1]!]).toEqual([true, true])
+    const play = new Play().wait(5000).fire({ kind: 'read' })
+    expect(play.story().kind).toBe('read')
+    const sizes = [100, 100, 100].map(ms => play.wait(ms).shot.hero.cloud)
+    expect(sizes[0]).toBeGreaterThan(sizes[1]!)
+    expect([sizes[1]! > 0, sizes[2]! < 1e-9]).toEqual([true, true])
+    // しぼみ切るまでは毎回描き直し、出たままの間は求めない（R211）
+    expect([new Play().wait(2100), new Play().wait(5000), new Play().wait(5000).wait(100, 'other')].map(p => p.stage.isActive())).toEqual([true, false, true])
+    expect(new Play().wait(10_300).shot.hero.cloud).toBeLessThan(1e-9) // 遊びに移ってもしぼむ
+  })
+
+  test('R258: 雲はエージェントの絵と名前より手前に描く。main だけの低い帯でも欠けない', () => {
+    const agent: MapNode = { id: 'a1', mark: { kind: 'spin' }, label: 'Explore a1', touches: [], kind: 'agent', type: 'Explore', badge: { label: '調査中', color: 'suggestion' }, calls: [] }
+    const dotsIn = (nodes: MapNode[]) => {
+      const slots = new Map(nodes.map((n, i) => [n.id, i]))
+      const band = place(buildScene(MAIN_NODE, nodes, 85, 0, slots, null, 0), slots, { rows: 24, isFill: false })!
+      const shades = paintNeon(band, 85, VIEW, new Play().wait(3600).shot, { isSprite: true, isStill: false }).rows.flat()
+      return shades.reduce((n, r) => n + cellsOf(r.text) * ((r.bg === DOT ? 1 : 0) + (r.color === DOT && r.text.trim() !== '' ? 1 : 0)), 0)
+    }
+    expect([dotsIn([]), dotsIn([agent])]).toEqual([12, 12])
+  })
+
+  test('R247・R258: /work think は、ターンの外でも雲を出して、終わるとしぼむ', () => {
+    const play = new Play(false).fire({ kind: 'think', holdMs: 5000 }).wait(1000)
+    expect([play.story().kind, play.shot.hero.cloud]).toEqual(['think', 1])
+    expect(play.wait(4000).story().kind).toBe('sleep')
+    expect(play.wait(300).shot.hero.cloud).toBeLessThan(1e-9)
   })
 })
 

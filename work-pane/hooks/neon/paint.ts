@@ -10,7 +10,7 @@ import { clamp, dim, gold, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
-import { drawGear, drawLight } from './gear'
+import { drawCloud, drawGear, drawLight } from './gear'
 import { gridAt, gridInks } from './grid'
 import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, gearOf, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
@@ -245,7 +245,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   }
 
   // ---- 重ねる順（先に描いたものが手前になる） ----
-  // R257: main の Clawd と名前、アクションの小道具、ほかのノードと名前の順。隠れるのは演じている間だけ
+  // R257: main の Clawd と名前、アクションの小道具、考えごとの雲、ほかのノードと名前の順。隠れるのは演じている間だけ
   const home = main === undefined || !look.isSprite ? undefined : at.get(main.id)
   /** 金色の当たりの小道具は、金に塗り替える（R245） */
   const propInk = hit?.isRare === true ? (c: Rgb) => heroInk(gold(c)) : heroInk
@@ -254,6 +254,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   plan.words.filter(w => isMain(w.id)).forEach(drawWord)
   const gear = look.isStill || cut === 'particles' ? null : gearOf(story, shot.hero.bug)
   if (home !== undefined && gear !== null) drawGear(canvas, gear, home, propInk)
+  if (home !== undefined && !look.isStill && cut !== 'particles') drawCloud(canvas, home, shot.hero.cloud, shot.hero.cloudMs / 1000, heroInk)
   scene.nodes.filter(n => !isMain(n.id)).forEach(drawNode)
   plan.words.filter(w => !isMain(w.id)).forEach(drawWord)
 

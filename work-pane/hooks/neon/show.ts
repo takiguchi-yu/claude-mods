@@ -3,7 +3,7 @@ import type { FxKind } from '../../types'
 import { LEVEL } from './fx'
 
 /** 演じさせられるアクション。ファイルやほかのノードが相手のもの（read・write など）は、相手がいないと絵にならないので入れない */
-export const SHOWS = ['test', 'commit', 'push', 'build', 'browse', 'ask', 'plan', 'turn', 'task', 'done', 'spawn'] as const satisfies readonly FxKind[]
+export const SHOWS = ['test', 'commit', 'push', 'build', 'browse', 'ask', 'plan', 'turn', 'task', 'done', 'spawn', 'think'] as const satisfies readonly FxKind[]
 export type Show = { kind: (typeof SHOWS)[number]; isRare: boolean }
 
 /** 引数の無い /work は null（開閉）、読めない引数は 'unknown' */

@@ -5,9 +5,9 @@ import { GLOW_MS } from '../map'
 import { MAIN } from '../model'
 import { BURST_MS, GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
-import { hash } from './color'
+import { clamp, hash } from './color'
 import { bugOf, LEAVE_S, SHUT_S } from './gear'
-import { ASK_MS, PLAY_CYCLE_MS, QUIET_MS } from './hero'
+import { ASK_MS, PLAY_CYCLE_MS, QUIET_MS, scenarioOf } from './hero'
 import { usesOf } from './shell'
 
 export type Level = 'small' | 'medium' | 'large' | 'failure'
@@ -19,6 +19,7 @@ export const LEVEL: Readonly<Record<FxKind, Level>> = {
   browse: 'small',
   ask: 'small',
   plan: 'small',
+  think: 'small',
   write: 'medium',
   run: 'medium',
   test: 'medium',
@@ -115,6 +116,8 @@ export type Hit = Fx & { level: Level; start: number }
 /** スポットライトがつくまでと、消えるまで（ms。R252・R253） */
 const LIGHT_UP_MS = 300
 const LIGHT_DOWN_MS = 800
+/** 考えごとの雲がふくらむまでと、しぼむまで（ms。R259） */
+const CLOUD_MS = 300
 
 /** ツールの呼び出しとして数える出来事（R206） */
 const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'browse', 'write', 'run', 'test', 'build', 'ask', 'plan', 'spawn', 'task'])
@@ -123,9 +126,9 @@ const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'browse', 'w
  * main の Clawd の時計（R204〜R210）。combo は続いた呼び出しの回数、quietMs はターンの間にツールを使っていない長さ、
  * plays はこれまでに遊んだ数（次の遊びの順番）、wokeAt はターンの外から依頼を受けた時計、
  * begunAt は続けるアクション（R242）が始まった時計、light はスポットライトの明るさ（0〜1。R252・R253）、
- * bug は今回のテストの相手の虫（R256）
+ * bug は今回のテストの相手の虫（R256）、cloud は考えごとの雲の大きさ（0〜1）、cloudMs は雲が出てからの長さ（R258・R259）
  */
-export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number; light: number; bug: number }
+export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number; light: number; bug: number; cloud: number; cloudMs: number }
 
 /** ある時点の演出（R175〜R181）。時計はどれも ms */
 export type Shot = {
@@ -144,7 +147,7 @@ export type Shot = {
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0, bug: 0 } }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0, bug: 0, cloud: 0, cloudMs: 0 } }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -166,6 +169,8 @@ export class Stage {
   private begunAt = Number.NEGATIVE_INFINITY
   private light = 0
   private bug = 0
+  private cloud = 0
+  private cloudFrom = 0
 
   /** 記録のうち、まだ見ていないものを時計 ms で始める。初めて受け取った記録には反応しない（R180） */
   absorb(list: readonly Fx[], ms: number): void {
@@ -230,13 +235,22 @@ export class Stage {
     if (calling !== null) this.touch(ms)
     else if (!isBusy) this.settle(ms)
     this.isBusy = isBusy
-    if (isBusy) this.flow += ms - this.last
+    const passed = ms - this.last
+    if (isBusy) this.flow += passed
     this.shine(ms, calling === 'ask')
     this.last = ms
     this.hits = this.hits.filter(h => ms - h.start < lifeOf(h))
     this.bursts = this.bursts.filter(b => ms - b.at < BURST_MS)
     for (const [who, f] of this.fails) if (ms >= f.until) this.fails.delete(who)
     for (const [who, at] of this.whites) if (ms - at > GLOW_MS) this.whites.delete(who)
+    this.muse(ms, passed, calling)
+  }
+
+  /** 雲を、考えている間は 1 へふくらませ、ほかのアクションに移れば 0 へしぼませる（R259） */
+  private muse(ms: number, passed: number, calling: Running | 'other' | null): void {
+    const { kind } = scenarioOf(this.at(ms), MAIN, { isInTurn: this.isBusy, running: calling === 'other' ? null : calling })
+    if (kind === 'think' && this.cloud === 0) this.cloudFrom = ms
+    this.cloud = clamp(this.cloud + (kind === 'think' ? passed : -passed) / CLOUD_MS, 0, 1)
   }
 
   /** 明るさを、質問が出ている間は 1 へ、終われば 0 へ動かす。途中で向きが変わっても、今の明るさから続ける */
@@ -248,12 +262,12 @@ export class Stage {
 
   /** 毎回描き直すほど速く動くものがあるか */
   isActive(): boolean {
-    return this.hits.length > 0 || this.bursts.length > 0 || this.fails.size > 0 || (this.light > 0 && this.light < 1)
+    return this.hits.length > 0 || this.bursts.length > 0 || this.fails.size > 0 || (this.light > 0 && this.light < 1) || (this.cloud > 0 && this.cloud < 1)
   }
 
   at(ms: number): Shot {
     const age = ms - this.shakeAt
     const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light, bug: this.bug } }
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light, bug: this.bug, cloud: this.cloud, cloudMs: ms - this.cloudFrom } }
   }
 }
