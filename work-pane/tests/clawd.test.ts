@@ -56,8 +56,8 @@ class Play {
     this.stage.absorb(this.list, this.ms)
     return this
   }
-  wait(ms: number, isCalling = false): this {
-    for (const end = this.ms + ms; this.ms < end; ) this.stage.advance((this.ms += 50), this.isBusy, isCalling)
+  wait(ms: number, calling: Running | 'other' | null = null): this {
+    for (const end = this.ms + ms; this.ms < end; ) this.stage.advance((this.ms += 50), this.isBusy, calling)
     return this
   }
   get shot(): Shot {
@@ -180,7 +180,7 @@ describe('main の Clawd', () => {
   test('R204: 依頼のコインは、ターンの外から始まったときだけ落ちる。コマンドの実行中はロケットに乗り続ける', () => {
     expect(new Play(false).fire({ kind: 'send' }).wait(300).story().kind).toBe('send')
     expect(new Play(true).fire({ kind: 'send' }).wait(300).story().kind).toBe('work')
-    const long = new Play().fire({ kind: 'run' }).wait(60_000, true)
+    const long = new Play().fire({ kind: 'run' }).wait(60_000, 'run')
     expect(long.story('run').kind).toBe('run')
     // 相手がどちら側にいても、ロケットの進む右を見る
     for (const side of [-1, 0, 1] as const) expect(poseOf(long.story('run'), side, 'stand').art).toEqual(clawdArt({ eyes: 'right', isMouthOpen: false, feet: 'stand' }))
@@ -237,7 +237,7 @@ describe('main の Clawd', () => {
     const legs = [-4, -2, 2, 4]
     for (let ms = 1000; ms < 3000; ms += 100) {
       for (const n of [0, 30]) {
-        const ride = paintNeon(scene, WIDTH, VIEW, new Play().fire(...calls(n), { kind: 'run' }).wait(ms, true).shot, { isSprite: true, isStill: false, running: 'run' })
+        const ride = paintNeon(scene, WIDTH, VIEW, new Play().fire(...calls(n), { kind: 'run' }).wait(ms, 'run').shot, { isSprite: true, isStill: false, running: 'run' })
         const at = pixelsOf(ride, main)
         // 足は体と同じ色で 2 ドットだけ。その下は、体と似ない白と灰の胴。先は右、炎は左の後ろ
         for (const x of legs) expect([0, 1].map(y => at(x, y))).toEqual([at(0, -6), at(0, -6)])
@@ -268,7 +268,7 @@ describe('main の Clawd', () => {
     expect(five().wait(10_000).shot.hero.combo).toBe(5)
     expect(five().wait(10_050).shot.hero.combo).toBe(0)
     expect(five().wait(10_050).fire({ kind: 'look' }).shot.hero.combo).toBe(1)
-    expect(five().wait(60_000, true).wait(5000).shot.hero.combo).toBe(5)
+    expect(five().wait(60_000, 'run').wait(5000).shot.hero.combo).toBe(5)
     expect(five().fire({ kind: 'fail' }).shot.hero.combo).toBe(0)
     expect(five().fire({ kind: 'fail', who: 'a1' }).shot.hero.combo).toBe(5)
     expect(new Play().shot.hero.combo).toBe(0)
@@ -294,7 +294,7 @@ describe('main の Clawd', () => {
   test('R209: ターンの間に 10 秒静かなら、3 つの遊びを 6 秒ずつ、2 秒空けて順番に演じる', () => {
     const at = (ms: number) => new Play().wait(ms).story().kind
     expect([9950, 10_000, 15_950, 16_000, 17_950, 18_000, 26_000, 34_000].map(at)).toEqual(['work', 'eat', 'eat', 'work', 'work', 'jump', 'shoot', 'eat'])
-    expect(new Play().wait(60_000, true).story().kind).toBe('work') // ツールの実行中は遊ばない
+    expect(new Play().wait(60_000, 'run').story().kind).toBe('work') // ツールの実行中は遊ばない
     expect(new Play(false).wait(12_000).story().kind).toBe('sleep')
     // 障害物が体の下（左右 6 桁）を通る間は、浮いている
     for (let ms = 18_000; ms < 24_000; ms += 50) {
@@ -315,12 +315,12 @@ describe('main の Clawd', () => {
     expect(play.story().kind).toBe('eat')
     expect(play.fire({ kind: 'run' }).story().kind).toBe('run')
     expect(play.wait(10_000).story().kind).toBe('jump')
-    expect(play.wait(50, true).story().kind).toBe('work') // 記録が残る前でも、呼び出しが始まればやめる
+    expect(play.wait(50, 'run').story().kind).toBe('work') // 記録が残る前でも、呼び出しが始まればやめる
     expect(play.wait(10_000).story().kind).toBe('shoot')
   })
 
   test('R211: オーラ・遊び・続いているロケットの間は、毎回の描き直しを求めない', () => {
-    for (const play of [new Play().fire(...calls(30)).wait(3000), new Play().wait(12_000), new Play().fire({ kind: 'run' }).wait(5000, true)]) expect(play.stage.isActive()).toBe(false)
+    for (const play of [new Play().fire(...calls(30)).wait(3000), new Play().wait(12_000), new Play().fire({ kind: 'run' }).wait(5000, 'run')]) expect(play.stage.isActive()).toBe(false)
   })
 
   test('R212: サブエージェントの絵は、main のアクションの間も変わらない', () => {
@@ -349,7 +349,7 @@ describe('浮く絵の上の余白', () => {
     return [-4, -3, -2, -1, 0, 1, 2, 3, 4].every(x => at(x, -4 - hop) === hexOf(BODY))
   }
   /** 実行し続けて、始まりの白い光が消えたところ */
-  const riding = (scene: Scene) => paintNeon(scene, WIDTH, VIEW, new Play().fire({ kind: 'run' }).wait(2500, true).shot, { isSprite: true, isStill: false, running: 'run' })
+  const riding = (scene: Scene) => paintNeon(scene, WIDTH, VIEW, new Play().fire({ kind: 'run' }).wait(2500, 'run').shot, { isSprite: true, isStill: false, running: 'run' })
 
   test('R231: 帯の図は、いちばん上の絵の上に 1 行を空け、ロケットで浮いた main の頭が切れない', () => {
     const alone = build(true, [], 40, false)

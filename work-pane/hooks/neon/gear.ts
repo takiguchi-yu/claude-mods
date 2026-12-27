@@ -1,4 +1,4 @@
-// main の Clawd の小道具（R204・R243）: 虫・宝箱・UFO・ブロック・窓・スポットライト・芽を、Clawd の中心からのドットで描く。
+// main の Clawd の小道具（R204・R243）とスポットライト（R252〜R254）: 虫・宝箱・UFO・ブロック・窓・スポットライト・芽を、Clawd の中心からのドットで描く。
 // 高さが足りない帯では、面の外に出た分だけ欠ける。
 import type { FxKind } from '../../types'
 import type { Canvas } from './canvas'
@@ -6,7 +6,7 @@ import { clamp, dim, hash, mix } from './color'
 import type { Rgb } from './color'
 
 /** 小道具を使うアクション。foe は、テストの失敗で撃ち返す虫（R243） */
-export type GearKind = Extract<FxKind, 'test' | 'pass' | 'commit' | 'push' | 'build' | 'browse' | 'ask' | 'plan'> | 'foe'
+export type GearKind = Extract<FxKind, 'test' | 'pass' | 'commit' | 'push' | 'build' | 'browse' | 'plan'> | 'foe'
 export type Gear = { kind: GearKind; t: number; isRare: boolean }
 
 type Point = { x: number; y: number }
@@ -113,8 +113,6 @@ export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) =>
       return drawStack(b, t % STACK_S)
     case 'browse':
       return drawWindow(b, t)
-    case 'ask':
-      return drawSpotlight(canvas, b, t, p, tone)
     case 'plan':
       return drawSprout(b, t)
   }
@@ -229,16 +227,33 @@ function drawWindow(b: Brush, t: number): void {
   }
 }
 
-/** 光の強さは文字の濃さで付ける。色を暗くすると、16 段の丸め（hexOf）で赤や緑に濁る */
-function drawSpotlight(canvas: Canvas, b: Brush, t: number, p: Point, tone: (c: Rgb) => Rgb): void {
-  for (let k = 0; k < 4; k += 1) b.dot([-9, 9, -8, 8][k]!, [-5, -2, 0, -7][k]! + Math.round(Math.sin(t * 0.8 + k * 2) * 2), [255, 238, 153])
-  const floor = p.y + 2
-  for (let y = 0; y <= Math.min(floor, canvas.rows - 1); y += 1) {
-    const half = Math.round(3 + (y / Math.max(1, floor)) * 9)
+/**
+ * 光の濃さの段。暗い順。ink は文字の色、half は体が半分だけ使うマスの空いた側の色。
+ * 色を計算で暗くすると、16 段の丸め（hexOf）で赤や緑に濁るので、丸めても変わらない色を並べる
+ */
+const BEAM: readonly { glyph: string; ink: Rgb; half: Rgb }[] = [
+  { glyph: '░', ink: [68, 51, 34], half: [17, 17, 34] },
+  { glyph: '░', ink: [102, 85, 34], half: [34, 34, 34] },
+  { glyph: '░', ink: [136, 119, 51], half: [34, 34, 34] },
+  { glyph: '░', ink: [187, 153, 51], half: [51, 51, 34] },
+  { glyph: '▒', ink: [153, 119, 51], half: [85, 68, 34] },
+  { glyph: '▒', ink: [187, 153, 51], half: [102, 85, 34] },
+]
+
+/** 質問が出ている間のスポットライト（R252・R253）。足の行で止め、すぐ下のタグの行には描かない（R254） */
+export function drawLight(canvas: Canvas, p: Point, light: number, t: number, tone: (c: Rgb) => Rgb): void {
+  const step = Math.ceil(clamp(light, 0, 1) * BEAM.length)
+  if (step === 0) return
+  const b = brushOn(canvas, p, tone)
+  if (step > 3) for (let k = 0; k < 4; k += 1) b.dot([-9, 9, -8, 8][k]!, [-5, -2, 0, -7][k]! + Math.round(Math.sin(t * 0.8 + k * 2) * 2), [255, 238, 153])
+  const [core, edge] = [BEAM[step - 1]!, BEAM[Math.max(0, step - 3)]!]
+  const feet = p.y + 1
+  for (let y = 0; y <= Math.min(feet, canvas.rows - 1); y += 1) {
+    const half = Math.round(3 + (y / Math.max(1, feet)) * 9)
     for (let x = -half; x <= half; x += 1) {
-      const isEdge = half - Math.abs(x) < 2
-      canvas.put(p.x + x, y, y === floor ? '▓' : isEdge ? '░' : '▒', tone(y === floor ? [255, 221, 68] : [187, 153, 51]))
-      for (const j of [0, 1]) canvas.pixel(p.x + x, y * 2 + j, tone(isEdge ? [51, 51, 34] : [102, 85, 34])) // 体が半分だけ使うマスの、空いた側
+      const { glyph, ink, half: rest } = half - Math.abs(x) < 2 ? edge : core
+      canvas.put(p.x + x, y, glyph, tone(ink))
+      for (const j of [0, 1]) canvas.pixel(p.x + x, y * 2 + j, tone(rest))
     }
   }
 }

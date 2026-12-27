@@ -6,7 +6,7 @@ import { MAIN } from '../model'
 import { BURST_MS, GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
 import { LEAVE_S, SHUT_S } from './gear'
-import { PLAY_CYCLE_MS, QUIET_MS } from './hero'
+import { ASK_MS, PLAY_CYCLE_MS, QUIET_MS } from './hero'
 import { usesOf } from './shell'
 
 export type Level = 'small' | 'medium' | 'large' | 'failure'
@@ -111,15 +111,19 @@ const lifeOf = (h: Fx): number => Math.max(HIT_MS, h.kind === 'push' ? 2800 : h.
 
 export type Hit = Fx & { level: Level; start: number }
 
+/** スポットライトがつくまでと、消えるまで（ms。R252・R253） */
+const LIGHT_UP_MS = 300
+const LIGHT_DOWN_MS = 800
+
 /** ツールの呼び出しとして数える出来事（R206） */
 const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'browse', 'write', 'run', 'test', 'build', 'ask', 'plan', 'spawn', 'task'])
 
 /**
  * main の Clawd の時計（R204〜R210）。combo は続いた呼び出しの回数、quietMs はターンの間にツールを使っていない長さ、
  * plays はこれまでに遊んだ数（次の遊びの順番）、wokeAt はターンの外から依頼を受けた時計、
- * begunAt は続けるアクション（R242）が始まった時計
+ * begunAt は続けるアクション（R242）が始まった時計、light はスポットライトの明るさ（0〜1。R252・R253）
  */
-export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number }
+export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number; light: number }
 
 /** ある時点の演出（R175〜R181）。時計はどれも ms */
 export type Shot = {
@@ -138,7 +142,7 @@ export type Shot = {
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY } }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0 } }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -158,6 +162,7 @@ export class Stage {
   private plays = 0
   private wokeAt = Number.NEGATIVE_INFINITY
   private begunAt = Number.NEGATIVE_INFINITY
+  private light = 0
 
   /** 記録のうち、まだ見ていないものを時計 ms で始める。初めて受け取った記録には反応しない（R180） */
   absorb(list: readonly Fx[], ms: number): void {
@@ -215,12 +220,13 @@ export class Stage {
     return ms - this.calledAt <= QUIET_MS ? this.combo : 0
   }
 
-  /** 時計を進め、終わった演出を捨てる。方眼はターンの間だけ流す（R200）。isCalling は main のツールが実行中か（R207・R209） */
-  advance(ms: number, isBusy: boolean, isCalling = false): void {
-    if (isCalling) this.touch(ms)
+  /** 時計を進め、終わった演出を捨てる。方眼はターンの間だけ流す（R200）。calling は main の実行中のツール（R207・R209・R252） */
+  advance(ms: number, isBusy: boolean, calling: Running | 'other' | null = null): void {
+    if (calling !== null) this.touch(ms)
     else if (!isBusy) this.settle(ms)
     this.isBusy = isBusy
     if (isBusy) this.flow += ms - this.last
+    this.shine(ms, calling === 'ask')
     this.last = ms
     this.hits = this.hits.filter(h => ms - h.start < lifeOf(h))
     this.bursts = this.bursts.filter(b => ms - b.at < BURST_MS)
@@ -228,14 +234,21 @@ export class Stage {
     for (const [who, at] of this.whites) if (ms - at > GLOW_MS) this.whites.delete(who)
   }
 
+  /** 明るさを、質問が出ている間は 1 へ、終われば 0 へ動かす。途中で向きが変わっても、今の明るさから続ける */
+  private shine(ms: number, isAsking: boolean): void {
+    const isLit = isAsking || this.hits.some(h => h.kind === 'ask' && h.who === MAIN && ms - h.start < (h.holdMs ?? ASK_MS))
+    const passed = ms - this.last
+    this.light = isLit ? Math.min(1, this.light + passed / LIGHT_UP_MS) : Math.max(0, this.light - passed / LIGHT_DOWN_MS)
+  }
+
   /** 毎回描き直すほど速く動くものがあるか */
   isActive(): boolean {
-    return this.hits.length > 0 || this.bursts.length > 0 || this.fails.size > 0
+    return this.hits.length > 0 || this.bursts.length > 0 || this.fails.size > 0 || (this.light > 0 && this.light < 1)
   }
 
   at(ms: number): Shot {
     const age = ms - this.shakeAt
     const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt } }
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light } }
   }
 }

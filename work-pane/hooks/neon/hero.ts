@@ -24,6 +24,9 @@ export const QUIET_MS = 10_000
 const PLAY_MS = 6000
 export const PLAY_CYCLE_MS = 8000
 
+/** 質問のアクションの、いちばん短い長さ（ms） */
+export const ASK_MS = 600
+
 /** 順位の高い順の、アクションと長さ（秒。R204・R205） */
 const ACTS = [
   ['turn', 1.6],
@@ -34,7 +37,7 @@ const ACTS = [
   ['done', 1.2],
   ['send', 1],
   ['spawn', 1.5],
-  ['ask', 0.6],
+  ['ask', ASK_MS / 1000],
   ['test', 1.2],
   ['build', 1.2],
   ['run', 1],
@@ -324,9 +327,9 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
     case 'push':
     case 'build':
     case 'browse':
-    case 'ask':
     case 'plan':
       return drawGear(canvas, { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true }, p, tone)
+    case 'ask': // 光は、次のアクションに移ったあとも残るので、paint.ts が drawLight で描く（R253）
     case 'work':
     case 'sleep':
   }

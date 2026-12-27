@@ -37,7 +37,7 @@ const neon: Skin<NeonScene> = {
   tick: (scene, ms, surface) => {
     const stage = stageOf(surface)
     const wasActive = stage.isActive() // 演出が終わった回も、元の見た目に戻すために描く
-    stage.advance(ms, scene.isBusy, scene.calling !== null)
+    stage.advance(ms, scene.isBusy, scene.calling)
     // ターンの外では方眼を止める（R200）。動いているサブエージェントやサブセッションの線は、../graph.tsx が描き直す
     return wasActive || (scene.isBusy && ms % FLOW_MS === 0)
   },

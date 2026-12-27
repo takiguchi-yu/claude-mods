@@ -10,6 +10,7 @@ import { clamp, dim, gold, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
+import { drawLight } from './gear'
 import { gridAt, gridInks } from './grid'
 import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
@@ -248,6 +249,7 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   const wait = (h: Hit) => (home !== undefined && h.kind === 'write' && h.who === main?.id ? CHARGE_S : 0)
   if (!look.isStill) {
     if (home !== undefined && cut !== 'particles') drawHero(canvas, story, home, road, hit?.isRare === true ? c => heroInk(gold(c)) : heroInk) // R245
+    if (home !== undefined && cut !== 'particles') drawLight(canvas, home, shot.hero.light, sec, heroInk)
     if (home !== undefined) drawAura(canvas, home, aura, ms, heroInk)
     drawBeams(canvas, scene, view, shot, paths, wait)
     drawStars(canvas, scene, view, paths, grows, sec, edgeInk)

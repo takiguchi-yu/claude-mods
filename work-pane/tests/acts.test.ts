@@ -38,8 +38,8 @@ class Play {
     this.stage.absorb(this.list, this.ms)
     return this
   }
-  wait(ms: number, isCalling = false): this {
-    for (const end = this.ms + ms; this.ms < end; ) this.stage.advance((this.ms += 50), this.isBusy, isCalling)
+  wait(ms: number, calling: Running | 'other' | null = null): this {
+    for (const end = this.ms + ms; this.ms < end; ) this.stage.advance((this.ms += 50), this.isBusy, calling)
     return this
   }
   get shot(): Shot {
@@ -203,13 +203,48 @@ describe('用途ごとのアクション', () => {
     for (const kind of ['ask', 'test', 'build'] as const) {
       const play = new Play().wait(3350).fire({ kind })
       for (let ms = 50; ms <= 5000; ms += 50) {
-        const now = play.wait(50, true).story(kind)
+        const now = play.wait(50, kind).story(kind)
         expect(now.kind).toBe(kind)
         expect(Math.abs((now as { t: number }).t - ms / 1000)).toBeLessThan(0.001)
       }
       expect(play.story().kind).toBe('work')
       expect(new Play().wait(500).story(kind).kind).toBe(kind) // 途中から描き始めた図でも演じる
     }
+  })
+
+  test('R252・R253: 光は 0.3 秒でつき、質問の間は続き、終わると 0.8 秒で一方向に薄れる', () => {
+    const play = new Play().fire({ kind: 'ask' })
+    const next = (calling: Running | null) => play.wait(50, calling).shot.hero.light
+    const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(0.001)
+    for (let ms = 50; ms <= 300; ms += 50) near(next('ask'), ms / 300)
+    for (let ms = 0; ms < 5000; ms += 50) near(next('ask'), 1)
+    expect(play.stage.isActive()).toBe(false) // ついたままの間は、毎回は描き直さない
+    for (let ms = 50; ms <= 800; ms += 50) {
+      near(next(null), 1 - ms / 800)
+      expect(play.stage.isActive()).toBe(ms < 800)
+    }
+    // 消える途中でまた質問が出たら、今の明るさから続ける
+    play.fire({ kind: 'ask' }).wait(600, 'ask').wait(400)
+    near(next('ask'), 0.5 + 50 / 300)
+  })
+
+  test('R253: 次のアクションを待たせず、光はそのうしろで薄れる', () => {
+    const play = new Play().fire({ kind: 'ask' }).wait(1000, 'ask').fire({ kind: 'test' }).wait(100, 'test')
+    expect(play.story('test').kind).toBe('test')
+    expect(play.shot.hero.light).toBeGreaterThan(0.5)
+    expect(rightInks(draw(play, 'test')).has(hexOf([80, 255, 150]))).toBe(true)
+    // 光だけの色の数が、薄れるほど減り、最後は 0 になる
+    const beam = (p: Painted) => p.rows.slice(0, main.row - 4).flat().filter(r => /[░▒]/.test(r.text)).length
+    expect(beam(draw(play, 'test'))).toBeGreaterThan(0)
+    expect(beam(draw(play.wait(800, 'test'), 'test'))).toBe(0)
+  })
+
+  test('R254: 光は足の行で止まり、タグの行には何も足さない', () => {
+    const lit = draw(new Play().fire({ kind: 'ask' }).wait(500, 'ask'), 'ask')
+    const text = (row: number) => lit.rows[row]!.map(r => r.text).join('')
+    const tag = lit.rows.findIndex(r => r.some(x => x.text.includes('main')))
+    expect(/[░▒▓]/.test(text(tag - 1))).toBe(true)
+    for (let row = tag; row < lit.rows.length; row += 1) expect(/[░▒▓]/.test(text(row))).toBe(false)
   })
 
   test('R243: テストの失敗だけ、虫に撃たれてから黒焦げになる', () => {
