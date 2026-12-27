@@ -6,7 +6,9 @@ import type { Eyes, Feet } from './clawd'
 import { clamp, dim, hash, INK, mix } from './color'
 import type { Rgb } from './color'
 import type { Hit, Running, Shot } from './fx'
-import { FOE_SHOT_S, LEAVE_S, SHOT_S, SHUT_S, STACK_S } from './gear'
+import { WAVE_S } from './foes'
+import type { Hunt } from './foes'
+import { LEAVE_S, SHUT_S, STACK_S } from './gear'
 import type { Gear } from './gear'
 import { CHAR_EYE, CLAWD_EYE } from './sprites'
 
@@ -98,7 +100,7 @@ const blockAt = (t: number) => 18 - Math.round((t % 1.6) * 20)
 /** 粒の、Clawd の口からの桁。4 桁おきに 1 秒 5 桁で寄ってくる */
 const pelletShift = (t: number) => Math.floor(t * 5) % 4
 
-/** side は相手（ファイルかエージェント）のいる側。feet は足踏みのコマ */
+/** side は相手（ファイル・エージェント・虫）のいる側。feet は足踏みのコマ */
 export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
   const toward: Eyes = side === -1 ? 'left' : side === 1 ? 'right' : 'front'
   const plain = (c: Rgb) => c
@@ -129,11 +131,11 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
     case 'spawn':
       return pose('front', { feet: 'stand', hop: 1 })
     case 'test': {
-      const foe = s.t % FOE_SHOT_S // 敵の弾が足元を通る間、跳んでよける
-      return pose('right', { feet: 'stand', hop: foe > 0.28 && foe < 0.98 ? 2 : 0, dx: s.t % SHOT_S < 0.1 ? -1 : 0 })
+      const wave = s.t % WAVE_S // 撃った反動で、虫と反対へ 1 桁下がる
+      return pose(toward, { dx: wave >= 0.6 && wave < 0.7 ? -side : 0 })
     }
     case 'pass':
-      return pose(s.t < 0.5 ? 'right' : 'front', { feet: 'stand', hop: Math.round(2 * Math.abs(Math.sin(s.t * 5))) })
+      return pose(s.t < 0.5 ? toward : 'front', { feet: 'stand', hop: Math.round(2 * Math.abs(Math.sin(s.t * 5))) })
     case 'commit':
       return pose(s.t < SHUT_S + 0.35 ? 'right' : 'front', { feet: 'stand', hop: s.t >= SHUT_S && s.t < SHUT_S + 0.3 ? 2 : 0 })
     case 'push':
@@ -220,19 +222,25 @@ export function drawAura(canvas: Canvas, p: Point, level: Aura, ms: number, ink:
   }
 }
 
-/** アクションの小道具（R204・R243）。使わないアクションは null */
-export function gearOf(s: Scenario, bug: number): Gear | null {
+/** 虫の出る場面（R260〜R263）。出ないアクションは null */
+export function huntOf(s: Scenario, shot: Shot): Hunt | null {
+  if (s.kind !== 'test' && s.kind !== 'pass' && (s.kind !== 'fail' || !s.isTest)) return null
+  const phase = s.kind === 'test' ? 'fight' : s.kind === 'pass' ? 'win' : 'lose'
+  const { huntSeed: seed, huntFrom } = shot.hero
+  // 途中から描き始めた図は、始まりを知らない。撃ち合いは時計で動かし、結果は 1 組目の虫で演じる
+  const known = (shot.ms - huntFrom) / 1000 - (phase === 'fight' ? 0 : s.t)
+  return { phase, t: s.t, clock: Number.isFinite(huntFrom) ? Math.max(0, known) : phase === 'fight' ? s.t : 0, seed }
+}
+
+/** アクションの小道具（R204）。使わないアクションは null */
+export function gearOf(s: Scenario): Gear | null {
   switch (s.kind) {
-    case 'fail':
-      return s.isTest ? { kind: 'foe', t: s.t, isRare: false, bug } : null
-    case 'test':
-    case 'pass':
     case 'commit':
     case 'push':
     case 'build':
     case 'browse':
     case 'plan':
-      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true, bug }
+      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true }
     default:
       return null
   }
@@ -350,7 +358,7 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
     case 'push':
     case 'build':
     case 'browse':
-    case 'plan': // 小道具は、ほかのノードより前に描くので、paint.ts が gearOf から描く（R257）
+    case 'plan': // 小道具は、ほかのノードより前に描くので、paint.ts が huntOf と gearOf から描く（R257）
     case 'ask': // 光は、次のアクションに移ったあとも残るので、paint.ts が drawLight で描く（R253）
     case 'think': // 雲も、次のアクションに移ったあとにしぼむので、drawCloud で描く（R259）
     case 'work':

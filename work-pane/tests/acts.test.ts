@@ -6,7 +6,7 @@ import { cellsOf } from '../hooks/model'
 import type { Painted, View } from '../hooks/raster'
 import { buildScene } from '../hooks/scene'
 import { launch } from '../hooks/neon/burst'
-import { BUGS, bugOf } from '../hooks/neon/gear'
+import { BUGS, freeSpots, SPOTS, waveOf } from '../hooks/neon/foes'
 import { gold, hexOf, INK, mix } from '../hooks/neon/color'
 import { callingOf, endOf, finaleOf, foremost, isDetached, isRareAt, LEVEL, Stage, startOf } from '../hooks/neon/fx'
 import type { Running, Shot } from '../hooks/neon/fx'
@@ -175,7 +175,6 @@ describe('用途ごとのアクション', () => {
 
   test('R204: 小道具を Clawd の右に描く。動きを減らす設定では描かない（R182）', () => {
     const seen: [FxKind, number, string][] = [
-      ['pass', 100, hexOf(mix([255, 225, 60], INK.white, 0.7))], // 爆発する前の、白く光った虫
       ['commit', 300, hexOf([126, 70, 40])], // 宝箱
       ['push', 1000, hexOf([170, 90, 255])], // UFO
       ['build', 900, hexOf([255, 225, 60])], // 2 つ目のブロック（1 つ目の水色は、タグの色と同じ）
@@ -258,7 +257,7 @@ describe('用途ごとのアクション', () => {
     const play = new Play().fire({ kind: 'ask' }).wait(1000, 'ask').fire({ kind: 'test' }).wait(100, 'test')
     expect(play.story('test').kind).toBe('test')
     expect(play.shot.hero.light).toBeGreaterThan(0.5)
-    expect(BUG_INKS.some(ink => rightInks(draw(play, 'test')).has(ink))).toBe(true)
+    expect(dotsOf(draw(play, 'test'), BUG_INKS).length).toBeGreaterThan(0)
     // 光だけの色の数が、薄れるほど減り、最後は 0 になる
     const beam = (p: Painted) => p.rows.slice(0, main.row - 4).flat().filter(r => /[░▒]/.test(r.text)).length
     expect(beam(draw(play, 'test'))).toBeGreaterThan(0)
@@ -274,38 +273,92 @@ describe('用途ごとのアクション', () => {
   })
 
   test('R243: テストの失敗だけ、虫に撃たれてから黒焦げになる', () => {
-    const bug = hexOf(INK.yellow) // テストの始まりを見ていないときは、まるい虫
-    expect(rightInks(draw(new Play().fire({ kind: 'fail', isTest: true }).wait(100))).has(bug)).toBe(true)
-    expect(rightInks(draw(new Play().fire({ kind: 'fail' }).wait(100))).has(bug)).toBe(false)
+    const bugs = (isTest: boolean) => dotsOf(draw(new Play().fire(isTest ? { kind: 'fail', isTest } : { kind: 'fail' }).wait(600)), BUG_INKS).length
+    expect([bugs(true) > 0, bugs(false)]).toEqual([true, 0]) // テストの始まりを見ていなくても出る
     expect(new Play().fire({ kind: 'fail', isTest: true }).wait(100).story()).toMatchObject({ kind: 'fail', isTest: true })
   })
 })
 
 /** 虫ごとの、ほかに使わない色（まるい虫・てんとう虫・いも虫） */
 const BUG_INKS = ([[255, 225, 60], [110, 118, 150], [80, 255, 150]] as const).map(c => hexOf([...c]))
-/** その虫が出る、出来事の時刻 */
-const timeOf = (bug: number) => Array.from({ length: 200 }, (_, at) => at).find(at => new Play().fire({ kind: 'test', at }).shot.hero.bug === bug)!
+/** 図の中で、その色が付いたドットの位置（main の中心から） */
+function dotsOf(p: Painted, inks: readonly string[]): { x: number; y: number }[] {
+  return p.rows.flatMap((runs, row) => {
+    let x = -main.col
+    return runs.flatMap(r =>
+      [...r.text].flatMap(ch => {
+        const at = x
+        x += cellsOf(ch)
+        const [up, down] = ch === '▀' ? [r.color, r.bg] : ch === '▄' ? [r.bg, r.color] : [undefined, undefined]
+        return [up, down].flatMap((ink, d) => (ink !== undefined && inks.includes(ink) ? [{ x: at, y: (row - main.row) * 2 + d }] : []))
+      }),
+    )
+  })
+}
+const agentOf = (id: string): MapNode => ({ id, mark: { kind: 'spin' }, label: 'Explore a1', touches: [], kind: 'agent', type: 'Explore', badge: { label: '調査中', color: 'suggestion' }, calls: [] })
+/** 最初の組が n 匹になる、テストの時刻 */
+const timeOf = (n: number) => Array.from({ length: 400 }, (_, at) => at).find(at => waveOf(new Play().fire({ kind: 'test', at }).shot.hero.huntSeed, 0, SPOTS).length === n)!
 
 describe('テストの虫と、重なる順', () => {
-  test('R256: 3 種類の小さな虫から 1 匹を選び、通っても落ちても同じ虫が演じる', () => {
-    expect([0, 0.34, 0.67, 0.999].map(bugOf)).toEqual([0, 1, 2, 2])
+  test('R256・R262: 種類は続けて同じにならず、4 回に 1 回だけ 2〜3 匹が別々の方向に出る', () => {
     for (const art of BUGS.flat()) expect([art.length <= 6, art.every(l => l.length === art[0].length && l.length <= 9)]).toEqual([true, true])
-    const counts = [0, 0, 0]
-    for (let at = 0; at < 3000; at += 1) counts[new Play().fire({ kind: 'test', at: 1_790_000_000_000 + at * 7919 }).shot.hero.bug]! += 1
-    expect(counts.every(n => n > 800 && n < 1200)).toBe(true) // どれも同じくらい出る
-    for (const bug of [0, 1, 2]) {
-      const only = (p: Painted) => BUG_INKS.map(ink => rightInks(p).has(ink))
-      const want = [0, 1, 2].map(i => i === bug)
-      const play = new Play().fire({ kind: 'test', at: timeOf(bug) }).wait(1500, 'test')
-      expect(only(draw(play, 'test'))).toEqual(want)
-      expect(play.fire({ kind: 'pass' }).shot.hero.bug).toBe(bug)
-      const failed = new Play().fire({ kind: 'test', at: timeOf(bug) }).wait(1500, 'test').fire({ kind: 'fail', isTest: true }).wait(900)
-      expect(only(draw(failed))).toEqual(want)
+    const [sizes, kinds] = [[0, 0, 0, 0], [0, 0, 0]]
+    for (let seed = 0; seed < 300; seed += 1) {
+      let last = -1
+      for (let k = 0; k < 10; k += 1) {
+        const wave = waveOf(seed * 31, k, SPOTS)
+        expect(new Set(wave.map(f => f.spot)).size).toBe(wave.length)
+        expect(wave[0]!.bug).not.toBe(last)
+        last = wave[0]!.bug
+        sizes[wave.length]! += 1
+        kinds[last]! += 1
+      }
+    }
+    expect([sizes[1]! > 2100 && sizes[1]! < 2400, sizes[2]! > 280, sizes[3]! > 280]).toEqual([true, true, true])
+    expect(kinds.every(n => n > 800 && n < 1200)).toBe(true)
+    expect(waveOf(7, 0, SPOTS)).toEqual(waveOf(7, 0, SPOTS)) // 描き直しても同じ
+  })
+
+  test('R261: 空いている方向だけから選び、続けて同じ方向には出さない。空きが無ければ右に出す', () => {
+    const free = [SPOTS[1]!, SPOTS[4]!, SPOTS[6]!]
+    const seen = new Set<unknown>()
+    for (let seed = 0; seed < 100; seed += 1) for (let k = 0; k < 6; k += 1) {
+      const wave = waveOf(seed, k, free)
+      wave.forEach(f => seen.add(f.spot))
+      expect(wave.every(f => free.includes(f.spot))).toBe(true)
+      expect(waveOf(seed, k + 1, free)[0]!.spot).not.toBe(wave[0]!.spot)
+    }
+    expect(seen.size).toBe(3)
+    expect(waveOf(1, 0, []).map(f => f.spot)).toEqual([SPOTS[0]!])
+    // 右の虫の足元と、左上の虫の頭が塞がっている。上に 7 行しか無い面では、真上の虫も入らない
+    const p = { x: 40, y: 7 }
+    const spots = freeSpots(p, { columns: 85, rows: 30 }, (x, y) => (x === 58 && y === 7) || (x === 23 && y === 0))
+    expect(SPOTS.filter(s => !spots.includes(s))).toEqual([SPOTS[0]!, SPOTS[2]!, SPOTS[3]!])
+    expect(freeSpots({ x: 40, y: 3 }, { columns: 85, rows: 6 }, () => false)).toEqual([SPOTS[0]!, SPOTS[4]!])
+  })
+
+  test('R260・R262: 虫は一発で倒れて消え、3 秒ごとに次の組が出る。2 匹目からは 0.35 秒おきに倒す', () => {
+    const count = (n: number, ms: number) => dotsOf(draw(new Play().fire({ kind: 'test', at: timeOf(n) }).wait(ms, 'test'), 'test'), BUG_INKS).length
+    expect([count(1, 500) > 5, count(1, 1500), count(1, 2900), count(1, 3500) > 5]).toEqual([true, 0, 0, true])
+    expect(waveOf(new Play().fire({ kind: 'test', at: timeOf(3) }).shot.hero.huntSeed, 0, SPOTS).map(f => Math.round(f.hitAt * 100))).toEqual([95, 130, 165])
+    expect([count(3, 1500) > 5, count(3, 2200)]).toEqual([true, 0])
+  })
+
+  test('R263・R243: 結果が出ると、最後の 1 匹が同じ種類と方向のまま、大爆発するか撃ち返す', () => {
+    for (const [at, ms] of [[timeOf(1), 500], [timeOf(1), 2000], [timeOf(3), 1000], [timeOf(2), 4000]] as const) {
+      const play = () => new Play().fire({ kind: 'test', at }).wait(ms, 'test')
+      const { huntSeed } = play().shot.hero
+      const foe = waveOf(huntSeed, Math.floor(ms / 3000), SPOTS).at(-1)!
+      const near = (p: Painted, inks: readonly string[]) => dotsOf(p, inks).filter(d => Math.abs(d.x - foe.spot.x) <= 5 && Math.abs(d.y - foe.spot.y) <= 4).length
+      const lost = draw(play().fire({ kind: 'fail', isTest: true }).wait(900))
+      expect(near(lost, [BUG_INKS[foe.bug]!])).toBeGreaterThan(0)
+      const flash = hexOf(mix(foe.bug === 1 ? [255, 50, 80] : foe.bug === 0 ? [255, 225, 60] : [80, 255, 150], [255, 255, 255], 0.7))
+      expect(near(draw(play().fire({ kind: 'pass' }).wait(100)), [flash])).toBeGreaterThan(3)
+      expect(dotsOf(draw(play().fire({ kind: 'pass' }).wait(700)), [hexOf([255, 255, 255])]).length).toBeGreaterThan(5)
     }
   })
 
-  test('R257: 小道具はほかのノードより手前、main の名前より後ろに描く。光はほかのノードの後ろに描く', () => {
-    const agentOf = (id: string): MapNode => ({ id, mark: { kind: 'spin' }, label: 'Explore a1', touches: [], kind: 'agent', type: 'Explore', badge: { label: '調査中', color: 'suggestion' }, calls: [] })
+  test('R257: 小道具はエージェントより手前、main の名前とファイル名より後ろに描く。光はほかのノードの後ろに描く', () => {
     const slots = new Map([['a1', 0]])
     const crowded = place(buildScene(MAIN_NODE, [agentOf('a1')], 85, 0, slots, null, 0), slots, { rows: 24, isFill: false })!
     const alone = place(buildScene(MAIN_NODE, [], 85, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
@@ -337,6 +390,15 @@ describe('テストの虫と、重なる順', () => {
     expect([...cells(full, new Play().wait(2500), body)].filter(c => !lit.has(c))).toEqual([])
     for (const kind of ['push', 'commit', 'build', 'pass', 'test', 'browse', 'plan'] as const)
       for (let ms = 100; ms < 1000; ms += 200) expect([kind, draw(new Play().fire({ kind }).wait(ms)).rows.some(r => r.some(x => x.text.includes('main')))]).toEqual([kind, true])
+    // 幅 85 桁では、ブロックと窓が右のファイル名に掛かる。それでも名前は欠けない
+    const files = ['think.png', 'cloud-dock.png', 'cloud-band0.png', 'cloud-band1.png']
+    const busy: MapNode = { ...MAIN_NODE, touches: files.map(f => ({ path: `/r/${f}`, kind: 'read' as const, at: 0 })) }
+    const named = place(buildScene(busy, [], 85, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
+    for (const kind of ['build', 'browse', 'commit', 'push', 'test', 'pass'] as const)
+      for (let ms = 300; ms < 1100; ms += 200) {
+        const text = paintNeon(named, 85, VIEW, new Play().fire({ kind }).wait(ms).shot, { isSprite: true, isStill: false }).rows.map(r => r.map(x => x.text).join('')).join('\n')
+        expect([kind, ms, files.filter(f => !text.includes(f))]).toEqual([kind, ms, []])
+      }
   })
 })
 

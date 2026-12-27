@@ -8,11 +8,12 @@ import { drawBurst, GAP_MS } from './burst'
 import { Canvas, sizeOf } from './canvas'
 import { clamp, dim, gold, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
+import { aimOf, drawHunt, freeSpots } from './foes'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
 import { drawCloud, drawGear, drawLight } from './gear'
 import { gridAt, gridInks } from './grid'
-import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, gearOf, poseOf, scenarioOf } from './hero'
+import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, gearOf, huntOf, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
 
 /** 図の 1 回の描画の上限（文字。R183）。エンジンは 10 万字を超えた Client を外す */
@@ -186,7 +187,10 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   const hit = 'hit' in story ? story.hit : undefined
   const mate = hit === undefined ? undefined : story.kind === 'done' ? hit.who : fileId(hit)
   const road = paths.get(scene.edges.find(e => e.from === main?.id && e.to === mate)?.id ?? '') ?? []
-  const lean = road.length === 0 ? 0 : (Math.sign(road[road.length - 1]!.x - road[0]!.x) as -1 | 0 | 1)
+  /** 虫の出る場面と、虫を置いても何も隠さない所（R261） */
+  const hunt = main === undefined ? null : huntOf(story, shot)
+  const free = hunt === null ? [] : freeSpots(at.get(main!.id)!, { columns: width, rows: scene.rows }, (x, y) => plan.owner[y]?.[x] != null)
+  const lean = hunt !== null ? aimOf(hunt, free) : road.length === 0 ? 0 : (Math.sign(road[road.length - 1]!.x - road[0]!.x) as -1 | 0 | 1)
   const aura = look.isStill || !isInTurn || cut === 'particles' ? 0 : auraOf(shot.hero.combo)
   const heroInk = (c: Rgb) => (main === undefined ? c : nodeInk(main.id, c))
 
@@ -245,18 +249,21 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   }
 
   // ---- 重ねる順（先に描いたものが手前になる） ----
-  // R257: main の Clawd と名前、アクションの小道具、考えごとの雲、ほかのノードと名前の順。隠れるのは演じている間だけ
+  // R257: main の Clawd と名前、ファイル名、虫と小道具、考えごとの雲、ほかのノードと名前の順。隠れるのは演じている間だけ
   const home = main === undefined || !look.isSprite ? undefined : at.get(main.id)
   /** 金色の当たりの小道具は、金に塗り替える（R245） */
   const propInk = hit?.isRare === true ? (c: Rgb) => heroInk(gold(c)) : heroInk
   const isMain = (id: string) => id === main?.id
+  const isFirst = (w: Word) => isMain(w.id) || w.part === 'name'
   if (main !== undefined) drawNode(main)
-  plan.words.filter(w => isMain(w.id)).forEach(drawWord)
-  const gear = look.isStill || cut === 'particles' ? null : gearOf(story, shot.hero.bug)
+  plan.words.filter(isFirst).forEach(drawWord)
+  const isPlain = look.isStill || cut === 'particles'
+  if (home !== undefined && hunt !== null && !isPlain) drawHunt(canvas, hunt, free, home, heroInk)
+  const gear = isPlain ? null : gearOf(story)
   if (home !== undefined && gear !== null) drawGear(canvas, gear, home, propInk)
-  if (home !== undefined && !look.isStill && cut !== 'particles') drawCloud(canvas, home, shot.hero.cloud, shot.hero.cloudMs / 1000, heroInk)
+  if (home !== undefined && !isPlain) drawCloud(canvas, home, shot.hero.cloud, shot.hero.cloudMs / 1000, heroInk)
   scene.nodes.filter(n => !isMain(n.id)).forEach(drawNode)
-  plan.words.filter(w => !isMain(w.id)).forEach(drawWord)
+  plan.words.filter(w => !isFirst(w)).forEach(drawWord)
 
   /** main が書くときは、力をためてから撃つ（R204） */
   const wait = (h: Hit) => (home !== undefined && h.kind === 'write' && h.who === main?.id ? CHARGE_S : 0)

@@ -6,7 +6,7 @@ import { MAIN } from '../model'
 import { BURST_MS, GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
 import { clamp, hash } from './color'
-import { bugOf, LEAVE_S, SHUT_S } from './gear'
+import { LEAVE_S, SHUT_S } from './gear'
 import { ASK_MS, PLAY_CYCLE_MS, QUIET_MS, scenarioOf } from './hero'
 import { usesOf } from './shell'
 
@@ -126,9 +126,9 @@ const CALLS: ReadonlySet<FxKind> = new Set<FxKind>(['read', 'look', 'browse', 'w
  * main の Clawd の時計（R204〜R210）。combo は続いた呼び出しの回数、quietMs はターンの間にツールを使っていない長さ、
  * plays はこれまでに遊んだ数（次の遊びの順番）、wokeAt はターンの外から依頼を受けた時計、
  * begunAt は続けるアクション（R242）が始まった時計、light はスポットライトの明るさ（0〜1。R252・R253）、
- * bug は今回のテストの相手の虫（R256）、cloud は考えごとの雲の大きさ（0〜1）、cloudMs は雲が出てからの長さ（R258・R259）
+ * huntSeed は今回のテストに出る虫を決める数、huntFrom はそのテストが始まった時計（R256・R260〜R263）、cloud は考えごとの雲の大きさ（0〜1）、cloudMs は雲が出てからの長さ（R258・R259）
  */
-export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number; light: number; bug: number; cloud: number; cloudMs: number }
+export type HeroClock = { combo: number; quietMs: number; plays: number; wokeAt: number; begunAt: number; light: number; huntSeed: number; huntFrom: number; cloud: number; cloudMs: number }
 
 /** ある時点の演出（R175〜R181）。時計はどれも ms */
 export type Shot = {
@@ -147,7 +147,7 @@ export type Shot = {
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0, bug: 0, cloud: 0, cloudMs: 0 } }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0, huntSeed: 0, huntFrom: Number.NEGATIVE_INFINITY, cloud: 0, cloudMs: 0 } }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -168,7 +168,8 @@ export class Stage {
   private wokeAt = Number.NEGATIVE_INFINITY
   private begunAt = Number.NEGATIVE_INFINITY
   private light = 0
-  private bug = 0
+  private huntSeed = 0
+  private huntFrom = Number.NEGATIVE_INFINITY
   private cloud = 0
   private cloudFrom = 0
 
@@ -192,8 +193,11 @@ export class Stage {
   private begin(ev: Fx, ms: number): void {
     const level = LEVEL[ev.kind]
     if (ev.who === MAIN) this.beginMain(ev.kind, ms)
-    // R256: 乱数の代わりに出来事の時刻から決め、描き直しても同じ虫にする。結果が出るまで替えない
-    if (ev.who === MAIN && ev.kind === 'test') this.bug = bugOf(hash(ev.at % 100_000, ev.seq))
+    if (ev.who === MAIN && ev.kind === 'test') {
+      // R256: 乱数の代わりに出来事の時刻から決め、描き直しても同じ虫にする
+      this.huntSeed = Math.floor(hash(ev.at % 100_000, ev.seq) * 10_000)
+      this.huntFrom = ms
+    }
     this.hits.push({ ...ev, level, start: ms })
     if (ms - (this.whites.get(ev.who) ?? Number.NEGATIVE_INFINITY) >= GAP_MS) this.whites.set(ev.who, ms)
     if (level === 'failure') {
@@ -268,6 +272,6 @@ export class Stage {
   at(ms: number): Shot {
     const age = ms - this.shakeAt
     const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light, bug: this.bug, cloud: this.cloud, cloudMs: ms - this.cloudFrom } }
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light, huntSeed: this.huntSeed, huntFrom: this.huntFrom, cloud: this.cloud, cloudMs: ms - this.cloudFrom } }
   }
 }
