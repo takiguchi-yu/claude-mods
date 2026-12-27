@@ -338,3 +338,59 @@ describe('main の Clawd', () => {
       for (let ms = 100; ms < 1700; ms += 200) expect(sizeOf(draw(scene, new Play().fire(...calls(30), { kind, file: '/r/api.ts' }).wait(ms).shot).rows)).toBeLessThanOrEqual(MAX_CHARS)
   })
 })
+
+describe('浮く絵の上の余白', () => {
+  const others = (n: number): MapNode[] => Array.from({ length: n }, (_, i) => ({ ...agent, id: `a${i + 1}` }))
+  /** いちばん上のノード */
+  const topOf = (scene: Scene) => scene.nodes.filter(n => n.kind !== 'file').reduce((a, b) => (b.row < a.row ? b : a))
+  /** 絵の頭の 1 段（体の幅 9 ドット）が、hop ドット浮いた高さにあるか */
+  const headAt = (p: Painted, n: { col: number; row: number }, hop: number) => {
+    const at = pixelsOf(p, n)
+    return [-4, -3, -2, -1, 0, 1, 2, 3, 4].every(x => at(x, -4 - hop) === hexOf(BODY))
+  }
+  /** 実行し続けて、始まりの白い光が消えたところ */
+  const riding = (scene: Scene) => paintNeon(scene, WIDTH, VIEW, new Play().fire({ kind: 'run' }).wait(2500, true).shot, { isSprite: true, isStill: false, isRunning: true })
+
+  test('R231: 帯の図は、いちばん上の絵の上に 1 行を空け、ロケットで浮いた main の頭が切れない', () => {
+    const alone = build(true, [], 40, false)
+    expect([alone.rows, topOf(alone).id, topOf(alone).row]).toEqual([6, 'main', 3])
+    expect(headAt(riding(alone), topOf(alone), 2)).toBe(true)
+    // タグは絵の下の、図のいちばん下の行に残る
+    expect(textOf(riding(alone)).split('\n')[5]).toContain('main')
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      const scene = build(true, others(n), 40, false)
+      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, 18, 'agent', 3])
+    }
+  })
+
+  test('R231: 帯で弾んだエージェントの絵は、図の外に出ずに全部のドットが残る', () => {
+    const scene = build(true, others(1), 40, false)
+    const n = topOf(scene)
+    const count = (ms: number) => {
+      const at = pixelsOf(draw(scene, new Play().fire({ kind: 'look', who: n.id }).wait(ms).shot), n)
+      let dots = 0
+      for (let y = -6; y < 4; y += 1) for (let x = -5; x <= 5; x += 1) if (at(x, y) !== undefined) dots += 1
+      return { dots, isUp: at(-3, -6) !== undefined || at(3, -6) !== undefined }
+    }
+    expect([count(150).isUp, count(1500).isUp]).toEqual([true, false])
+    expect(count(150).dots).toBe(count(1500).dots)
+  })
+
+  test('R232・R233: 余白が入らない高さでは、ドット絵のまま浮かせない。余白を除いても入らなければドット絵にしない', () => {
+    const low = build(true, [], 5, false)
+    expect([low.rows, topOf(low).row]).toEqual([5, 2])
+    expect(headAt(riding(low), topOf(low), 0)).toBe(true)
+    expect(build(true, [], 4, false)).toBeNull()
+    expect(build(true, others(1), 17, false).rows).toBe(17)
+    expect(build(true, others(1), 16, false)).toBeNull()
+    // 右のペインでも、使える行数がちょうどなら同じ
+    expect(build(true, [], 5, true).rows).toBe(5)
+  })
+
+  test('R234: 右のペインの 40 行の図では、main の位置も浮く高さも変わらない', () => {
+    const scene = build(true, [], 40, true)
+    const main = scene.nodes.find(n => n.id === 'main')!
+    expect([scene.rows, main.row]).toEqual([40, 19])
+    expect(headAt(riding(scene), main, 2)).toBe(true)
+  })
+})

@@ -10,6 +10,8 @@ const MAX_ROWS = 40
 const BLOCK = SPRITE_ROWS + 1
 /** main とエージェントの中心の間。絵とタグと、線の見える 1 行分 */
 const APART = BLOCK + 1
+/** いちばん上の絵の上に空ける行。絵は 2 ドット（1 行）まで浮く（R231） */
+const HEADROOM = 1
 
 /** 置き場の番号ごとの向き（R79 と同じ番号。0 右上・1 左下・2 左上・3 右下・4 真上・5 真下） */
 const SLOTS: readonly { h: -1 | 0 | 1; v: -1 | 1 }[] = [
@@ -61,10 +63,14 @@ export function place(scene: Scene, slots: ReadonlyMap<string, number>, room: Ro
   const needed = Math.max(2 * half + BLOCK, crowd)
   const limit = Math.min(MAX_ROWS, room.rows)
   if (needed > limit) return null
-  const rows = room.isFill ? limit : needed
+  /** 余白を足さないときの、いちばん上の絵の上の行数。上にエージェントがいなければ main がいちばん上 */
+  const overhead = inBand(-1).length > 0 ? half - APART : half
+  const lift = Math.max(0, HEADROOM - overhead)
+  // 余白が入らない高さでは、記号に変えずに余白を諦める（R232・R233）。はみ出す分は drawSprite が浮かせない
+  const rows = room.isFill ? limit : Math.min(limit, Math.max(needed, 2 * half + BLOCK + lift))
 
-  const mid = Math.floor((rows - 1) / 2)
-  const topRow = Math.min(mid - APART, Math.max(above + 2, Math.round(0.17 * (rows - 1))))
+  const mid = Math.max(Math.floor((rows - 1) / 2), Math.min(half + 2 + lift, rows - 3 - half))
+  const topRow = Math.min(mid - APART, Math.max(above + 2, 2 + HEADROOM, Math.round(0.17 * (rows - 1))))
   const bottomRow = Math.max(mid + APART, Math.min(rows - 3 - below, Math.round(0.82 * (rows - 1))))
   const at = new Map<string, { col: number; row: number; side: -1 | 0 | 1 }>()
   const wide = scene.columns - 1

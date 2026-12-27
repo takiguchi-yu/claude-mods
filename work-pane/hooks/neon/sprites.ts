@@ -54,11 +54,12 @@ export const KIND_INK: Readonly<Record<SceneKind, Rgb>> = { main: CLAWD, session
  */
 export type SpriteLook = { frame: 0 | 1; tone: (c: Rgb) => Rgb; hop: number; white: number; gathered: number; jolt: number | null; art?: readonly string[]; dx?: number }
 
-/** 絵を、中心が（cx, cy）のマスに来るように描く */
+/** 絵を、中心が（cx, cy）のマスに来るように描く。上端が面の外に出る分は浮かせない（R232） */
 export function drawSprite(canvas: Canvas, kind: SpriteKind, cx: number, cy: number, look: SpriteLook): void {
   const art = look.art ?? SPRITES[kind][look.frame]
   const left = cx + (look.dx ?? 0) - Math.floor(art[0]!.length / 2)
-  const top = cy * 2 - art.length / 2 - look.hop
+  const rest = cy * 2 - art.length / 2
+  const top = rest - Math.min(look.hop, Math.max(0, rest))
   const dots = new Map<string, Rgb>()
   art.forEach((line, j) => {
     const slip = look.jolt === null ? 0 : Math.round((hash(j, look.jolt) - 0.5) * 5)

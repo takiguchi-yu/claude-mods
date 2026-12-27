@@ -684,7 +684,10 @@ describe('枠・数値・背景', () => {
     // 図と注記のほかに 10 行（ボタン・枠 2・見出し・凡例・区切り線・インスペクタ 3・ヒント）を使い、4 行をほかの mod に空ける
     const enough = tall.scene.rows + tall.scene.notes.length + 10 + 4
     expect((await open(enough)).scene.isSprite).toBe(true)
-    expect((await open(enough - 1)).scene.isSprite).toBe(false)
+    // R232・R233: 1 行少なければ絵の上の余白を諦め、もう 1 行少なければ記号にする
+    const low = (await open(enough - 1)).scene
+    expect([low.isSprite, low.rows]).toEqual([true, tall.scene.rows - 1])
+    expect((await open(enough - 2)).scene.isSprite).toBe(false)
   })
 
   for (const neon of [true, false])
