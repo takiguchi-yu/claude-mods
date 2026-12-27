@@ -77,6 +77,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 - 同じイベントに、matcher の無いフックを 2 つ登録できない。ツール・送信・ターンの出来事は、`register.tsx` のフックから `noteStart`・`noteEnd`・`noteFx` を呼んで知らせる
 - `on` と `$` は、最上位の関数にしか渡せない（クラスやオブジェクトのメソッドには渡せない）。`read`・`update` に渡す atom は、同じファイルで宣言する。`fx`・`isOpen`・`turnAt` は `layer.ts` にも同じ宣言があり、`shape` を上げるときは両方を上げる
 - `Client` は 1 回の描画が 10 万字を超えると外れる。`paint.ts` が 9 万字で方眼、火花と花火の順に省く
+- `Client` は 1 回の描画が 1 秒（実時間）を超えても外れ、同じ `key` では二度と描かれない。グラフは `hooks/revive.ts` の間を空けて、新しい `key` で出し直す
 - `Underlay` は全画面の端末でだけ出て、文字の無いマスにだけ見える。右のペインは不透明なので、グラフの中の方眼は `paint.ts` が別に描く
 
 ## しないこと

@@ -55,6 +55,7 @@ import { coverWith, installNeon, noteEnd, noteFx, noteStart, perform, recentFx }
 import { parseShow, SHOW_HELP, SHOWS } from './neon/show'
 import { litDigits, partsOf } from './neon/parts'
 import { place } from './neon/place'
+import { Revival } from './revive'
 import { BAND_MIN_ROWS, BAND_SHARE, seatFromDock, seatOf } from './seat'
 import { askingAfter, bodyOf, lastStepOf, lastToolOf, projectDirOf, scanTouches, toolUsesIn, Transcript } from './transcript'
 
@@ -131,6 +132,8 @@ const callTimes = new Map<string, number[]>()
 let mainCalls: (Running | 'other')[] = []
 /** グラフに Clawd を出しているか（R249）。clawd はドット絵、glyph は 1 文字の記号、hidden はほかの欄や表示。まだ描いていなければ null */
 let stageKind: 'clawd' | 'glyph' | 'hidden' | null = null
+/** 外れたグラフの出し直し（R266） */
+const graphs = new Revival(['neon', 'graph'])
 /** 開いてから演じるまで（ms。R250）。描き始めたときの記録には反応しない（R180）ので、描き始めるのを待つ */
 const OPENING_MS = 1000
 /** サブセッションごとの、数えた tool_use の ID（R134）。ログを重ねて読み返すので、同じ呼び出しを 2 回数えない */
@@ -318,6 +321,17 @@ export const register: Register = (on, options) => {
     if (e.agentId === undefined) await update($, turnAt, () => null) // R107: 中断で終わったときも止める
     if (e.agentId === undefined && (await read($, isOpen))) refreshDiff($)
     return result
+  })
+
+  // R266・R267: 外れたグラフを、間を空けて出し直す
+  on('ui.fault', async ($, e, next) => {
+    const wait = graphs.fell(e.element, e.phase, await $.clock.now())
+    if (wait !== null)
+      $.clock.after(wait, () => {
+        graphs.revive()
+        $.ui.invalidate('ui.render')
+      })
+    return next(e)
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -790,9 +804,9 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     if (isStage) stageKind = placed === null ? 'glyph' : 'clawd'
     mapBody =
       glow === null ? (
-        <Client key="graph" module="./graph.tsx" props={scene} />
+        <Client key={graphs.keyOf('graph')} module="./graph.tsx" props={scene} />
       ) : (
-        <Client key="neon" module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($) }} />
+        <Client key={graphs.keyOf('neon')} module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($) }} />
       )
   } else
     mapBody = (

@@ -6,6 +6,7 @@ import type { Engine } from 'claude-code/testing'
 import type { NeonScene } from '../hooks/neon/graph'
 import { hexOf, tint } from '../hooks/neon/color'
 import { MAX_CHARS } from '../hooks/neon/paint'
+import { Revival } from '../hooks/revive'
 import { agentInfo, bytes, engine, PANE, ROOT, WORK } from './engine'
 
 const T0 = 1_000_000
@@ -945,5 +946,45 @@ describe('用途ごとの出来事と /work <名前>', () => {
     await clock.advance(1000)
     await clock.settle()
     expect(toasts.length).toBe(1)
+  })
+})
+
+// テストのエンジンは ui.fault を起こせないので、フックが使う Revival を直に確かめる。フックは、待ってから描き直すだけ
+describe('外れたグラフ', () => {
+  test('R266: 外されるたびに新しい key で出し直し、間は倍にして 30 秒までにする', () => {
+    const graphs = new Revival(['neon', 'graph'])
+    const waits: (number | null)[] = []
+    expect(graphs.keyOf('neon')).toBe('neon')
+    for (let i = 0; i < 7; i += 1) {
+      waits.push(graphs.fell(graphs.keyOf('neon'), i % 2 === 0 ? 'render' : 'run', T0 + i * 31_000))
+      graphs.revive()
+    }
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000])
+    expect([graphs.keyOf('neon'), graphs.keyOf('graph')]).toEqual(['neon#7', 'graph#7'])
+  })
+
+  test('R266: 60 秒外されなければ、間を 1 秒に戻す', () => {
+    const second = (gap: number) => {
+      const graphs = new Revival(['neon'])
+      graphs.fell('neon', 'render', T0)
+      graphs.revive()
+      return graphs.fell('neon#1', 'render', T0 + gap)
+    }
+    expect([second(59_999), second(60_000)]).toEqual([2000, 1000])
+  })
+
+  test('R266: 待っている間の知らせ、前のグラフの知らせ、ほかの部品の知らせは数えない', () => {
+    const graphs = new Revival(['neon', 'graph'])
+    expect(graphs.fell('cost', 'render', T0)).toBeNull()
+    expect(graphs.fell('neon', 'render', T0)).toBe(1000)
+    expect(graphs.fell('neon', 'render', T0 + 10)).toBeNull()
+    expect(graphs.keyOf('neon')).toBe('neon') // 待っている間は、描き直しても同じ key のまま
+    graphs.revive()
+    expect(graphs.fell('neon', 'render', T0 + 1000)).toBeNull()
+    expect(graphs.fell('neon#1', 'render', T0 + 2000)).toBe(2000)
+  })
+
+  test('R267: 読み込めなかったグラフは出し直さない', () => {
+    expect(new Revival(['neon']).fell('neon', 'load', T0)).toBeNull()
   })
 })
