@@ -42,30 +42,52 @@ const piecesOf = (cell: string, ctx: LinkContext | undefined): Piece[] =>
     ...(span.href === undefined ? {} : { href: span.href }),
   }))
 
-// Greedy wrap over characters; a break prefers the last space on the line.
-const wrapCell = (cell: string, width: number, ctx: LinkContext | undefined): Line[] => {
-  const chars: { ch: string; piece: Piece }[] = []
-  for (const piece of piecesOf(cell, ctx)) for (const ch of piece.text) chars.push({ ch, piece })
+// Wide characters that may not open a line, nor (NO_END) close one: Japanese line-breaking rules (kinsoku).
+const NO_START = '、。，．・：；？！）］｝」』】〉》〕ーァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎ々ゝゞヽヾ'
+const NO_END = '（［｛「『【〈《〔'
+// Narrow ones count only right against a wide character; between narrow text, spaces alone decide.
+const NO_START_NARROW = ')]},.:;!?…‥'
+const NO_END_NARROW = '([{'
 
-  const rows: { ch: string; piece: Piece }[][] = []
-  let row: { ch: string; piece: Piece }[] = []
-  let used = 0
-  for (const entry of chars) {
-    const w = cellWidth(entry.ch)
-    if (used + w > width && row.length > 0) {
-      const space = row.map(r => r.ch).lastIndexOf(' ')
-      if (entry.ch !== ' ' && space > 0) {
-        rows.push(row.slice(0, space))
-        row = row.slice(space + 1)
-      } else {
-        rows.push(row)
-        row = []
+const canBreak = (before: string, after: string): boolean => {
+  if (NO_START.includes(after) || NO_END.includes(before)) return false
+  if (before === ' ' || after === ' ') return true
+  // A combining mark or joiner stays with the character it modifies.
+  if (cellWidth(after) === 0 || before === '\u200d') return false
+  if (NO_START_NARROW.includes(after) || NO_END_NARROW.includes(before)) return false
+  return cellWidth(before) === 2 || cellWidth(after) === 2
+}
+
+type Entry = { ch: string; piece: Piece }
+const entriesWidth = (entries: Entry[]) => entries.reduce((sum, e) => sum + cellWidth(e.ch), 0)
+
+// Splits an overfull row at its last break that leaves both parts within the
+// width, dropping the space broken at; with no such break, before the last character.
+const breakRow = (row: Entry[], width: number): [Entry[], Entry[]] => {
+  for (let k = row.length - 1; k > 0; k--) {
+    if (!canBreak(row[k - 1]?.ch ?? '', row[k]?.ch ?? '')) continue
+    const head = row.slice(0, row[k - 1]?.ch === ' ' ? k - 1 : k)
+    const rest = row.slice(row[k]?.ch === ' ' ? k + 1 : k)
+    // Dropping the space can bring a mark to the line's edge.
+    if (NO_START.includes(rest[0]?.ch ?? ' ') || NO_END.includes(head[head.length - 1]?.ch ?? ' ')) continue
+    if (entriesWidth(head) > 0 && entriesWidth(rest) <= width) return [head, rest]
+  }
+  return [row.slice(0, -1), row.slice(-1)]
+}
+
+// Greedy wrap over characters.
+const wrapCell = (cell: string, width: number, ctx: LinkContext | undefined): Line[] => {
+  const rows: Entry[][] = []
+  let row: Entry[] = []
+  for (const piece of piecesOf(cell, ctx)) {
+    for (const ch of piece.text) {
+      row.push({ ch, piece })
+      if (row.length > 1 && entriesWidth(row) > width) {
+        const [head, rest] = breakRow(row, width)
+        rows.push(head)
+        row = rest
       }
-      used = row.reduce((sum, r) => sum + cellWidth(r.ch), 0)
-      if (entry.ch === ' ' && row.length === 0) continue
     }
-    row.push(entry)
-    used += w
   }
   rows.push(row)
 
