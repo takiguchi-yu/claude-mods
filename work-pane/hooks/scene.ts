@@ -41,8 +41,8 @@ export type SceneNode = {
  */
 export type SceneEdge = { id: string; from: string; to: string; kind: 'trunk' | 'read' | 'write'; at: number; isFresh: boolean; isLive: boolean; isFlowing: boolean; flow: Flow }
 
-/** graph.tsx に渡す場面。notes は図の下に出す行（R71・R73）。frame は流し続ける点のコマの起点（R104） */
-export type Scene = { columns: number; rows: number; nodes: SceneNode[]; edges: SceneEdge[]; notes: string[]; frame: number }
+/** graph.tsx に渡す場面。notes は図の下に出す行（R71・R73）。frame は流し続ける点のコマの起点（R104）。isFigureOnly なら図の下に何も出さない（R270） */
+export type Scene = { columns: number; rows: number; nodes: SceneNode[]; edges: SceneEdge[]; notes: string[]; frame: number; isFigureOnly?: boolean }
 
 /** 差分の欄の材料（R115 の 3 行目の行数と、2 行目の相対パス） */
 export type SceneDiff = { root: string; files: readonly DiffFile[] }

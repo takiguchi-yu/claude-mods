@@ -794,13 +794,15 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
       </Text>
     )
   // R104: 流し続ける点のコマは、描いた時刻のコマから数える
-  const scene = Client === null ? null : buildScene(mainNode, otherNodes, inner, now, mapSlots, state.kind === 'files' ? { root: state.root, files: state.files } : null, Math.floor(now / TRUNK_MS))
+  const built = Client === null ? null : buildScene(mainNode, otherNodes, inner, now, mapSlots, state.kind === 'files' ? { root: state.root, files: state.files } : null, Math.floor(now / TRUNK_MS))
+  const scene = built === null ? null : { ...built, isFigureOnly: isBand } // R270
   let mapBody: RenderElement
   /** 図の下に余る行数（R215） */
   let spare = 0
   if (scene !== null && Client !== null) {
-    // R168・R169: 図に使える行数は、ほかの行（枠・見出し・ボタン・凡例・区切り線・インスペクタ・ヒント）を引いた残り
-    const taken = 10 + scene.notes.length + (isBand ? 0 : 3 + 1 + (asking > 0 ? 1 : 0) + (bars === null ? 0 : 1))
+    // R168・R169・R271: 図に使える行数は、ほかの行を引いた残り。どの席でも枠 2・見出し・ボタン・凡例の 5 行を使い、
+    // ペインでは図の下（注記・区切り線・インスペクタ 3・ヒント）と状況の欄が加わる
+    const taken = 5 + (isBand ? 0 : 5 + scene.notes.length + 3 + 1 + (asking > 0 ? 1 : 0) + (bars === null ? 0 : 1))
     const room = (e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows) - taken
     const fitted = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand })
     const { isSprite, wait } = glow === null ? { isSprite: false, wait: null } : sprites.look(e.component, fitted !== null, now) // R269
@@ -886,8 +888,8 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
             </Box>,
             null,
             shownView === 'map' ? graphBody : agentBody,
-            // R121: キーとクリックを受けるのは Client だけなので、Client のある画面でだけ操作のヒントを出す
-            shownView === 'map' && Client !== null ? (
+            // R121: キーとクリックを受けるのは Client だけなので、Client のある画面でだけ操作のヒントを出す。帯では出さない（R270）
+            shownView === 'map' && Client !== null && !isBand ? (
               <Text key="hint" dimColor>
                 {fit(MAP_HINT, inner)}
               </Text>

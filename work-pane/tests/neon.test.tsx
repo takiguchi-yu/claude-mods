@@ -563,7 +563,7 @@ async function openBand($: Engine, clock: ReturnType<typeof mock.clock>, maxRows
     props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows, bodyColumns: 115, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
   } as never)
   await clock.settle()
-  return ui
+  return ui as unknown as Ui // as never で渡すと、端末だけの操作（pointer・key）が型から消えるため
 }
 
 describe('枠・数値・背景', () => {
@@ -663,10 +663,66 @@ describe('枠・数値・背景', () => {
     await ui.unmount()
   })
 
-  test('R191: 帯では、状況のバーを出さず、ほかの mod の分を空けた行数に収める', async ($, on) => {
+  for (const neon of [true, false])
+    test(`R270・R272: 帯では図の下に何も出さず、クリックとキーでの強調は残す（neon: ${neon}）`, { options: { neon } }, async ($, on) => {
+      const world = engine(on)
+      const clock = mock.clock(on, { now: T0 })
+      tools(on)
+      world.agents = [agentInfo('running')]
+      await start($)
+      await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' })
+      await clock.settle()
+      const ui = await openBand($, clock, 33)
+      const key = neon ? 'neon' : 'graph'
+      const client = await ui.find({ type: 'Client', key })
+      const scene = client?.props.props as NeonScene
+      const look = async () => (await ui.findAll({ type: 'Text', in: key })).map(t => [t.text, t.props.color, t.props.dimColor])
+      // 欄の幅の区切り線（背景の方眼は 9 桁で途切れる）と、main・選んだファイルの詳細（R273 のテストでは、同じ文字がペインに出る）
+      const below = /─{20}|指示を待機中|入力待ち|Write a\.ts|Write · main/
+      expect(await textIn(ui, key)).not.toMatch(below)
+      expect(await ui.find({ type: 'Text', text: /クリックで選択/ })).toBeUndefined()
+      const before = await look()
+      const file = scene.nodes.find(n => n.kind === 'file')!
+      await ui.pointer({ type: 'down', button: 'left', x: file.col, y: file.row + 1, in: key })
+      const picked = await look()
+      expect(picked).not.toEqual(before)
+      expect(await textIn(ui, key)).not.toMatch(below)
+      await ui.key({ key: 'p', in: key })
+      expect(await look()).not.toEqual(picked)
+      await ui.unmount()
+    })
+
+  test('R270: 触ったファイルが無いときの注記も、帯では出さない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    const ui = await openBand($, clock, 33)
+    expect(await textIn(ui, 'neon')).not.toContain('触ったファイル')
+    await ui.unmount()
+  })
+
+  test('R273: 全画面でない端末で入力欄の上に置かれたペインでは、注記・詳細・ヒントを出す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    await start($)
+    await clock.settle()
+    const ui = await $.ui.mount({
+      ...WIDE,
+      surface: 'terminal',
+      viewport: { columns: 108, rows: 79, isFullscreen: false },
+      props: { ...WIDE.props, placement: 'inline' },
+    })
+    const shown = await textIn(ui, 'neon')
+    for (const part of ['触ったファイル', '─────', '指示を待機中']) expect(shown).toContain(part)
+    expect(await ui.find({ type: 'Text', text: /クリックで選択/ })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('R191・R271: 帯では、状況のバーを出さず、ほかの mod の分を空けた行数に収める', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
-    world.agents = [agentInfo('running'), { ...agentInfo('running'), id: 'a2' }]
+    // 3 体（上に 2 体、下に 1 体）。図が低いと、下の境目が 1 行の要約（R155）に当たる
+    world.agents = ['a1', 'a2', 'a3'].map(id => ({ ...agentInfo('running'), id }))
     await start($)
     await clock.settle()
     const open = async (maxRows: number) => {
@@ -683,8 +739,8 @@ describe('枠・数値・背景', () => {
     expect(tall.bar).toBeUndefined()
     expect(tall.edge).toBeDefined()
     expect(tall.scene.isSprite).toBe(true)
-    // 図と注記のほかに 10 行（ボタン・枠 2・見出し・凡例・区切り線・インスペクタ 3・ヒント）を使い、4 行をほかの mod に空ける
-    const enough = tall.scene.rows + tall.scene.notes.length + 10 + 4
+    // R271: 図のほかに 5 行（ボタン・枠 2・見出し・凡例）を使い、4 行をほかの mod に空ける
+    const enough = tall.scene.rows + 5 + 4
     expect((await open(enough)).scene.isSprite).toBe(true)
     // R232・R233: 1 行少なければ絵の上の余白を諦め、もう 1 行少なければ記号にする
     const low = (await open(enough - 1)).scene

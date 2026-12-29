@@ -182,6 +182,21 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
     </Text>
   )
   const figure = [line(skin.legend(columns, surface.isMotionReduced, props), 'legend'), ...painted.rows.map((runs, i) => line(runs, `g${i}`))]
+  // R270: 図だけの場面では、選んだノードの強調だけを見せる
+  const below =
+    props.isFigureOnly === true
+      ? null
+      : [
+          ...props.notes.map((note, i) => (
+            <Text key={`n${i}`} dimColor>
+              {note}
+            </Text>
+          )),
+          <Text key="rule" dimColor>
+            {'─'.repeat(Math.max(1, columns))}
+          </Text>,
+          ...(focusNode === undefined ? [] : inspector(focusNode, columns).map((runs, i) => line(runs, `i${i}`))),
+        ]
   return (
     <Box flexDirection="column">
       {skin.background === undefined ? (
@@ -191,15 +206,7 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
           {figure}
         </Box>
       )}
-      {props.notes.map((note, i) => (
-        <Text key={`n${i}`} dimColor>
-          {note}
-        </Text>
-      ))}
-      <Text key="rule" dimColor>
-        {'─'.repeat(Math.max(1, columns))}
-      </Text>
-      {focusNode === undefined ? null : inspector(focusNode, columns).map((runs, i) => line(runs, `i${i}`))}
+      {below}
     </Box>
   )
 }
