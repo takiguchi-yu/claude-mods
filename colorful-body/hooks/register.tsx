@@ -12,6 +12,11 @@ const CODE_COLOR = '#ff5f5f' // 203
 const CODE_BACKGROUND = '#303030' // 236
 // Table rules between body rows and between columns: a fixed dark gray, since dimColor barely shows on light gray text.
 const ROW_RULE_COLOR = '#444444' // 238
+// The person's own prompt: a bar down the left edge, a background to the right edge.
+const PROMPT_BAR = '#5eead4'
+const PROMPT_BACKGROUND = '#3a2f7a'
+// Fixed, not the theme's: a light theme's dark text would not read on the background.
+const PROMPT_COLOR = '#ffffff'
 
 export const register: Register = (on, options) => {
   const hasLinks = options.links === true
@@ -125,6 +130,23 @@ export const register: Register = (on, options) => {
       </Box>
     ) : (
       body
+    )
+  })
+
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    // composer: typed here; bridge: sent from Remote Control. Every other origin is not the person's own words.
+    const isOwn = e.props.origin.kind === 'composer' || e.props.origin.kind === 'bridge'
+    if (e.surface !== 'terminal' || !isOwn) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    // The bar is a filled Box, not a glyph: block characters differ between terminals and fonts.
+    return (
+      <Box width="100%">
+        <Box width={1} flexShrink={0} backgroundColor={PROMPT_BAR} />
+        <Box flexGrow={1} paddingX={1} backgroundColor={PROMPT_BACKGROUND}>
+          <Text color={PROMPT_COLOR}>{e.props.text}</Text>
+        </Box>
+      </Box>
     )
   })
 }
