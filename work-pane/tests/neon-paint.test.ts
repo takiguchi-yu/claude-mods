@@ -102,8 +102,8 @@ describe('ネオンのグラフ', () => {
     const main = nodeOf(four.scene, 'main')
     expect([nodeOf(four.scene, 'a1').col > main.col, nodeOf(four.scene, 'a1').row < main.row]).toEqual([true, true])
     expect([nodeOf(four.scene, 'a2').col < main.col, nodeOf(four.scene, 'a2').row > main.row]).toEqual([true, true])
-    const band = build(many, { rows: 40, isFill: false })
-    expect(band.scene.rows).toBeLessThan(20)
+    const band = build(many.slice(0, 2), { rows: 40, isFill: false })
+    expect([band.isSprite, band.scene.rows]).toEqual([true, 12])
     // 絵 4 行とタグ 1 行が、縦に重ならない
     const rows = [...new Set(band.scene.nodes.filter(n => n.kind !== 'file').map(n => n.row))].sort((a, b) => a - b)
     expect(rows.every((r, i) => i === 0 || r - rows[i - 1]! >= 5)).toBe(true)

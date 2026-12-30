@@ -721,8 +721,7 @@ describe('枠・数値・背景', () => {
   test('R191・R271: 帯では、状況のバーを出さず、ほかの mod の分を空けた行数に収める', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
-    // 3 体（上に 2 体、下に 1 体）。図が低いと、下の境目が 1 行の要約（R155）に当たる
-    world.agents = ['a1', 'a2', 'a3'].map(id => ({ ...agentInfo('running'), id }))
+    world.agents = ['a1', 'a2'].map(id => ({ ...agentInfo('running'), id }))
     await start($)
     await clock.settle()
     const open = async (maxRows: number) => {
@@ -742,10 +741,10 @@ describe('枠・数値・背景', () => {
     // R271: 図のほかに 5 行（ボタン・枠 2・見出し・凡例）を使い、4 行をほかの mod に空ける
     const enough = tall.scene.rows + 5 + 4
     expect((await open(enough)).scene.isSprite).toBe(true)
-    // R232・R233: 1 行少なければ絵の上の余白を諦め、もう 1 行少なければ記号にする
+    // R232: 1 行少なければ絵の上の余白を諦める。もう 1 行少なければ 1 行の要約になる（R155）
     const low = (await open(enough - 1)).scene
     expect([low.isSprite, low.rows]).toEqual([true, tall.scene.rows - 1])
-    expect((await open(enough - 2)).scene.isSprite).toBe(false)
+    expect((await open(enough - 2)).scene).toBeUndefined()
   })
 
   for (const neon of [true, false])
@@ -962,7 +961,7 @@ describe('用途ごとの出来事と /work <名前>', () => {
     const clock = mock.clock(on, { now: T0 })
     await start($)
     const small = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await say($, 'push')).text).toContain('幅か高さが足りず')
+    expect((await say($, 'push')).text).toContain('幅か高さが足りない')
     expect(await fxOf(small)).toEqual([])
     await small.unmount()
     const ui = await openPane($)
@@ -1047,6 +1046,37 @@ describe('外れたグラフ', () => {
 })
 
 describe('記号からドット絵へ戻す間', () => {
+  test('R274・R269・R249: 帯で 3 体目が増えたらすぐ記号にし、演じるのを断る。2 体に減って 5 秒たつとドット絵に戻す', async ($, on) => {
+    const world = engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    const three = ['a1', 'a2', 'a3'].map(id => ({ ...agentInfo('running'), id }))
+    world.agents = three.slice(0, 2)
+    await start($)
+    await clock.settle()
+    const ui = await openBand($, clock, 33)
+    /** 一覧を読み直す間隔（R12）だけ進める */
+    const reread = async () => {
+      await clock.advance(2000)
+      await clock.settle()
+      return (await sceneIn(ui)).isSprite
+    }
+    expect((await sceneIn(ui)).isSprite).toBe(true)
+    world.agents = three
+    expect(await reread()).toBe(false)
+    expect(await $.command.run({ command: 'work', args: 'push' } as never)).toMatchObject({ text: expect.stringContaining('エージェントが 3 体以上') })
+    // 実行中のまま一覧から消えたものは、すぐ外れる（R82）
+    world.agents = three.slice(1)
+    expect(await reread()).toBe(false)
+    await clock.advance(HOLD_MS - 1)
+    await clock.settle()
+    expect((await sceneIn(ui)).isSprite).toBe(false)
+    await clock.advance(1)
+    await clock.settle()
+    const back = await sceneIn(ui)
+    expect([back.isSprite, back.rows]).toEqual([true, 12])
+    await ui.unmount()
+  })
+
   test('R269: 足りる状態が 5 秒続いてから戻す。途中で足りなくなったら数え直す。足りなくなったらすぐ記号にする', () => {
     const hold = new SpriteHold()
     const seen = ([[0, true], [100, false], [1000, true], [5900, true], [5950, false], [6000, true], [10_999, true], [11_000, true], [11_001, false]] as const).map(([at, fits]) => hold.look('AbovePrompt', fits, T0 + at))

@@ -804,7 +804,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     // ペインでは図の下（注記・区切り線・インスペクタ 3・ヒント）と状況の欄が加わる
     const taken = 5 + (isBand ? 0 : 5 + scene.notes.length + 3 + 1 + (asking > 0 ? 1 : 0) + (bars === null ? 0 : 1))
     const room = (e.component === 'AbovePrompt' ? e.props.maxRows - BAND_SHARE : e.props.scroll.bodyRows) - taken
-    const fitted = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand })
+    const fitted = glow === null ? null : place(scene, mapSlots, { rows: room, isFill: !isBand }) // R168・R274
     const { isSprite, wait } = glow === null ? { isSprite: false, wait: null } : sprites.look(e.component, fitted !== null, now) // R269
     if (wait !== null) $.clock.after(wait, () => $.ui.invalidate('ui.render'))
     const placed = isSprite ? fitted : null
@@ -960,7 +960,7 @@ const excuseFor = (kind: typeof stageKind): string =>
   !isNeon
     ? '設定 neon がオフなので演じられません'
     : kind === 'glyph'
-      ? '幅か高さが足りず、Clawd を絵で出せないので演じられません'
+      ? '幅か高さが足りないか、入力欄の上の帯でエージェントが 3 体以上いて、Clawd を絵で出せないので演じられません'
       : 'エージェントの欄のグラフを出しているときだけ演じられます（a でエージェントの欄、m でグラフ）'
 
 /** 出し始める。どこに描くかは、描画のフックか /work が決める */

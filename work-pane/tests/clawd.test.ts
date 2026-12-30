@@ -357,9 +357,9 @@ describe('浮く絵の上の余白', () => {
     expect(headAt(riding(alone), topOf(alone), 2)).toBe(true)
     // タグは絵の下の、図のいちばん下の行に残る
     expect(textOf(riding(alone)).split('\n')[5]).toContain('main')
-    for (const n of [1, 2, 3, 4, 5, 6]) {
+    for (const n of [1, 2]) {
       const scene = build(true, others(n), 40, false)
-      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, n <= 2 ? 12 : 18, 'agent', 3])
+      expect([n, scene.rows, topOf(scene).kind, topOf(scene).row]).toEqual([n, 12, 'agent', 3])
     }
   })
 
@@ -383,43 +383,50 @@ describe('浮く絵の上の余白', () => {
     expect(build(true, [], 4, false)).toBeNull()
     expect(build(true, others(1), 11, false).rows).toBe(11)
     expect(build(true, others(1), 10, false)).toBeNull()
-    expect(build(true, others(3), 17, false).rows).toBe(17)
-    expect(build(true, others(3), 16, false)).toBeNull()
     // 右のペインでも、使える行数がちょうどなら同じ
     expect(build(true, [], 5, true).rows).toBe(5)
   })
 
-  test('R235: 帯では、エージェントのいない側の行を取らない。上と下にいれば main を中央に置く', () => {
+  test('R235・R236: 帯では main の下にエージェントの行を取らない。3 体目以降だけが残っても、上の左右に置く', () => {
     const rowOf = (scene: Scene, id: string) => scene.nodes.find(n => n.id === id)!.row
     const up = build(true, others(1), 40, false)
     expect([up.rows, rowOf(up, 'a1'), rowOf(up, 'main')]).toEqual([12, 3, 9])
     expect(textOf(draw(up, new Play().wait(500).shot)).split('\n')[11]).toContain('main') // タグがいちばん下の行に入る
-    // 上の 2 体が消えて、下の 3 体目だけが残ったとき
-    const slots = assignSlots(new Map(), ['a1', 'a2', 'a3'])
+    // 6 体のうち、どの 1 体・2 体が残っても、上の左右に 1 体ずつ並ぶ
+    const all = others(6)
+    const slots = assignSlots(new Map(), all.map(n => n.id))
     const main: MapNode = { id: 'main', mark: { kind: 'text', text: '●', color: 'claude' }, label: 'main', touches: [] }
-    const down = place(buildScene(main, [others(3)[2]!], WIDTH, T, slots, null, 0), slots, { rows: 40, isFill: false })!
-    expect([down.rows, rowOf(down, 'main'), rowOf(down, 'a3')]).toEqual([12, 3, 9])
-    const both = build(true, others(3), 40, false)
-    expect([both.rows, rowOf(both, 'a1'), rowOf(both, 'main'), rowOf(both, 'a3')]).toEqual([18, 3, 9, 15])
+    const sidesOf = (left: MapNode[]) => {
+      const scene = place(buildScene(main, left, WIDTH, T, slots, null, 0), slots, { rows: 40, isFill: false })!
+      expect([scene.rows, rowOf(scene, 'main'), ...left.map(n => rowOf(scene, n.id))]).toEqual([12, 9, ...left.map(() => 3)])
+      const center = scene.nodes.find(n => n.id === 'main')!.col
+      return left.map(n => (scene.nodes.find(x => x.id === n.id)!.col < center ? '左' : '右')).join('')
+    }
+    expect(all.map(n => sidesOf([n])).join('')).toBe('右左左右右右')
+    for (const a of all) for (const b of all) if (a !== b) expect(['左右', '右左']).toContain(sidesOf([a, b]))
+    expect([sidesOf([all[1]!, all[3]!]), sidesOf([all[0]!, all[4]!]), sidesOf([all[3]!, all[4]!])]).toEqual(['左右', '右左', '右左'])
     // 右のペインでは、1 体でも上下を同じだけ取る
     expect(build(true, others(1), 16, true)).toBeNull()
     expect([rowOf(build(true, others(1)), 'main'), rowOf(build(true, others(2)), 'main')]).toEqual([19, 19])
   })
 
-  test('R236: 帯では 2 体目を左上に置いて横に並べ、3 体目が増えても左右は動かさない。右のペインでは左下のまま', () => {
+  test('R236: 帯では 2 体目を左上に置いて横に並べる。右のペインでは左下のまま', () => {
     const at = (scene: Scene, id: string) => {
       const [n, main] = [id, 'main'].map(x => scene.nodes.find(m => m.id === x)!) as [Scene['nodes'][number], Scene['nodes'][number]]
       return `${n.col < main.col ? '左' : '右'}${n.row < main.row ? '上' : '下'}`
     }
     const two = build(true, others(2), 11, false)
     expect([two.rows, at(two, 'a1'), at(two, 'a2')]).toEqual([11, '右上', '左上'])
-    const four = build(true, others(4), 40, false)
-    expect(['a1', 'a2', 'a3', 'a4'].map(id => at(four, id))).toEqual(['右上', '左上', '左下', '右下'])
     const pane = build(true, others(4))
     expect(['a1', 'a2', 'a3', 'a4'].map(id => at(pane, id))).toEqual(['右上', '左下', '左上', '右下'])
     // 2 体のどちらの絵とタグも、もう 1 体に隠れない
     const text = textOf(draw(build(true, others(2), 40, false), new Play().wait(500).shot))
     for (const n of two.nodes.filter(x => x.kind === 'agent')) expect(text).toContain(n.tag)
+  })
+
+  test('R274・R275: 帯では 3 体目から、行数が足りていてもドット絵にしない。右のペインでは 6 体でもドット絵にする', () => {
+    expect([0, 1, 2, 3, 4, 5, 6].map(n => build(true, others(n), 40, false) !== null)).toEqual([true, true, true, false, false, false, false])
+    expect([3, 4, 5, 6].map(n => build(true, others(n), 40, true)?.rows)).toEqual([40, 40, 40, 40])
   })
 
   test('R234: 右のペインの 40 行の図では、main の位置も浮く高さも変わらない', () => {

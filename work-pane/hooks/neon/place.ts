@@ -23,8 +23,15 @@ const SLOTS: readonly { h: -1 | 0 | 1; v: -1 | 1 }[] = [
   { h: 0, v: 1 },
 ]
 
-/** 帯での向き。2 体までは上に横に並べて、下の行を取らない（R236）。番号 1 と 2 だけを入れ替える */
-const BAND_SLOTS: typeof SLOTS = [SLOTS[0]!, SLOTS[2]!, SLOTS[1]!, ...SLOTS.slice(3)]
+/** 帯にドット絵で並べるエージェントの上限。3 体目からは上と下に並び、図が 12 行から 18 行に増えて会話を狭くする（R274） */
+const MAX_BAND_AGENTS = 2
+
+/** 帯での向き。2 体までを上の左右に並べる（R236）。3 体目以降だけが残っても、下の行を取らないようにする */
+function bandFacing(slots: readonly number[]): (typeof SLOTS)[number][] {
+  const own = slots.map(s => SLOTS[s]!.h)
+  const first = own[0] || (own[1] === 1 ? -1 : 1)
+  return [first, -first as -1 | 1].map(h => ({ h, v: -1 }))
+}
 
 /** isFill は使える行数を埋めるか（右のペイン）。帯では要る行数だけにして、会話の行数を減らさない */
 export type Room = { rows: number; isFill: boolean }
@@ -40,15 +47,18 @@ function spread(wanted: readonly number[], gap: number, last: number): number[] 
 /** center のまわりに n 個を 3 行おきに並べたときの、i 番目の行 */
 const fan = (center: number, i: number, n: number) => center + (i - (n - 1) / 2) * 3
 
-/** ドット絵の並びにした場面。幅か行数が足りなければ null（1 文字の印で描く。R168） */
+/** ドット絵の並びにした場面。幅か行数が足りないか、帯のエージェントが多ければ null（1 文字の印で描く。R168・R274） */
 export function place(scene: Scene, slots: ReadonlyMap<string, number>, room: Room): Scene | null {
   if (scene.columns < MIN_COLUMNS) return null
   const byId = new Map(scene.nodes.map(n => [n.id, n]))
   const filesOf = (id: string) => scene.edges.filter(e => e.kind !== 'trunk' && e.from === id).flatMap(e => byId.get(e.to) ?? [])
   const main = scene.nodes.find(n => n.kind === 'main')
   if (main === undefined) return null
-  const facing = room.isFill ? SLOTS : BAND_SLOTS
-  const agents = scene.nodes.filter(n => n.kind === 'agent' || n.kind === 'session').map(node => ({ node, ...facing[slots.get(node.id) ?? 0]! }))
+  const slotOf = (n: SceneNode) => slots.get(n.id) ?? 0
+  const others = scene.nodes.filter(n => n.kind === 'agent' || n.kind === 'session').sort((a, b) => slotOf(a) - slotOf(b))
+  if (!room.isFill && others.length > MAX_BAND_AGENTS) return null
+  const facing = room.isFill ? others.map(n => SLOTS[slotOf(n)]!) : bandFacing(others.map(slotOf))
+  const agents = others.map((node, i) => ({ node, ...facing[i]! }))
   const inBand = (v: -1 | 1) => agents.filter(a => a.v === v)
   /** 真上・真下のエージェントのファイルを、その外側に 2 つずつ並べる行数 */
   const extra = (v: -1 | 1) => Math.max(0, ...inBand(v).map(a => (a.h === 0 ? Math.ceil(filesOf(a.node.id).length / 2) : 0)))
@@ -65,7 +75,7 @@ export function place(scene: Scene, slots: ReadonlyMap<string, number>, room: Ro
   /** main の中心から、いちばん上・いちばん下のエージェントの側に要る行数 */
   const reach = { up: inBand(-1).length > 0 ? above + APART : 0, down: inBand(1).length > 0 ? below + APART : 0 }
   const half = Math.max(reach.up, reach.down)
-  // 右のペインでは main を中央から動かさないように上下を同じにし、帯では使わない側の行を取らない（R235）
+  // 右のペインでは main を中央から動かさないように上下を同じにし、帯では下の行を取らない（R235）
   const { up, down } = room.isFill ? { up: half, down: half } : reach
   const body = up + down + BLOCK
   const crowd = Math.max(...sides.map(s => s.top.length + s.middle.length + s.bottom.length))
