@@ -470,7 +470,7 @@ describe('考えごとの雲', () => {
     const heights = () => {
       const dots = dotsOf(draw(play), [DOT]).filter(d => d.x > 8)
       const feet = [12, 15, 18].map(x => Math.max(...dots.filter(d => d.x === x).map(d => d.y)))
-      expect(dots.length).toBe(6) // 横 1・縦 2 ドットが 3 つ
+      expect(dots.length).toBe(3) // 1 ドットが 3 つ
       return feet.map(y => Math.max(...feet) - y).join('')
     }
     const seen = Array.from({ length: 19 }, () => {
@@ -509,7 +509,7 @@ describe('考えごとの雲', () => {
       const shades = paintNeon(band, 85, VIEW, new Play().wait(3600).shot, { isSprite: true, isStill: false }).rows.flat()
       return shades.reduce((n, r) => n + cellsOf(r.text) * ((r.bg === DOT ? 1 : 0) + (r.color === DOT && r.text.trim() !== '' ? 1 : 0)), 0)
     }
-    expect([dotsIn([]), dotsIn([agent])]).toEqual([6, 6])
+    expect([dotsIn([]), dotsIn([agent])]).toEqual([3, 3])
   })
 
   test('R247・R258: /work think は、ターンの外でも雲を出して、終わるとしぼむ', () => {

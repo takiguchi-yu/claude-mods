@@ -186,7 +186,7 @@ export function drawCloud(canvas: Canvas, p: Point, size: number, t: number, ton
   const y = Math.max(b.top, CLOUD_AT.y + Math.round(Math.sin(t * 2) * 0.6)) // 低い帯では、上端に合わせて下げる
   if (size === 1) {
     const step = Math.floor(t * 10 + 1e-6) // 0.3 × 10 のような小数の誤差で、1 コマ戻らないようにする
-    for (let k = 0; k < 3; k += 1) for (const j of [3, 4]) b.dot(CLOUD_AT.x + 2 + k * 3, y + j - BOUNCE[(step + BOUNCE.length - k * 3) % BOUNCE.length]!, THOUGHT)
+    for (let k = 0; k < 3; k += 1) b.dot(CLOUD_AT.x + 2 + k * 3, y + 3 - BOUNCE[(step + BOUNCE.length - k * 3) % BOUNCE.length]!, THOUGHT)
   }
   // 小さい間は、元の絵のマスを間引いて、まん中に寄せる
   const [w, h] = [Math.max(1, Math.round(wide * size)), Math.max(1, Math.round(high * size))]
