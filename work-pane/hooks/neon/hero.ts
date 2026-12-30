@@ -6,6 +6,7 @@ import type { Eyes, Feet } from './clawd'
 import { clamp, dim, hash, INK, mix } from './color'
 import type { Rgb } from './color'
 import type { Hit, Running, Shot } from './fx'
+import { HOLD_S, lengthOf, strikeOf } from './finale'
 import { WAVE_S } from './foes'
 import type { Hunt } from './foes'
 import { LEAVE_S, SHUT_S, SPROUT_S, STACK_S } from './gear'
@@ -33,10 +34,10 @@ export const ASK_MS = 600
 
 /** 順位の高い順の、アクションと長さ（秒。R204・R205） */
 const ACTS = [
-  ['turn', 1.6],
-  ['task', 1.2],
-  ['push', 2.8],
-  ['commit', 2],
+  ['turn', lengthOf('turn')],
+  ['task', lengthOf('task')],
+  ['push', lengthOf('push')],
+  ['commit', lengthOf('commit')],
   ['pass', 1.6],
   ['done', 1.2],
   ['send', 1],
@@ -72,7 +73,7 @@ export function scenarioOf(shot: Shot, main: string, duty: Duty): Scenario {
     return { kind: 'fail', t: (shot.ms - fail.from) / 1000, left: (fail.until - shot.ms) / 1000, isTest }
   }
   for (const [kind, usual] of ACTS) {
-    const hit = shot.hits.findLast(h => h.kind === kind && (kind === 'done' ? h.who !== main : h.who === main) && (kind !== 'send' || h.start === shot.hero.wokeAt))
+    const hit = shot.hits.findLast(h => h.kind === kind && h.isEcho !== true && (kind === 'done' ? h.who !== main : h.who === main) && (kind !== 'send' || h.start === shot.hero.wokeAt))
     const length = (hit?.holdMs ?? usual * 1000) / 1000
     const t = hit === undefined ? length : (shot.ms - hit.start) / 1000
     if (hit !== undefined && t < length) return { kind, t, hit }
@@ -119,11 +120,13 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
       return pose('front', { feet: 'stand', tone: isBack ? plain : c => (c === CLAWD_EYE ? CHAR_EYE : [51, 44, 50]) })
     }
     case 'turn': {
-      const turned = Math.floor((s.t - 0.3) / 0.2)
-      return pose((['left', 'back', 'right'] as const)[turned] ?? 'front', { feet: 'stand', hop: s.t >= 0.3 && s.t < 0.9 ? 2 : 0 })
+      const a = s.t - strikeOf('turn') // 導火線が燃え尽きてから、跳んで回る
+      return pose((['left', 'back', 'right'] as const)[Math.floor(a / 0.2)] ?? 'front', { feet: 'stand', hop: a < 0 ? 0 : leap(a, 0.6) })
     }
-    case 'task':
-      return pose('front', { feet: 'stand', hop: Math.round(2 * Math.abs(Math.sin((s.t / 1.2) * Math.PI * 2))) })
+    case 'task': {
+      const a = s.t - strikeOf('task')
+      return a < 0 ? pose('front', braced(a)) : pose('front', { feet: 'stand', hop: a < 0.6 ? leap(a, 0.6) : Math.round(2 * Math.abs(Math.sin((a - 0.6) * 5))) })
+    }
     case 'done':
       return pose(s.t < 0.6 ? toward : 'front', { hop: s.t >= 0.6 && s.t < 1 ? 2 : 0 })
     case 'send':
@@ -136,10 +139,12 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
     }
     case 'pass':
       return pose(s.t < 0.5 ? toward : 'front', { feet: 'stand', hop: Math.round(2 * Math.abs(Math.sin(s.t * 5))) })
-    case 'commit':
-      return pose(s.t < SHUT_S + 0.35 ? 'right' : 'front', { feet: 'stand', hop: s.t >= SHUT_S && s.t < SHUT_S + 0.3 ? 2 : 0 })
+    case 'commit': {
+      const a = s.t - SHUT_S
+      return a < 0 ? pose('right', braced(a)) : pose(a < 0.35 ? 'right' : 'front', { feet: 'stand', hop: leap(a, 0.7) })
+    }
     case 'push':
-      return pose(s.t < LEAVE_S + 0.5 ? 'right' : 'front', { feet: 'stand', hop: s.t >= LEAVE_S + 0.2 && s.t < LEAVE_S + 0.8 ? Math.round(2 * Math.abs(Math.sin((s.t - LEAVE_S) * 10))) : 0 })
+      return pose(s.t < LEAVE_S + 0.5 ? 'left' : 'front', { feet: 'stand', hop: s.t >= LEAVE_S + 0.2 && s.t < LEAVE_S + 0.8 ? Math.round(2 * Math.abs(Math.sin((s.t - LEAVE_S) * 10))) : 0 })
     case 'build':
       return pose('right', { hop: s.t % STACK_S >= 3 ? (Math.floor(s.t * 6) % 2) * 2 : 0 })
     case 'browse':
@@ -173,6 +178,12 @@ export function poseOf(s: Scenario, side: -1 | 0 | 1, feet: Feet): Pose {
       return pose('front')
   }
 }
+
+/** 決まるまでの構え（R283）。光を集める終わりに震え、止まる間は真っ白になる。a は決まるまでの秒（負） */
+const braced = (a: number): Partial<Pose> & { feet: Feet } => ({ feet: 'stand', dx: a >= -HOLD_S - 0.3 && a < -HOLD_S ? Math.floor(-a * 20) % 2 : 0, ...(a >= -HOLD_S ? { tone: () => INK.white } : {}) })
+/** 決まった勢いで跳ぶ高さ（ドット。R284） */
+const LEAP = 5
+const leap = (a: number, length: number): number => (a >= length ? 0 : Math.round(LEAP * Math.sin((a / length) * Math.PI)))
 
 const asleep = (c: Rgb) => dim(c, 0.45)
 
@@ -233,14 +244,14 @@ export function huntOf(s: Scenario, shot: Shot): Hunt | null {
 }
 
 /** アクションの小道具（R204）。使わないアクションは null */
-export function gearOf(s: Scenario, shot: Shot): Gear | null {
+export function gearOf(s: Scenario, shot: Shot, left = 0): Gear | null {
   switch (s.kind) {
     case 'commit':
     case 'push':
     case 'build':
     case 'browse':
     case 'plan':
-      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true, ages: shot.hero.planted.map(at => (shot.ms - at) / 1000) }
+      return { kind: s.kind, t: s.t, isRare: s.hit?.isRare === true, ages: shot.hero.planted.map(at => (shot.ms - at) / 1000), left }
     default:
       return null
   }
@@ -267,24 +278,12 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
         put(p.x - 6 + i * 2, p.y + HEAD - rise, rise < 1 ? '▒' : '░', INK.sub)
       }
       return
-    case 'turn': {
-      if (s.t < 0.3) return ellipse(p, 16 * (1 - s.t / 0.3) + 7, 18, s.t * 6, (x, y) => put(x, y, '•', INK.yellow))
-      const a = (s.t - 0.3) / 1.1
-      if (a >= 1) return
-      const r = 6 + a * 34
-      const ink = mix(mix(INK.white, INK.yellow, clamp(a * 4, 0, 1)), INK.orange, a)
-      for (let y = Math.max(0, Math.floor(p.y - r / 2)); y <= Math.min(canvas.rows - 1, p.y + r / 2); y += 1) {
-        for (let x = Math.max(0, Math.floor(p.x - r)); x <= Math.min(canvas.columns - 1, p.x + r); x += 1) {
-          const back = r - Math.hypot(x - p.x, (y - p.y) * 2)
-          if (back >= 0 && back < 6 * (1 - a) + 1) put(x, y, back < 2 ? '▓' : back < 4 ? '▒' : '░', dim(ink, 1 - a * 0.6))
-        }
-      }
-      return
-    }
     case 'task': {
-      const half = Math.round(8 * (1 - s.t / 1.2))
+      const t = s.t - strikeOf('task') // 光の柱は、決まってから立てる
+      if (t < 0 || t >= 1.2) return
+      const half = Math.round(8 * (1 - t / 1.2))
       for (let y = 0; y <= Math.min(canvas.rows - 1, p.y + FEET); y += 1) {
-        for (let x = -half; x <= half; x += 1) put(p.x + x, y, Math.abs(x) <= half / 2 ? '▒' : '░', dim(INK.yellow, 1 - (s.t / 1.2) * 0.5))
+        for (let x = -half; x <= half; x += 1) put(p.x + x, y, Math.abs(x) <= half / 2 ? '▒' : '░', dim(INK.yellow, 1 - (t / 1.2) * 0.5))
       }
       return
     }
@@ -353,6 +352,7 @@ export function drawHero(canvas: Canvas, s: Scenario, p: Point, path: readonly P
       return
     }
     case 'test':
+    case 'turn': // 見せ場の光と火は、finale.ts を paint.ts が描く
     case 'pass':
     case 'commit':
     case 'push':

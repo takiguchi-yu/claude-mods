@@ -9,6 +9,8 @@ import { Canvas, sizeOf } from './canvas'
 import { clamp, dim, gold, hash, hexOf, hsv, INK, mix } from './color'
 import type { Rgb } from './color'
 import { aimOf, drawHunt, freeSpots } from './foes'
+import { brushOn } from './brush'
+import { drawBoom, drawEmbers, drawFuse, drawGather, drawWave, isFinale, MAX_FUSES, isGathered, strikeOf } from './finale'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
 import { BEDS, drawCloud, drawGear, drawLight } from './gear'
@@ -147,8 +149,8 @@ function toneOf(n: SceneNode, isFailing: boolean): (c: Rgb) => Rgb {
 const EDGE_INK = { trunk: INK.violet, read: INK.cyan, write: INK.orange } as const
 const FAINT = 0.35
 
-/** running は main の実行中のツールが続けさせるアクション（R204）、isRaster は文字の行の代わりに Raster のコマを作るか（R278） */
-export type Look = { isSprite: boolean; isStill: boolean; running?: Running | null; isRaster?: boolean }
+/** running は main の実行中のツールが続けさせるアクション（R204）、isRaster は文字の行の代わりに Raster のコマを作るか（R278）、left は図の左にある会話の余白の桁数（R287） */
+export type Look = { isSprite: boolean; isStill: boolean; running?: Running | null; isRaster?: boolean; left?: number }
 
 /** 図を描く。上限を超えるときは、方眼、火花と花火の順に省く（R183） */
 export function paintNeon(scene: Scene, columns: number, view: View, shot: Shot, look: Look): Painted {
@@ -258,11 +260,32 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   const isMain = (id: string) => id === main?.id
   const isFirst = (w: Word) => isMain(w.id) || w.part === 'name'
   if (main !== undefined) drawNode(main)
-  plan.words.filter(isFirst).forEach(drawWord)
+  // R283: 見せ場の間は、Clawd と小道具と光だけを明るく残し、あとから描くものを暗くする
+  const finale = home === undefined || look.isStill || cut === 'particles' ? null : shot.finale
+  const dusk = finale?.dusk ?? 0
+  plan.words.filter(w => isMain(w.id)).forEach(drawWord)
+  canvas.shade = dusk
+  plan.words.filter(w => !isMain(w.id) && isFirst(w)).forEach(drawWord)
+  canvas.shade = 0
   const isPlain = look.isStill || cut === 'particles'
   if (home !== undefined && hunt !== null && !isPlain) drawHunt(canvas, hunt, free, home, heroInk)
-  const gear = isPlain ? null : gearOf(story, shot)
+  const gear = isPlain ? null : gearOf(story, shot, look.left)
   if (home !== undefined && gear !== null) drawGear(canvas, gear, home, propInk)
+  if (home !== undefined && finale !== null) {
+    const b = brushOn(canvas, home, finale.hit.isRare === true ? c => heroInk(gold(c)) : heroInk)
+    const a = finale.t - strikeOf(finale.kind)
+    /** このターンに main が触ったファイルへの線（R290）。新しいものから */
+    const fuses = finale.kind === 'turn' ? scene.edges.filter(e => e.from === main?.id && e.kind !== 'trunk').slice(0, MAX_FUSES) : []
+    fuses.forEach((e, i) => drawFuse(b, (paths.get(e.id) ?? []).map(q => ({ x: q.x - home.x, y: (q.y - home.y) * 2 })), i, finale.t))
+    const isGathering = isGathered(finale.kind) ? !finale.isHeld : finale.kind === 'turn' && fuses.length === 0 // R291
+    if (a < 0 && isGathering) drawGather(b, finale.t)
+    if (a >= 0 && finale.kind === 'push') drawWave(b, a)
+    else if (a >= 0) {
+      drawEmbers(b, 0, 0, a, { count: 60, seed: finale.hit.seq, speed: 38 })
+      drawBoom(b, a)
+    }
+  }
+  canvas.shade = dusk
   if (home !== undefined && !isPlain) drawCloud(canvas, home, shot.hero.cloud, shot.hero.cloudMs / 1000, heroInk)
   scene.nodes.filter(n => !isMain(n.id)).forEach(drawNode)
   plan.words.filter(w => !isFirst(w)).forEach(drawWord)
@@ -361,10 +384,13 @@ function drawStars(canvas: Canvas, scene: Scene, view: View, paths: ReadonlyMap<
   }
 }
 
+/** 見せ場として演じる節目。火花の代わりに、衝撃波と火の粉を出す（R284） */
+const isBlown = (h: Hit): boolean => isFinale(h.kind) && h.kind !== 'push'
+
 /** 火花（R176）。書いたときは、光が届いたファイルから出す */
 function drawSparks(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>, fileId: (h: Hit) => string | undefined, wait: (h: Hit) => number): void {
   for (const h of shot.hits) {
-    if (h.level === 'small') continue
+    if (h.level === 'small' || (shot.finale !== null && h.who === shot.finale.hit.who && isBlown(h))) continue
     const isWrite = h.kind === 'write' || h.kind === 'peer-write'
     const target = isWrite ? at.get(fileId(h) ?? '') : undefined
     const p = target ?? at.get(h.who)
@@ -415,7 +441,7 @@ function drawCracks(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>):
 function drawRings(canvas: Canvas, shot: Shot, at: ReadonlyMap<string, Point>): void {
   for (const h of shot.hits) {
     const p = at.get(h.who)
-    if (p === undefined) continue
+    if (p === undefined || (shot.finale !== null && h.who === shot.finale.hit.who && isFinale(h.kind))) continue
     for (const lag of [0, 0.12, 0.24]) {
       const a = since(h.start, shot.ms) - lag
       if (a <= 0 || a >= 0.66) continue

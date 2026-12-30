@@ -389,9 +389,12 @@ describe('グラフ', () => {
     expect(await during(1000)).toBe(10)
     await $.tool.call({ tool: 'Bash', command: 'git commit -m x' })
     await clock.settle()
-    await during(300) // 揺れの間（R176）は、重ねた全角の文字も一緒に動く
+    await during(300) // 揺れの間（R176・R284）は、重ねた全角の文字も一緒に動く
     const was = await tree()
-    expect(await during(1000)).toBe(20)
+    expect(await during(500)).toBe(10)
+    expect(await during(100)).toBe(0) // R292: 決まる直前は止める
+    await during(350)
+    expect(await during(500)).toBe(10)
     expect(await tree()).toBe(was)
     expect(was).not.toMatch(/[▀▄┼]{2}/)
     await ui.unmount()
@@ -929,6 +932,7 @@ describe('枠・数値・背景', () => {
     // 長く止まっていたあとでも、花火は上がり、消えてから止まる。その間も方眼は動かない
     await $.tool.call({ tool: 'TaskUpdate', taskId: '1', status: 'completed' })
     await clock.settle()
+    await sky.during(1000) // 決まるまでは花火が上がらない（R246）
     expect(await sky.during(500)).toBeGreaterThan(3)
     expect(sky.at.dots).toBeGreaterThan(0)
     await sky.during(6000)

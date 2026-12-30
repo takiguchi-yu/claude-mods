@@ -1,28 +1,52 @@
 // 会話の余白に出す背景（R184・R185）: 方眼と花火を、Raster のマスの列（文字・文字色・背景色の 3 つ組）にする。
+import { brushOn } from './brush'
 import { drawBurst } from './burst'
 import type { Burst } from './burst'
 import { BIT, filled } from './cells'
-import { packOf } from './color'
-import { eachGrid, gridInks } from './grid'
+import { dim, gold, packOf } from './color'
+import type { Rgb } from './color'
+import { drawFlight, drawWave, duskAt, strikeOf } from './finale'
+import type { FinaleKind } from './finale'
+import { COLUMN_MS, eachGrid, gridInks } from './grid'
 
 /** 端末の既定の色 */
 const DEFAULT = 0x01000000
 /** 花火はペインの縁から離して開く。方眼は縁まで描く（layer.ts の cellsAt が空ける桁数） */
 export const EDGE = 3
 
-/** visible は花火と方眼を描く幅（桁）。右のペインの下は見えないので、会話の側にだけ描く。ms は花火の時計、flow は方眼が流れた時間（ms） */
-export type Sky = { columns: number; rows: number; visible: number; ms: number; flow: number; bursts: readonly Burst[] }
+/** グラフの見せ場の、会話の側に出す続き（R285・R287・R288）。t は始まってからの秒、home は画面の中の Clawd のマス、top は図の上端の行、left は図の左端の桁 */
+export type Act = { kind: FinaleKind; t: number; isRare: boolean; home: { x: number; y: number }; top: number; left: number }
 
-/** 背景 1 コマ。返すのは [文字, 文字色, 背景色] を行の順に並べたもの */
-export function paintSky(sky: Sky): Uint32Array {
-  const { columns, rows, ms, flow } = sky
+/** visible は花火と方眼を描く幅（桁）。右のペインの下は見えないので、会話の側にだけ描く。ms は花火の時計、flow は方眼が流れた時間（ms） */
+export type Sky = { columns: number; rows: number; visible: number; ms: number; flow: number; bursts: readonly Burst[]; act?: Act | null }
+
+/** 最後に描いた方眼。1 桁進むまで変わらないので、花火や UFO の間のコマで使い回す */
+let last: { key: string; words: Uint32Array } | null = null
+
+/** 方眼だけの背景。step は進んだ桁数、dusk は暗さ（R285） */
+function gridOf(columns: number, rows: number, width: number, step: number, dusk: number): Uint32Array {
+  const key = [columns, rows, width, step, dusk].join()
+  if (last?.key === key) return last.words
+  const flow = step * COLUMN_MS
   const words = filled(columns * rows, DEFAULT, DEFAULT)
-  const inks = gridInks(flow).map(packOf)
-  eachGrid(Math.min(columns, sky.visible + EDGE), rows, flow, (x, y, cell) => {
+  // 止めている間の暗さ（R283）で描くと、端末の地の色より黒い線になって目立つので、方眼ごと消す
+  if (dusk > 0.8) return words
+  const inks = gridInks(flow).map(c => packOf(dim(c, 1 - dusk)))
+  eachGrid(width, rows, flow, (x, y, cell) => {
     const i = (y * columns + x) * 3
     words[i] = cell.ch.charCodeAt(0)
     words[i + 1] = inks[cell.step]!
   })
+  last = { key, words }
+  return words
+}
+
+/** 背景 1 コマ。返すのは [文字, 文字色, 背景色] を行の順に並べたもの */
+export function paintSky(sky: Sky): Uint32Array {
+  const { columns, rows, ms, flow } = sky
+  const act = sky.act ?? null
+  const words = gridOf(columns, rows, Math.min(columns, sky.visible + EDGE), Math.floor(flow / COLUMN_MS), act === null ? 0 : duskAt(act.kind, act.t)).slice()
+  if (act !== null && act.kind === 'push') drawPush(words, sky, act)
   const heads: [number, number, number][] = []
   for (const b of sky.bursts) {
     drawBurst(b, ms, {
@@ -52,3 +76,28 @@ export function paintSky(sky: Sky): Uint32Array {
   }
   return words
 }
+
+/** push の UFO と大きな輪。グラフと同じ式を、画面の座標で描く */
+function drawPush(words: Uint32Array, sky: Sky, act: Act): void {
+  const { columns, rows } = sky
+  const edge = Math.min(columns, sky.visible + EDGE)
+  const pixel = (x: number, py: number, ink: Rgb): void => {
+    const y = Math.floor(py / 2)
+    if (x < 0 || x >= edge || y < 0 || y >= rows) return
+    const i = (y * columns + x) * 3
+    const half = py % 2 === 0 ? UPPER : LOWER
+    if (words[i] === UPPER || words[i] === LOWER) {
+      if (words[i] !== half && words[i + 2] === DEFAULT) words[i + 2] = packOf(ink)
+      return
+    }
+    words[i] = half
+    words[i + 1] = packOf(ink)
+  }
+  const at = brushOn({ columns, pixel, dot: () => undefined }, act.home, act.isRare ? gold : c => c)
+  const b = { ...at, top: (act.top - act.home.y) * 2 }
+  const a = act.t - strikeOf('push')
+  drawFlight(b, a, act.home.x, true, act.isRare)
+  drawWave(b, a)
+}
+const UPPER = 0x2580
+const LOWER = 0x2584

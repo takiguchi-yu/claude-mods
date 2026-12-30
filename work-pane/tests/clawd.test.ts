@@ -133,7 +133,7 @@ describe('main の Clawd', () => {
 
   test('R204: 出来事ごとに違うアクションをし、終わると足踏みに戻る。ターンの終わりは、ターンの外でも最後まで演じる', () => {
     const length: [Ev, number][] = [
-      [{ kind: 'task' }, 1200],
+      [{ kind: 'task' }, 2200],
       [{ kind: 'done', who: 'a1' }, 1200],
       [{ kind: 'spawn' }, 1500],
       [{ kind: 'run' }, 1000],
@@ -144,13 +144,13 @@ describe('main の Clawd', () => {
     for (const [ev, ms] of length) {
       const play = new Play().fire(ev).wait(ms - 50)
       expect(play.story().kind).toBe(ev.kind)
-      expect(play.wait(50).story().kind).toBe('work')
+      expect(play.wait(50).story().kind).toBe(ms >= 2000 ? 'think' : 'work')
     }
-    const end = new Play(false).fire({ kind: 'turn' }).wait(1550)
+    const end = new Play(false).fire({ kind: 'turn' }).wait(3050)
     expect([end.story().kind, end.stage.isActive()]).toEqual(['turn', true])
     expect(end.wait(50).story().kind).toBe('sleep')
-    // 上のエージェントのタグに届かないよう、2 ドットより高く浮かない
-    for (const [ev] of length) for (let ms = 0; ms < 1500; ms += 50) expect(poseOf(new Play().fire(ev).wait(ms).story(), 1, 'stand').hop).toBeLessThanOrEqual(2)
+    // 上のエージェントのタグに届かないよう、節目（R284）のほかは 2 ドットより高く浮かない
+    for (const [ev] of length.slice(1)) for (let ms = 0; ms < 1500; ms += 50) expect(poseOf(new Play().fire(ev).wait(ms).story(), 1, 'stand').hop).toBeLessThanOrEqual(2)
     // どのアクションも文字を足さない
     const words = (p: Painted) => textOf(p).match(/[A-Za-z]{3,}/g)?.sort()
     for (const [ev] of length) expect(words(draw(build(true), new Play().fire(ev).wait(400).shot))).toEqual(words(draw(build(true), new Play().shot)))

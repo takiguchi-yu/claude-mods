@@ -4,18 +4,18 @@ import type { FxKind } from '../../types'
 import { brushOn, CYAN, GREEN, LEAF, PALETTE, PANEL, PINK, RED, SOIL, SQUARE, STEEL, TEAL, VIOLET, WHITE, YELLOW } from './brush'
 import type { Brush, Point } from './brush'
 import type { Canvas } from './canvas'
+import { drawFlight, drawSaucer, HOVER_X, hoverY, strikeOf } from './finale'
 import { clamp, dim, hash, mix } from './color'
 import type { Rgb } from './color'
 
 /** 小道具を使うアクション。テストの虫は foes.ts が描く */
 export type GearKind = Extract<FxKind, 'commit' | 'push' | 'build' | 'browse' | 'plan'>
-/** ages は、続けて作ったタスクの芽の、植えてからの秒（R264）。plan だけが使う */
-export type Gear = { kind: GearKind; t: number; isRare: boolean; ages: readonly number[] }
+/** ages は、続けて作ったタスクの芽の、植えてからの秒（R264）。plan だけが使う。left はグラフの左にある会話の余白の桁数で、push だけが使う（R287） */
+export type Gear = { kind: GearKind; t: number; isRare: boolean; ages: readonly number[]; left: number }
 
 /** 小道具は、虫（foes.ts）と同じくらいの大きさにする（R265） */
 const CHEST_OPEN = ['.YYYYY.', 'YTTTTTY', '.KKKKK.', 'YYYYYYY', 'TTYKYTT', 'TTTTTTT'] as const
 const CHEST_SHUT = ['.TTTTT.', 'YYYYYYY', 'TTYKYTT', 'TTTTTTT'] as const
-const UFO = ['...SCS...', '..SCCCS..', 'VVYVMVYVV', '.VVVVVVV.'] as const
 const CURSOR = ['W...', 'WW..', 'WWW.', 'WWWW', '.WW.'] as const
 /** 横 4・縦 3 のマスをちょうど埋める、落ちる順のブロック */
 const PIECES: readonly { ink: Rgb; at: readonly (readonly [number, number])[] }[] = [
@@ -24,12 +24,8 @@ const PIECES: readonly { ink: Rgb; at: readonly (readonly [number, number])[] }[
   { ink: YELLOW, at: [[1, 0], [2, 0], [3, 0], [3, 1]] },
 ]
 /** 宝箱のふたが閉まる時と、UFO が飛び去る時（秒）。火花と花火もここで出す（R246） */
-export const SHUT_S = 0.95
-export const LEAVE_S = 1.5
-/** UFO が飛び去り始めてから、面の外へ出切るまで（秒。R255） */
-const AWAY_S = 0.7
-/** UFO の後ろに付く光の長さ */
-const TRAIL = 9
+export const SHUT_S = strikeOf('commit')
+export const LEAVE_S = strikeOf('push')
 /** ブロックを 1 回積み切って消すまで（秒） */
 export const STACK_S = 3.6
 /** 窓のボタンを押す時（秒） */
@@ -46,7 +42,7 @@ export function drawGear(canvas: Canvas, gear: Gear, p: Point, tone: (c: Rgb) =>
     case 'commit':
       return drawChest(b, t, gear.isRare)
     case 'push':
-      return drawUfo(b, t, gear.isRare)
+      return drawUfo(b, t, gear.isRare, gear.left, p)
     case 'build':
       return drawStack(b, t % STACK_S)
     case 'browse':
@@ -82,29 +78,23 @@ function drawChest(b: Brush, t: number, isRare: boolean): void {
   b.art(CHEST_SHUT, CHEST_X, a < 0.1 ? 1 : 0)
 }
 
-function drawUfo(b: Brush, t: number, isRare: boolean): void {
-  const high = Math.max(b.top, -12)
+function drawUfo(b: Brush, t: number, isRare: boolean, left: number, home: Point): void {
+  if (t >= LEAVE_S) return drawFlight(b, t - LEAVE_S, left + home.x, left > 0, isRare)
+  const chest = HOVER_X + 1
+  const high = hoverY(b)
   const away = 1 - easeOut(t / 0.6)
-  const go = clamp((t - LEAVE_S) / AWAY_S, 0, 1) ** 2
-  if (go === 1) return
-  const from = CHEST_X - 1
-  // R255: 決まった距離で止めると、広い面では端に残って固まって見える。後ろの光まで右端を抜ける所を目指す
-  const x = from + away * 26 + go * (b.right + TRAIL + 2 - from)
-  const y = high - away * 6 - go * 16
+  const [x, y] = [HOVER_X - away * 26, high - away * 6]
   const lift = clamp((t - 0.7) / 0.75, 0, 1)
-  // 金に塗り替えると窓と縁が同じ明るさになるので、窓だけ暗くする
-  b.art(UFO, x, y, c => (!isRare ? c : c === CYAN ? [60, 40, 20] : c === PINK ? WHITE : c))
-  if (lift < 1) b.art(CHEST_SHUT, CHEST_X, (high + 4) * lift * lift, c => mix(c, CYAN, lift * 0.45))
-  if (t >= 0.6 && t < LEAVE_S) {
-    for (let row = y + 4; row < 4; row += 1) {
-      const half = 2 + ((row - y - 4) / Math.max(1, -y)) * 2.5
-      for (let dx = -Math.round(half); dx <= half; dx += 1) {
-        if (Math.abs(dx) >= half - 1) b.dot(CHEST_X + 3 + dx, row, TEAL)
-        else if (Math.round(row + t * 14) % 4 === 0) b.dot(CHEST_X + 3 + dx, row, dim(CYAN, 0.8))
-      }
+  drawSaucer(b, x, y, isRare)
+  if (lift < 1) b.art(CHEST_SHUT, chest, (high + 4) * lift * lift, c => mix(c, CYAN, lift * 0.45))
+  if (t < 0.6) return
+  for (let row = y + 4; row < 4; row += 1) {
+    const half = 2 + ((row - y - 4) / Math.max(1, -y)) * 2.5
+    for (let dx = -Math.round(half); dx <= half; dx += 1) {
+      if (Math.abs(dx) >= half - 1) b.dot(chest + 3 + dx, row, TEAL)
+      else if (Math.round(row + t * 14) % 4 === 0) b.dot(chest + 3 + dx, row, dim(CYAN, 0.8))
     }
   }
-  if (go > 0) for (let i = 0; i < TRAIL; i += 1) b.dot(x - 2 - i, y + 2 + Math.round(i * 0.5), dim(mix(CYAN, VIOLET, i / TRAIL), 1 - i / (TRAIL + 2)))
 }
 
 function drawStack(b: Brush, t: number): void {

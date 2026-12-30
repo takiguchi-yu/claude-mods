@@ -5,6 +5,7 @@ export type Rgb = readonly [number, number, number]
 
 /** 図の下地。空いたマスもこの色にし、テーマが明るくてもネオンの色が読めるようにする */
 export const NIGHT = '#0d0a1c'
+export const NIGHT_RGB: Rgb = [13, 10, 28]
 
 export const INK = {
   cyan: [40, 240, 255],

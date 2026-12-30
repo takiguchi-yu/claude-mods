@@ -51,7 +51,7 @@ import { BEAT } from './beat'
 import { buildScene } from './scene'
 import { callingOf, foremost } from './neon/fx'
 import type { Running } from './neon/fx'
-import { coverWith, FIGURE, figureCells, fitsRaster, installNeon, noteEnd, noteFx, noteStart, perform, recentFx } from './neon/layer'
+import { coverWith, FIGURE, figureCells, fitsRaster, installNeon, noteEnd, noteFx, noteStart, perform, recentFx, standAt } from './neon/layer'
 import { parseShow, SHOW_HELP, SHOWS } from './neon/show'
 import { litDigits, partsOf } from './neon/parts'
 import { SpriteHold } from './neon/hold'
@@ -819,13 +819,16 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
           <Raster key={FIGURE} columns={inner} rows={rows} cells={figureCells(inner, rows)} />
         </Box>
       )
+    // R287: 図の上にあるのは、見出しの行・状況の欄 3・ボタン・枠・見出し・凡例と、返事待ち・進捗バーの行
+    const hero = placed?.nodes.find(n => n.kind === 'main')
+    const left = hero === undefined || isBand ? 0 : standAt(hero.col, hero.row, inner, 8 + (asking > 0 ? 1 : 0) + (bars === null ? 0 : 1))
     mapBody =
       glow === null ? (
         <Client key={graphs.keyOf('graph')} module="./graph.tsx" props={scene} />
       ) : (
         <Box key="stack" flexDirection="column">
           {sheet}
-          <Client key={graphs.keyOf('neon')} module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($), isRaster: sheet !== null }} />
+          <Client key={graphs.keyOf('neon')} module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($), isRaster: sheet !== null, left }} />
         </Box>
       )
   } else

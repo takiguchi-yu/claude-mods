@@ -6,7 +6,9 @@ import { MAIN } from '../model'
 import { BURST_MS, GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
 import { clamp, hash } from './color'
-import { LEAVE_S, SHUT_S, SPROUT_S } from './gear'
+import { duskAt, isFinale, isGathered, isHeldAt, lengthOf, quakeAt, strikeOf } from './finale'
+import type { FinaleKind } from './finale'
+import { SPROUT_S } from './gear'
 import { ASK_MS, PLAY_CYCLE_MS, QUIET_MS, scenarioOf } from './hero'
 import { usesOf } from './shell'
 
@@ -58,7 +60,7 @@ export const RARE_RATE = 0.05
 export const isRareAt = (kind: FxKind, random: number): boolean => LEVEL[kind] === 'large' && random < RARE_RATE
 
 /** 火花と花火を出すまでの遅れ（秒。R246） */
-export const finaleOf = (kind: FxKind): number => (kind === 'commit' ? SHUT_S : kind === 'push' ? LEAVE_S : 0)
+export const finaleOf = (kind: FxKind): number => (isFinale(kind) ? strikeOf(kind) : 0)
 
 type Input = Readonly<Record<string, unknown>>
 const commandOf = (input: Input): string => (typeof input['command'] === 'string' ? input['command'] : '')
@@ -109,9 +111,12 @@ export const FAIL_MS = 1300
 /** 1 つの出来事に反応している長さ。いちばん長いもの（main が書いたときの火花。ため 0.2 + 遅れ 0.45 + 1.1 秒）に合わせる */
 const HIT_MS = 1800
 /** 出来事に反応している長さ。長いアクションと、/work で演じさせたもの（R247）は、終わるまで残す */
-const lifeOf = (h: Fx): number => Math.max(HIT_MS, h.kind === 'push' ? 2800 : h.kind === 'commit' ? 2000 : 0, h.holdMs ?? 0)
+const lifeOf = (h: Fx): number => Math.max(HIT_MS, isFinale(h.kind) ? lengthOf(h.kind) * 1000 : 0, h.holdMs ?? 0)
 
-export type Hit = Fx & { level: Level; start: number }
+/** isEcho は、前の見せ場を溜めている間に起きた節目。演じ直さず、花火だけを上げる（R286） */
+export type Hit = Fx & { level: Level; start: number; isEcho?: boolean }
+/** いま演じている見せ場（R283）。t は始まってからの秒、dusk はまわりの暗さ、isHeld は止めている間か */
+export type Finale = { hit: Hit; kind: FinaleKind; t: number; dusk: number; isHeld: boolean }
 
 /** スポットライトがつくまでと、消えるまで（ms。R252・R253） */
 const LIGHT_UP_MS = 300
@@ -143,11 +148,12 @@ export type Shot = {
   whites: ReadonlyMap<string, number>
   /** 図を左右にずらす桁数 */
   shift: number
+  finale: Finale | null
   hero: HeroClock
 }
 
 /** 動く演出の無い時点。動きを減らす設定で使う（R182） */
-export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0, planted: [], huntSeed: 0, huntFrom: Number.NEGATIVE_INFINITY, cloud: 0, cloudMs: 0 } }
+export const STILL_SHOT: Shot = { ms: 0, flow: 0, hits: [], bursts: [], fails: new Map(), whites: new Map(), shift: 0, finale: null, hero: { combo: 0, quietMs: 0, plays: 0, wokeAt: Number.NEGATIVE_INFINITY, begunAt: Number.NEGATIVE_INFINITY, light: 0, planted: [], huntSeed: 0, huntFrom: Number.NEGATIVE_INFINITY, cloud: 0, cloudMs: 0 } }
 
 /** 1 つの図が覚えておく演出の時計。図を描き始めるたびに作り直す（R180） */
 export class Stage {
@@ -199,13 +205,17 @@ export class Stage {
       this.huntSeed = Math.floor(hash(ev.at % 100_000, ev.seq) * 10_000)
       this.huntFrom = ms
     }
-    this.hits.push({ ...ev, level, start: ms })
+    const playing = this.finaleAt(ms)
+    const isStage = ev.who === MAIN && isFinale(ev.kind)
+    // R286: 溜めている間と、決まった直後（明滅の間隔。R181）は、始めからやり直さない
+    const isEcho = isStage && playing !== null && playing.t < strikeOf(playing.kind) + GAP_MS / 1000
+    this.hits.push({ ...ev, level, start: ms, ...(isEcho ? { isEcho } : {}) })
     if (ms - (this.whites.get(ev.who) ?? Number.NEGATIVE_INFINITY) >= GAP_MS) this.whites.set(ev.who, ms)
     if (level === 'failure') {
       const now = this.fails.get(ev.who)
       this.fails.set(ev.who, { from: now !== undefined && now.until > ms ? now.from : ms, until: ms + FAIL_MS })
     }
-    if (level !== 'small' && ms - this.shakeAt >= SHAKE_GAP_MS) this.shakeAt = ms
+    if (!isStage && level !== 'small' && ms - this.shakeAt >= SHAKE_GAP_MS) this.shakeAt = ms
     const count = burstsFor(ev.kind)
     if (count > 0) this.bursts = launch(this.bursts, ev.seq, count, ms, { delay: finaleOf(ev.kind) * 1000, isRare: ev.isRare === true })
   }
@@ -266,14 +276,35 @@ export class Stage {
     this.light = isLit ? Math.min(1, this.light + passed / LIGHT_UP_MS) : Math.max(0, this.light - passed / LIGHT_DOWN_MS)
   }
 
+  /** いま演じている見せ場。main の、いちばん新しい節目 */
+  private finaleAt(ms: number): Finale | null {
+    const hit = this.hits.findLast(h => h.who === MAIN && isFinale(h.kind) && h.isEcho !== true)
+    if (hit === undefined || !isFinale(hit.kind)) return null
+    const { kind } = hit
+    const t = (ms - hit.start) / 1000
+    return t >= lengthOf(kind) ? null : { hit, kind, t, dusk: duskAt(kind, t), isHeld: isHeldAt(kind, t) }
+  }
+
+  /** 決まる直前の静止（R283）で、もう止まった絵を描いてあるか */
+  isFrozen(ms: number, step: number): boolean {
+    return this.finaleAt(ms)?.isHeld === true && this.finaleAt(ms - step)?.isHeld === true
+  }
+
+  /** 花火だけが残っているか。ゆっくり広がるので、毎回は描き直さない（R292） */
+  isFading(): boolean {
+    return this.bursts.length > 0
+  }
+
   /** 毎回描き直すほど速く動くものがあるか */
   isActive(): boolean {
-    return this.hits.length > 0 || this.bursts.length > 0 || this.fails.size > 0 || (this.light > 0 && this.light < 1) || (this.cloud > 0 && this.cloud < 1)
+    return this.hits.length > 0 || this.fails.size > 0 || (this.light > 0 && this.light < 1) || (this.cloud > 0 && this.cloud < 1)
   }
 
   at(ms: number): Shot {
     const age = ms - this.shakeAt
-    const shift = age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
-    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light, planted: this.planted, huntSeed: this.huntSeed, huntFrom: this.huntFrom, cloud: this.cloud, cloudMs: ms - this.cloudFrom } }
+    const finale = this.finaleAt(ms)
+    const quake = finale === null ? 0 : quakeAt(finale.t - strikeOf(finale.kind), finale.kind !== 'push') // R284
+    const shift = quake !== 0 ? quake : age >= 0 && age < SHAKE_MS ? ([1, -1, 1, -1][Math.floor(age / (SHAKE_MS / 4))] ?? 0) : 0
+    return { ms, flow: this.flow, hits: this.hits, bursts: this.bursts, fails: this.fails, whites: this.whites, shift, finale, hero: { combo: this.comboAt(ms), quietMs: ms - this.quietFrom, plays: this.plays, wokeAt: this.wokeAt, begunAt: this.begunAt, light: this.light, planted: this.planted, huntSeed: this.huntSeed, huntFrom: this.huntFrom, cloud: this.cloud, cloudMs: ms - this.cloudFrom } }
   }
 }

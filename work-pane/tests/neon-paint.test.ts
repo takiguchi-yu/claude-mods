@@ -15,6 +15,7 @@ import { Stage, STILL_SHOT } from '../hooks/neon/fx'
 import type { Shot } from '../hooks/neon/fx'
 import { sizeOf } from '../hooks/neon/canvas'
 import { legendOf, MAX_CHARS, paintNeon } from '../hooks/neon/paint'
+import { poseOf, scenarioOf } from '../hooks/neon/hero'
 import { litDigits } from '../hooks/neon/parts'
 import { place } from '../hooks/neon/place'
 import { tween } from '../hooks/neon/tween'
@@ -223,7 +224,7 @@ describe('出来事への反応', () => {
     for (const kind of ['spawn', 'done', 'task'] as const) expect(shotAfter([{ kind, who: 'main' }], 0).bursts.length).toBe(4)
     const turn = shotAfter([{ kind: 'turn', who: 'main' }], 0)
     expect(turn.bursts.length).toBe(7)
-    expect(charsOf(draw(at, {}, { ...turn, ms: 900 }), /[✦*]/).length).toBeGreaterThan(20)
+    expect(charsOf(draw(at, {}, { ...turn, ms: 2650 }), /[✦*]/).length).toBeGreaterThan(20)
   })
 
   test('R178: 失敗はノードを赤くして、まわりに赤いノイズとヒビを 1.3 秒出す。花火は上げない', () => {
@@ -257,7 +258,7 @@ describe('出来事への反応', () => {
     const bursts = stage.at(1900).bursts
     expect(Math.min(...gaps(bursts.map(b => b.at)))).toBeGreaterThanOrEqual(340)
     // 上がり切らない分は捨て、予定を 3 秒より先まで詰めない
-    expect(Math.max(...launch(bursts, 99, 50, 1900).map(b => b.at))).toBeLessThanOrEqual(1900 + 3000)
+    expect(Math.max(...launch(bursts, 99, 50, 1900).map(b => b.at))).toBeLessThanOrEqual(1900 + 950 + 3000)
 
     const failing = new Stage()
     failing.absorb([], 0)
@@ -265,6 +266,132 @@ describe('出来事への反応', () => {
     failing.absorb([1, 2].map((seq): Fx => ({ seq, kind: 'fail', who: 'a1', at: T })), 800)
     failing.advance(1500, true)
     expect(failing.at(1500).fails.get('a1')).toEqual({ from: 0, until: 2100 })
+  })
+})
+
+describe('会話の余白に出す節目の続き', () => {
+  const sky = { columns: 200, rows: 60, visible: 130, ms: 0, flow: 0, bursts: [] }
+  const act = (kind: 'commit' | 'push', t: number) => ({ kind, t, isRare: false, home: { x: 165, y: 25 }, top: 10, left: 130 })
+  /** 塗ったドットのある桁 */
+  const columnsOf = (w: Uint32Array) => Array.from({ length: w.length / 3 }, (_, i) => i).filter(i => w[i * 3] === 0x2580 || w[i * 3] === 0x2584).map(i => i % 200)
+  const violet = Number.parseInt(hexOf([170, 90, 255]).slice(1), 16)
+  const ufoAt = (t: number) => {
+    const w = paintSky({ ...sky, act: act('push', t) })
+    return Math.min(...Array.from({ length: w.length / 3 }, (_, i) => i).filter(i => w[i * 3 + 1] === violet || w[i * 3 + 2] === violet).map(i => i % 200))
+  }
+
+  test('R285: グラフを暗くしている間は、方眼も暗くし、決まったら戻す', () => {
+    const light = (t: number) => {
+      const w = paintSky({ ...sky, act: act('commit', t) })
+      return Array.from({ length: w.length / 3 }, (_, i) => (w[i * 3] === 32 ? 0 : w[i * 3 + 1]! & 255)).reduce((a, b) => a + b, 0)
+    }
+    expect(light(0.7)).toBeLessThan(light(0) * 0.7)
+    expect(light(0.9)).toBeLessThan(light(0.7))
+    expect(light(1.4)).toBe(light(0))
+  })
+
+  test('R287: push の UFO は、会話の余白を右から左の外まで止まらずに横切る', () => {
+    expect(columnsOf(paintSky({ ...sky, act: act('push', 1.4) }))).toEqual([])
+    const flight = [2.4, 2.6, 2.8, 3.0, 3.2].map(ufoAt)
+    expect(flight.every((x, i) => x < 134 && (i === 0 || x < flight[i - 1]!))).toBe(true)
+    expect(Math.min(...columnsOf(paintSky({ ...sky, act: act('push', 3.79) })), 200)).toBe(200)
+  })
+
+  test('R288: push の輪は、会話の余白を左へ広がる', () => {
+    const edge = (t: number) => Math.min(...columnsOf(paintSky({ ...sky, act: act('push', t) })))
+    expect(edge(2.0)).toBeLessThan(125)
+    expect(edge(2.4)).toBeLessThan(edge(2.0) - 30)
+  })
+})
+
+describe('節目の見せ場', () => {
+  const at = build([agent('a1')])
+  const after = (kind: FxKind, ms: number) => {
+    const stage = new Stage()
+    stage.absorb([], 0)
+    stage.absorb([{ seq: 1, kind, who: 'main', at: T }], 0)
+    for (let t = 50; t <= ms; t += 50) stage.advance(t, true)
+    return { stage, shot: stage.at(ms) }
+  }
+  const lightOf = (p: Painted, id: string) => spriteInks(p, nodeOf(at.scene, id)).reduce((a, [r, g, b]) => Math.max(a, r + g + b), 0)
+  /** main から遠いところに塗ったドットの、いちばん遠い距離（桁） */
+  const reachOf = (p: Painted) => {
+    const main = nodeOf(at.scene, 'main')
+    return Math.max(0, ...cellsIn(p).filter(c => /[▀▄█]/.test(c.ch) && Math.abs(c.y - main.row) <= 1).map(c => Math.abs(c.x - main.col)))
+  }
+
+  test('R283・R292: 決まるまでまわりを暗くし、直前は Clawd を白くして止め、描き直さない', () => {
+    for (const kind of ['commit', 'task'] as const) {
+      const [start, gather, held, after2] = [100, 750, 850, 1500].map(ms => after(kind, ms))
+      const light = [start, gather, held, after2].map(x => lightOf(draw(at, {}, x!.shot), 'a1'))
+      expect(light[1]!).toBeLessThan(light[0]!)
+      expect(light[2]!).toBeLessThan(light[1]! * 0.7)
+      expect(light[3]!).toBeGreaterThan(light[1]!)
+      expect(lightOf(draw(at, {}, gather!.shot), 'main')).toBeGreaterThan(light[1]!)
+      const inks = spriteInks(draw(at, {}, held!.shot), nodeOf(at.scene, 'main'))
+      expect(inks.filter(([r, g, b]) => r === 255 && g === 255 && b === 255).length).toBeGreaterThan(20)
+      // 止めた最初のコマは描き、次からは描かない
+      expect([800, 850, 900, 950].map(ms => after(kind, ms).stage.isFrozen(ms, 50))).toEqual([false, true, true, false])
+    }
+  })
+
+  test('R284: 決まったら 2 桁まで揺れ、輪が広がり、Clawd が 5 ドットまで跳ぶ', () => {
+    for (const [kind, strike] of [['commit', 950], ['task', 950], ['turn', 1750]] as const) {
+      const shifts = Array.from({ length: 8 }, (_, i) => after(kind, strike + i * 50).shot.shift)
+      expect(shifts).toEqual([2, -2, 2, -1, 1, -1, 0, 0])
+      const reach = [100, 200, 300].map(ms => reachOf(draw(at, {}, after(kind, strike + ms).shot)))
+      expect(reach[0]!).toBeGreaterThan(8)
+      expect(reach[2]!).toBeGreaterThan(reach[0]!)
+      const hops = Array.from({ length: 14 }, (_, i) => poseOf(scenarioOf(after(kind, strike + i * 50).shot, 'main', { isInTurn: true, running: null }), 0, 'stand').hop)
+      expect(Math.max(...hops)).toBe(5)
+    }
+  })
+
+  test('R286: 決まる前か直後に次の節目が来ても、始めからやり直さず、花火だけを足す', () => {
+    const run = (second: number) => {
+      const stage = new Stage()
+      stage.absorb([], 0)
+      const list: Fx[] = [{ seq: 1, kind: 'commit', who: 'main', at: T }]
+      stage.absorb(list, 0)
+      const count = stage.at(0).bursts.length
+      for (let t = 50; t <= second; t += 50) stage.advance(t, true)
+      stage.absorb([...list, { seq: 2, kind: 'commit', who: 'main', at: T }], second)
+      return { t: stage.at(second).finale?.t, more: stage.at(second).bursts.length > count }
+    }
+    expect(run(500)).toEqual({ t: 0.5, more: true })
+    expect(run(1250)).toEqual({ t: 1.25, more: true })
+    expect(run(1300).t).toBe(0)
+  })
+
+  test('R290: ターンの終わりは、触ったファイルへ順に火が走って弾け、最後に main が弾ける', () => {
+    const plain = (ms: number) => draw(at, {}, { ...after('turn', ms).shot, finale: null })
+    /** その時刻に、ファイルの上下（火の走る線から離れた所）へ見せ場が足したマスの数 */
+    const added = (ms: number) => {
+      const [now, was] = [cellsIn(draw(at, {}, after('turn', ms).shot)), new Map(cellsIn(plain(ms)).map(c => [`${c.x},${c.y}`, `${c.ch}${c.color}${c.bg}`]))]
+      const files = at.scene.nodes.filter(n => n.kind === 'file')
+      return files.map(f => now.filter(c => Math.abs(c.x - f.col) <= 8 && Math.abs(c.y - f.row) >= 2 && Math.abs(c.y - f.row) <= 4 && was.get(`${c.x},${c.y}`) !== `${c.ch}${c.color}${c.bg}`).length)
+    }
+    expect(at.scene.nodes.filter(n => n.kind === 'file').length).toBe(2)
+    expect(added(100)).toEqual([0, 0])
+    expect(added(950).filter(n => n > 3).length).toBe(1) // 1 つ目だけ
+    expect(added(1150).filter(n => n > 3).length).toBe(2)
+  })
+
+  test('R291: 触ったファイルが無ければ、導火線の代わりに光を集める。まわりは暗くしない', () => {
+    const scene = place(buildScene({ ...MAIN, touches: [] }, [], WIDTH, T, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
+    const bare = { scene, isSprite: true }
+    const shot = after('turn', 800).shot
+    expect(shot.finale?.dusk).toBe(0)
+    const inks = (s: Shot) => cellsIn(draw(bare, {}, s)).filter(c => /[▀▄]/.test(c.ch)).length
+    expect(inks(shot)).toBeGreaterThan(inks({ ...shot, finale: null }) + 10)
+  })
+
+  test('R182: 動きを減らす設定では、見せ場を出さない', () => {
+    for (const kind of ['commit', 'task', 'push', 'turn'] as const)
+      for (const ms of [850, 1200, 1900]) {
+        const { shot } = after(kind, ms)
+        expect(draw(at, {}, shot, true)).toEqual(draw(at, {}, { ...shot, finale: null }, true))
+      }
   })
 })
 

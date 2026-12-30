@@ -153,17 +153,17 @@ describe('コマンドの用途', () => {
 })
 
 describe('用途ごとのアクション', () => {
-  test('R204: 決めた長さだけ演じて足踏み（2 秒を過ぎていれば雲。R258）に戻る。2 ドットより高く浮かず、文字も足さない', () => {
+  test('R204: 決めた長さだけ演じて足踏み（2 秒を過ぎていれば雲。R258）に戻る。節目（R284）のほかは 2 ドットより高く浮かず、文字も足さない', () => {
     const words = (p: Painted) => p.rows.map(r => r.map(x => x.text).join('')).join('\n').match(/[A-Za-z?]+/g)?.sort()
     const plain = words(draw(new Play()))
-    const length: [FxKind, number][] = [['push', 2800], ['commit', 2000], ['pass', 1600], ['ask', 600], ['test', 1200], ['build', 1200], ['browse', 1100], ['plan', 1400]]
+    const length: [FxKind, number][] = [['push', 3800], ['commit', 2200], ['pass', 1600], ['ask', 600], ['test', 1200], ['build', 1200], ['browse', 1100], ['plan', 1400]]
     for (const [kind, ms] of length) {
       const play = new Play().fire({ kind }).wait(ms - 50)
       expect(play.story().kind).toBe(kind)
       expect(play.wait(50).story().kind).toBe(ms >= 2000 ? 'think' : 'work')
       for (let at = 0; at < ms; at += 50) {
         const now = new Play().fire({ kind }).wait(at)
-        expect(poseOf(now.story(), 0, 'stand').hop).toBeLessThanOrEqual(2)
+        expect(poseOf(now.story(), 0, 'stand').hop).toBeLessThanOrEqual(kind === 'commit' ? 5 : 2)
         if (at % 200 === 0) expect(words(draw(now))).toEqual(plain)
       }
     }
@@ -174,7 +174,7 @@ describe('用途ごとのアクション', () => {
     for (let i = 1; i < order.length; i += 1) expect(new Play().fire({ kind: order[i - 1]! }).fire({ kind: order[i]! }).wait(100).story().kind).toBe(order[i - 1]!)
   })
 
-  test('R204: 小道具を Clawd の右に描く。動きを減らす設定では描かない（R182）', () => {
+  test('R204: 小道具を Clawd の右（push の UFO は左）に描く。動きを減らす設定では描かない（R182）', () => {
     const seen: [FxKind, number, string][] = [
       ['commit', 300, hexOf([126, 70, 40])], // 宝箱
       ['push', 1000, hexOf([170, 90, 255])], // UFO
@@ -184,14 +184,14 @@ describe('用途ごとのアクション', () => {
     ]
     for (const [kind, ms, ink] of seen) {
       const play = new Play().fire({ kind }).wait(ms)
-      expect([kind, rightInks(draw(play)).has(ink)]).toEqual([kind, true])
+      expect([kind, (kind === 'push' ? inksOf : rightInks)(draw(play)).has(ink)]).toEqual([kind, true])
       expect([kind, inksOf(draw(play, null, true)).has(ink)]).toEqual([kind, false])
     }
     const lit = hexOf([187, 153, 51])
     expect(inksOf(draw(new Play().fire({ kind: 'ask' }).wait(300))).has(lit)).toBe(true)
   })
 
-  test('R255: 飛び去る UFO は、図の幅に関わらず止まらずに進み、0.7 秒で図の外へ出る', () => {
+  test('R255・R289: 飛び去る UFO は、図の幅に関わらず止まらずに左へ進み、会話の余白が無ければ 0.7 秒で図の外へ出る', () => {
     for (const width of [85, 140]) {
       const wide = place(buildScene(MAIN_NODE, [], width, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
       /** UFO の本体の、いちばん左の桁。見えなければ null */
@@ -207,12 +207,12 @@ describe('用途ごとのアクション', () => {
         })
         return lefts.length === 0 ? null : Math.min(...lefts)
       }
-      const flight = [1700, 1800, 1900, 2000, 2050].map(leftAt)
-      expect(flight.every((x, i) => x !== null && (i === 0 || x > flight[i - 1]!))).toBe(true)
-      // 図の途中では消えず、右端の近くまで見えている
-      const seen = [2050, 2100, 2150, 2200].map(leftAt).filter(x => x !== null)
-      expect(Math.max(...seen)).toBeGreaterThan(width - 16)
-      for (let ms = 2200; ms < 2800; ms += 100) expect([width, ms, leftAt(ms)]).toEqual([width, ms, null])
+      const flight = [1500, 1600, 1700, 1800].map(leftAt)
+      expect(flight.every((x, i) => x !== null && (i === 0 || x < flight[i - 1]!))).toBe(true)
+      // 図の途中では消えず、左端まで見えている
+      const seen = [1900, 1950, 2000, 2050, 2100, 2150].map(leftAt).filter(x => x !== null)
+      expect(Math.min(...seen)).toBeLessThan(6)
+      for (let ms = 2250; ms < 3800; ms += 100) expect([width, ms, leftAt(ms)]).toEqual([width, ms, null])
     }
   })
 
@@ -360,7 +360,7 @@ describe('テストの虫と、重なる順', () => {
   })
 
   test('R257: 小道具はエージェントより手前、main の名前とファイル名より後ろに描く。光はほかのノードの後ろに描く', () => {
-    const slots = new Map([['a1', 0]])
+    const slots = new Map([['a1', 1]]) // push の UFO と重なる、main の左上
     const crowded = place(buildScene(MAIN_NODE, [agentOf('a1')], 85, 0, slots, null, 0), slots, { rows: 24, isFill: false })!
     const alone = place(buildScene(MAIN_NODE, [], 85, 0, new Map(), null, 0), new Map(), { rows: 40, isFill: true })!
     /** 指定の色のあるマス。main からの位置で返す */
@@ -434,7 +434,7 @@ test('R265: 小道具と雲は、虫と同じくらいの大きさで描く', ()
   const after = (kind: FxKind, ms: number, running: Running | null = null) => draw(new Play().fire({ kind }).wait(ms, running), running)
   const [brown, violet, steel] = [[126, 70, 40], [170, 90, 255], [110, 118, 150]] as const
   expect(sizeIn(after('commit', 1900), [brown])).toEqual([7, 4])
-  expect(sizeIn(after('push', 650), [violet])[0]).toBe(9)
+  expect(sizeIn(after('push', 650), [violet], -30)[0]).toBe(9)
   expect(sizeIn(after('build', 2000, 'build'), [steel])).toEqual([10, 9])
   expect(sizeIn(after('browse', 300), [steel])).toEqual([11, 8])
   expect(sizeIn(draw(new Play().wait(5000)), [[205, 212, 230], [255, 255, 255]], 10)).toEqual([11, 6]) // Clawd との間の泡は、雲より左にある
@@ -527,14 +527,14 @@ describe('金色の当たり', () => {
   })
 
   test('R245: 小道具・火花・花火が金色になり、体の色と花火の数・間隔は変わらない', () => {
-    for (const [kind, ink] of [['push', [170, 90, 255]], ['commit', [126, 70, 40]]] as const) {
-      const [plain, rare] = [false, true].map(isRare => draw(new Play().fire({ kind, isRare }).wait(900))) // 出来事の白い光が、体から消えたころ
-      expect([rightInks(plain!).has(hexOf(ink)), rightInks(rare!).has(hexOf(ink))]).toEqual([true, false])
-      expect(rightInks(rare!).has(hexOf(gold(ink)))).toBe(true)
+    for (const [kind, ink, ms] of [['push', [170, 90, 255], 900], ['commit', [126, 70, 40], 1300]] as const) {
+      const [plain, rare] = [false, true].map(isRare => draw(new Play().fire({ kind, isRare }).wait(ms))) // 体が白く光っていないころ
+      expect([inksOf(plain!).has(hexOf(ink)), inksOf(rare!).has(hexOf(ink))]).toEqual([true, false])
+      expect(inksOf(rare!).has(hexOf(gold(ink)))).toBe(true)
       expect(inksOf(rare!).has(BODY)).toBe(true)
     }
     // 今あるアクションも同じ規則で金になる（光の柱の黄が、金の濃淡に替わる）
-    const pillar = (isRare: boolean) => inksOf(draw(new Play().fire({ kind: 'task', isRare }).wait(300)))
+    const pillar = (isRare: boolean) => inksOf(draw(new Play().fire({ kind: 'task', isRare }).wait(1300)))
     expect(pillar(true)).not.toEqual(pillar(false))
     const [a, b] = [launch([], 3, 4, 0), launch([], 3, 4, 0, { isRare: true })]
     expect(b.map(x => x.at)).toEqual(a.map(x => x.at))
@@ -553,9 +553,9 @@ describe('金色の当たり', () => {
     }
   })
 
-  test('R246: commit と push の花火と火花は、ふたが閉まるとき・飛び去るときに出す', () => {
-    expect([finaleOf('commit'), finaleOf('push'), finaleOf('task')]).toEqual([0.95, 1.5, 0])
-    for (const kind of ['commit', 'push'] as const) expect(new Play().fire({ kind }).shot.bursts[0]?.at).toBe(finaleOf(kind) * 1000)
+  test('R246: 節目の花火は、決まる瞬間に上げる', () => {
+    expect([finaleOf('commit'), finaleOf('push'), finaleOf('task')]).toEqual([0.95, 1.5, 0.95])
+    for (const kind of ['commit', 'push', 'task', 'turn'] as const) expect(new Play().fire({ kind }).shot.bursts[0]?.at).toBe(finaleOf(kind) * 1000)
     // 前の出来事の、まだ開いている花火を早く消さない
     expect(launch(launch([], 1, 1, 0), 2, 1, 1000, { delay: 1500 }).map(x => x.at)).toEqual([0, 2500])
   })

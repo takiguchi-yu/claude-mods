@@ -13,7 +13,7 @@ import type { Painted, Run, View } from './raster'
 import type { Scene } from './scene'
 
 /** 時計の間隔。光らせている間はこの間隔で点を進める（R103） */
-const DOT_MS = 50
+export const DOT_MS = 50
 /** 図の上の行（凡例）の数。押された行から図の行を出すのに使う */
 const HEAD_ROWS = 1
 
@@ -25,7 +25,7 @@ export type State = { sel: string | null; hover: string | null; turn: number }
  * surface は描き直しをまたいで同じもので、描き方が自分の状態を覚えておく鍵に使う。
  * tick は時計が 1 つ進むたびに呼ばれ、描き直すなら true を返す。background は凡例と図の下地の色。
  * isRaster は、図を Raster のコマにして hooks に渡すか（R278）。渡すときは paint が frame を返す。
- * beatMs は、鼓動だけで描き直すときの間隔
+ * isFrozen は、いまの絵のまま止めておくか（R283）。beatMs は、鼓動だけで描き直すときの間隔
  */
 export type Skin<S extends Scene> = {
   paint: (scene: S, columns: number, view: View, ms: number, surface: object) => Painted
@@ -33,11 +33,12 @@ export type Skin<S extends Scene> = {
   tick: (scene: S, ms: number, surface: object) => boolean
   background?: string
   isRaster?: (scene: S) => boolean
+  isFrozen?: (ms: number, surface: object) => boolean
   beatMs?: number
 }
 
 /** hooks に渡す 1 コマ（surface.post。R278） */
-export type Post = { columns: number; rows: number; cells: string }
+export type Post = { columns: number; rows: number; cells: string; isStill: boolean }
 
 const FIRST: State = { sel: null, hover: null, turn: 0 }
 
@@ -126,7 +127,7 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
   const render = (scene: S, s: State): Painted => {
     const painted = skin.paint(scene, clock.columns, viewOf(scene, s, clock, surface.isMotionReduced), clock.ms, surface)
     clock.owner = painted.owner
-    if (painted.frame !== undefined) surface.post({ columns: clock.columns, rows: scene.rows, cells: painted.frame.cells } satisfies Post)
+    if (painted.frame !== undefined) surface.post({ columns: clock.columns, rows: scene.rows, cells: painted.frame.cells, isStill: surface.isMotionReduced } satisfies Post)
     return painted
   }
 
@@ -151,6 +152,7 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
       // 光らせている間は毎回（終わった回も色を戻すために描く）、流し続けるだけなら 1 桁進むときだけ、
       // 鼓動と、線が生える・縮むのは見た目が変わるときだけ描き直す（R138・R150）
       const isMoving = skin.tick(c.scene as S, c.ms, surface)
+      if (skin.isFrozen?.(c.ms, surface) === true) return
       const isBeat = key !== c.beatKey && c.ms % (skin.beatMs ?? DOT_MS) === 0
       if (!(isMoving || Object.keys(c.flashes).length > 0 || (isStream && isNewFrame) || isBeat || gKey !== c.growKey)) return
       Object.assign(c, { drawnMs: c.ms, flashes: keep(c, c.ms), beats, beatKey: key, growKey: gKey })

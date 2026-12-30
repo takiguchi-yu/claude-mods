@@ -67,6 +67,7 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 | `foes.ts` | テストの虫。いつ・どの方向に・何匹出るかと、倒れるところ・成功の爆発・失敗の反撃の絵 |
 | `brush.ts` | 小道具と虫を、Clawd の中心からのドットで描く筆と色 |
 | `gear.ts` | commit・push・ビルドなどの小道具（宝箱・UFO・ブロック・窓・スポットライト・芽・考えごとの雲）の絵 |
+| `finale.ts` | main の節目（commit・タスクの完了・push・ターンの終わり）の見せ場。決まる時刻・暗さ・静止・揺れと、光・輪・火の粉・導火線・UFO の飛行の絵。グラフ（`paint.ts`）と会話の余白（`backdrop.ts`）が同じ式を使う |
 | `shell.ts` | Bash のコマンドの文字列から、テスト・ビルド・commit・push を見分ける |
 | `show.ts` | `/work <名前> [gold]` の引数を読む |
 | `burst.ts`・`grid.ts`・`backdrop.ts` | 花火・方眼・会話の余白の背景 |

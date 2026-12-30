@@ -8,20 +8,22 @@ import type { Fx, FxKind } from '../../types'
 import type { Post } from '../graph'
 import { MAIN } from '../model'
 import { EDGE, paintSky } from './backdrop'
-import { launch } from './burst'
+import type { Act } from './backdrop'
+import { GAP_MS, launch } from './burst'
 import type { Burst } from './burst'
 import { encode, filled } from './cells'
 import { NIGHT } from './color'
 import { burstsFor, endOf, finaleOf, isDetached, isRareAt, push, startOf } from './fx'
 import type { FxLog } from './fx'
+import { isFinale, lengthOf, strikeOf } from './finale'
 import { STACK_S } from './gear'
 import { COLUMN_MS } from './grid'
 import type { Show } from './show'
 
 /** 背景の Raster の key */
 const SKY = 'sky'
-/** 背景を描き直す間隔（ms）。花火の間・ターンの間・書き換えられないとき（R186・R194・R199） */
-const PACE = { burst: 66, busy: COLUMN_MS, denied: 1000 } as const
+/** 背景を描き直す間隔（ms）。UFO が横切る間・花火の間・ターンの間・書き換えられないとき（R186・R194・R199・R292） */
+const PACE = { flight: 66, burst: 100, busy: COLUMN_MS, denied: 1000 } as const
 /** 時計がこれより長く止まっていたら、終わったものとみなして始め直す */
 const STALL_MS = 3000
 
@@ -35,7 +37,7 @@ const turnAt = atom({ plugin: 'work-pane', key: 'turnAt' } as const, null as num
 export const FIGURE = 'figure'
 const MAX_POST = 99_000
 /** 図の最後の 1 コマ。ペインを描き直すたびに、ここから出し直す（R279） */
-let figure: Post | null = null
+let figure: Omit<Post, 'isStill'> | null = null
 /** 書き換えを拒まれて、出し直しを待っているか */
 let isRetrying = false
 
@@ -61,7 +63,7 @@ async function showFigure($: EngineInterface, requestId: string): Promise<void> 
   })
 }
 
-const isPost = (data: unknown): data is Post => typeof data === 'object' && data !== null && 'cells' in data && typeof data.cells === 'string' && 'columns' in data && typeof data.columns === 'number' && 'rows' in data && typeof data.rows === 'number'
+const isPost = (data: unknown): data is Post => typeof data === 'object' && data !== null && 'cells' in data && typeof data.cells === 'string' && 'columns' in data && typeof data.columns === 'number' && 'rows' in data && typeof data.rows === 'number' && 'isStill' in data && typeof data.isStill === 'boolean'
 
 /** 背景を描く場所。出していなければ null */
 type Stand = { requestId: string; columns: number; rows: number; isBusy: boolean }
@@ -70,11 +72,17 @@ let stand: Stand | null = null
 let ms = 0
 let flow = 0
 let bursts: Burst[] = []
+/** 会話の側に続きを出している見せ場（R285・R287）と、始まった時計（ms） */
+let act: Omit<Act, 't'> & { from: number } | null = null
 /** 最後に背景を描いた時刻と、いま動いている時計の番号。番号が変わったら、前の時計は次の回で終わる */
 let beat = Number.NEGATIVE_INFINITY
 let loop = 0
 /** 右のペインの幅。ペインの下の背景は見えないので、花火を会話の側に上げるために覚える */
 let paneColumns = 0
+/** 画面の中の、図の左上と Clawd のマス。右のペインに Clawd を出していなければ null */
+let home: Pick<Act, 'home' | 'top' | 'left'> | null = null
+/** 動きを減らす設定か。グラフの Client が知らせる（R182） */
+let isCalm = false
 
 /** 出来事を記録する（R161）。呼び出し元を待たせず、失敗しても投げない（R162） */
 export function noteFx($: EngineInterface, kind: FxKind, who: string, file?: string, more: Pick<Fx, 'isRare' | 'isTest' | 'holdMs'> = {}): void {
@@ -118,6 +126,7 @@ async function record($: EngineInterface, ev: Omit<Fx, 'seq' | 'at'>): Promise<v
   const log = await update($, fx, prev => push(prev, { ...ev, at }))
   const count = burstsFor(ev.kind)
   if (count === 0 || stand === null) return
+  stage(ev)
   bursts = launch(bursts, log.seq, count, ms, { delay: finaleOf(ev.kind) * 1000, isRare: ev.isRare === true })
   await wake($) // ターンの外では時計が止まっている（R200）
 }
@@ -130,6 +139,29 @@ export async function recentFx($: EngineInterface): Promise<Fx[]> {
 /** 右のペインの幅を覚える。帯に出しているときは 0 */
 export function coverWith(columns: number): void {
   paneColumns = columns
+  home = null
+}
+
+/** 右のペインに Clawd を出したことを覚え、図の左にある会話の余白の桁数を返す（R287）。x・y は図の中のマス、columns は図の幅、top は図の上にある行数 */
+export function standAt(x: number, y: number, columns: number, top: number): number {
+  if (stand === null || paneColumns === 0) return 0
+  const left = Math.max(0, stand.columns - columns - 2)
+  home = { home: { x: left + x, y: top + y }, top, left }
+  return left
+}
+
+/** 見せ場を会話の側にも始める。グラフと同じく、溜めている間は始めからやり直さない（R286） */
+function stage(ev: Omit<Fx, 'seq' | 'at'>): void {
+  if (ev.who !== MAIN || !isFinale(ev.kind) || home === null || isCalm) return
+  if (act !== null && ms - act.from < strikeOf(act.kind) * 1000 + GAP_MS) return
+  act = { ...home, kind: ev.kind, isRare: ev.isRare === true, from: ms }
+}
+
+/** いま動いているものに合わせた、次に描くまでの間。動くものが無ければ null。まだ上がっていない花火は待つ */
+function paceOf(isBusy: boolean): number | null {
+  if (act?.kind === 'push' && ms - act.from >= strikeOf('push') * 1000 - PACE.burst) return PACE.flight
+  if (bursts.some(b => b.at <= ms + PACE.burst)) return PACE.burst
+  return isBusy || bursts.length > 0 || act !== null ? PACE.busy : null
 }
 
 /** 背景の時計が止まっていたら始める */
@@ -138,7 +170,7 @@ async function wake($: EngineInterface): Promise<void> {
   if (now - beat < STALL_MS) return
   beat = now
   loop += 1
-  schedule($, loop, bursts.length > 0 ? PACE.burst : PACE.busy)
+  schedule($, loop, paceOf(true) ?? PACE.busy)
 }
 
 function schedule($: EngineInterface, mine: number, wait: number): void {
@@ -154,20 +186,21 @@ async function tick($: EngineInterface, mine: number, waited: number): Promise<v
   ms += waited
   if (at.isBusy) flow += waited
   bursts = launch(bursts, 0, 0, ms) // 終わった花火を捨てる
+  if (act !== null && ms - act.from >= lengthOf(act.kind) * 1000) act = null
   const isDenied = await $.ui.blit({ requestId: at.requestId, key: SKY, columns: at.columns, rows: at.rows, cells: cellsAt(at) }).then(
     out => out.deny !== undefined,
     () => true,
   )
   // 書き換えを待つ間に、ターンや花火が始まったり、背景を下げたりしていることがあるので、いまの値で決める
   if (mine !== loop) return
-  const wait = isDenied ? PACE.denied : bursts.length > 0 ? PACE.burst : stand?.isBusy === true ? PACE.busy : null
+  const wait = isDenied ? PACE.denied : paceOf(stand?.isBusy === true)
   if (wait === null) beat = Number.NEGATIVE_INFINITY // R200: 動くものが無ければ時計を止める。次は wake が始める
   else schedule($, mine, wait)
 }
 
 function cellsAt(at: Stand): string {
   const visible = Math.max(20, at.columns - (paneColumns === 0 ? 0 : paneColumns + EDGE))
-  return encode(paintSky({ columns: at.columns, rows: at.rows, visible, ms, flow, bursts }))
+  return encode(paintSky({ columns: at.columns, rows: at.rows, visible, ms, flow, bursts, act: act === null ? null : { ...act, t: (ms - act.from) / 1000 } }))
 }
 
 /** 背景を下げる。動いている時計は番号が合わずに終わる */
@@ -176,6 +209,7 @@ function lower(): void {
   loop += 1
   beat = Number.NEGATIVE_INFINITY
   bursts = []
+  act = null
 }
 
 /** 演出のフックを登録する。設定がオンのときだけ呼ぶ（R160） */
@@ -183,6 +217,7 @@ export function installNeon(on: On): void {
   on('ui.message', async ($, e, next) => {
     if (e.module.endsWith('neon/graph.tsx') && isPost(e.data)) {
       figure = { columns: e.data.columns, rows: e.data.rows, cells: e.data.cells }
+      isCalm = e.data.isStill
       await showFigure($, e.requestId)
     }
     return next(e)

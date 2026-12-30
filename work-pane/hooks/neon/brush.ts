@@ -1,8 +1,9 @@
 // 小道具と虫を描く筆: Clawd の中心からのドットで、色の付いた点・絵・輪・星を置く。
-import type { Canvas } from './canvas'
 import type { Rgb } from './color'
 
 export type Point = { x: number; y: number }
+/** 描かれる面。グラフの Canvas と、会話の余白の背景（backdrop.ts）が満たす。x はマス、py は上からのドット、dot はマスの単位の小数 */
+export type Surface = { columns: number; pixel: (x: number, py: number, ink: Rgb) => void; dot: (x: number, y: number, ink: Rgb) => void }
 export type Brush = {
   /** 面の上端と右端（中心からのドット） */
   top: number
@@ -31,7 +32,7 @@ export const PALETTE: Readonly<Record<string, Rgb>> = { W: WHITE, K: PANEL, Y: Y
 export const PLUS = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const
 export const SQUARE = [[0, 0], [1, 0], [0, 1], [1, 1]] as const
 
-export function brushOn(canvas: Canvas, p: Point, tone: (c: Rgb) => Rgb): Brush {
+export function brushOn(canvas: Surface, p: Point, tone: (c: Rgb) => Rgb): Brush {
   const dot: Brush['dot'] = (x, y, c) => canvas.pixel(p.x + Math.round(x), p.y * 2 + Math.round(y), tone(c))
   return {
     top: -p.y * 2,

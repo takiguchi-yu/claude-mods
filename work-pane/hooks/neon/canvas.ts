@@ -2,7 +2,7 @@
 import { cellsOf } from '../model'
 import type { Run } from '../raster'
 import { BIT, encode, filled, SPACE } from './cells'
-import { hexFrom, NIGHT, packOf } from './color'
+import { hexFrom, mix, NIGHT, NIGHT_RGB, packOf } from './color'
 import type { Rgb } from './color'
 
 /** 空いたマスと、全角の右半分のマス。文字のマスは符号位置を持つ */
@@ -24,6 +24,8 @@ export class Canvas {
   private readonly bits: Uint8Array
   private readonly dotInks: Uint32Array
   private dotted: number[] = []
+  /** これから描くものを暗くする割合（0〜1）。先に描いた手前のものは明るいまま残る（R283） */
+  shade = 0
 
   constructor(
     readonly columns: number,
@@ -36,6 +38,10 @@ export class Canvas {
     this.bolds = new Uint8Array(n)
     this.bits = new Uint8Array(n)
     this.dotInks = new Uint32Array(n)
+  }
+
+  private pack(ink: Rgb): number {
+    return packOf(this.shade === 0 ? ink : mix(ink, NIGHT_RGB, this.shade))
   }
 
   isInside(x: number, y: number): boolean {
@@ -51,8 +57,8 @@ export class Canvas {
     if (!this.isFree(x, y)) return
     const i = y * this.columns + x
     this.chars[i] = ch.codePointAt(0)!
-    this.inks[i] = packOf(fg)
-    if (bg !== undefined) this.grounds[i] = packOf(bg)
+    this.inks[i] = this.pack(fg)
+    if (bg !== undefined) this.grounds[i] = this.pack(bg)
     if (isBold) this.bolds[i] = 1
   }
 
@@ -63,7 +69,7 @@ export class Canvas {
     if (!this.isInside(x, y)) return
     const i = y * this.columns + x
     if (this.chars[i] === EMPTY) this.put(x, y, isUpper ? '▀' : '▄', ink)
-    else if (this.grounds[i] === NONE && this.chars[i] === (isUpper ? LOWER : UPPER)) this.grounds[i] = packOf(ink)
+    else if (this.grounds[i] === NONE && this.chars[i] === (isUpper ? LOWER : UPPER)) this.grounds[i] = this.pack(ink)
   }
 
   /** 文字列を置く。全角は 2 マス使う */
@@ -89,7 +95,7 @@ export class Canvas {
     const i = r * this.columns + c
     if (this.bits[i] === 0) this.dotted.push(i)
     this.bits[i] = this.bits[i]! | BIT[px - c * 2]![py - r * 4]!
-    this.dotInks[i] = packOf(ink)
+    this.dotInks[i] = this.pack(ink)
   }
 
   /** 打った点を、空いているマスに点字で写す。写した点は消す */
