@@ -6,7 +6,7 @@
 テストも `git commit` も同じロケット、ブラウザ操作もタスクの作成も同じ「見回す」になっていて、Clawd を見ても何をしているか分からない。
 出来事とアクションの 1 対 1 は保ったまま専用のアクションを足し、大の出来事には、ときどき金色の豪華版を出す。
 
-試作: `node .scratch/work-pane/prototype/acts.mjs`（キーの一覧は画面の下に出る）
+試作: `git show af2bc16:.scratch/work-pane/prototype/acts.mjs`
 
 ## アクション（人の決定）
 
