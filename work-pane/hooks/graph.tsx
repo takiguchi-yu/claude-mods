@@ -17,48 +17,60 @@ const DOT_MS = 50
 /** 図の上の行（凡例）の数。押された行から図の行を出すのに使う */
 const HEAD_ROWS = 1
 
-/**
- * sel は選んだノード（R116・R117）、hover はマウスが乗っているノード（R118）、ms は描いたときの時計、
- * seen は線ごとに見た記録の時刻、flashes は光らせ始めた時計（R72・R103・R110）
- */
-export type State = {
-  sel: string | null
-  hover: string | null
-  ms: number
-  seen: Record<string, number>
-  flashes: Record<string, number>
-  /** ノードごとの鼓動の見た目と、その比べる鍵（R132・R133・R138） */
-  beats: Record<string, BeatLook>
-  beatKey: string
-  /** 伸ばしている線・縮めている線の見た目を比べる鍵（R150） */
-  growKey: string
-}
+/** sel は選んだノード（R116・R117）、hover はマウスが乗っているノード（R118）、turn は時計で文字を描き直した回数 */
+export type State = { sel: string | null; hover: string | null; turn: number }
 
 /**
  * 図の描き方。選択・キー・マウス・時計はこのファイルが持ち、見た目だけを差し替える（R167・R170）。
  * surface は描き直しをまたいで同じもので、描き方が自分の状態を覚えておく鍵に使う。
- * tick は時計が 1 つ進むたびに呼ばれ、描き直すなら true を返す。background は凡例と図の下地の色
+ * tick は時計が 1 つ進むたびに呼ばれ、描き直すなら true を返す。background は凡例と図の下地の色。
+ * isRaster は、図を Raster のコマにして hooks に渡すか（R278）。渡すときは paint が frame を返す。
+ * beatMs は、鼓動だけで描き直すときの間隔
  */
 export type Skin<S extends Scene> = {
   paint: (scene: S, columns: number, view: View, ms: number, surface: object) => Painted
   legend: (columns: number, isMotionReduced: boolean, scene: S) => Run[]
   tick: (scene: S, ms: number, surface: object) => boolean
   background?: string
+  isRaster?: (scene: S) => boolean
+  beatMs?: number
 }
 
-const FIRST: State = { sel: null, hover: null, ms: 0, seen: {}, flashes: {}, beats: {}, beatKey: '', growKey: '' }
+/** hooks に渡す 1 コマ（surface.post。R278） */
+export type Post = { columns: number; rows: number; cells: string }
+
+const FIRST: State = { sel: null, hover: null, turn: 0 }
 
 /**
  * 時計と最新の場面。時計の手と入力は描いたときの props を閉じ込めるので、最新はここから読む。
  * sceneMs は最新の場面を受け取った時計（鼓動の呼び出しの経過を進めるため。R134）、phases はノードごとの拍の位置（R135）、
- * growth は伸ばしている線と縮めている線（R139・R142）
+ * growth は伸ばしている線と縮めている線（R139・R142）。
+ * drawnMs は時計で最後に描いたとき、seen は線ごとに見た記録の時刻、flashes は光らせ始めた時計（R72・R103・R110）、
+ * beats と beatKey はノードごとの鼓動の見た目と比べる鍵（R132・R133・R138）、growKey は伸ばす・縮める線の比べる鍵（R150）、
+ * owner は最後に描いた図のマスごとのノード、wideKey は図に重ねている文字の比べる鍵（R278）
  */
-const live = new WeakMap<
-  object,
-  { scene: Scene; ms: number; columns: number; frame: number; sceneMs: number; phases: Map<string, number>; growth: Growth }
->()
+type Clock = {
+  scene: Scene
+  ms: number
+  columns: number
+  frame: number
+  sceneMs: number
+  phases: Map<string, number>
+  growth: Growth
+  drawnMs: number
+  seen: Record<string, number>
+  flashes: Record<string, number>
+  beats: Record<string, BeatLook>
+  beatKey: string
+  growKey: string
+  owner: Painted['owner']
+  wideKey: string
+}
+const live = new WeakMap<object, Clock>()
 
-function flashesAt(s: State, ms: number): Record<string, number> {
+const clockOf = (scene: Scene, columns: number): Clock => ({ scene, ms: 0, columns, frame: scene.frame, sceneMs: 0, phases: new Map(), growth: NO_GROWTH, drawnMs: 0, seen: {}, flashes: {}, beats: {}, beatKey: '', growKey: '', owner: [], wideKey: '' })
+
+function flashesAt(s: Clock, ms: number): Record<string, number> {
   const out: Record<string, number> = {}
   for (const [id, start] of Object.entries(s.flashes)) {
     const t = (ms - start) / GLOW_MS
@@ -68,17 +80,12 @@ function flashesAt(s: State, ms: number): Record<string, number> {
 }
 
 /** 新しく記録された線を光らせ始める（R72・R103・R110）。流し続けている線（R106）は光らせない */
-function noticed(scene: Scene, s: State, ms: number, isMotionReduced: boolean): State | null {
-  let changed = false
-  const seen = { ...s.seen }
-  const flashes = { ...s.flashes }
+function notice(scene: Scene, c: Clock, isMotionReduced: boolean): void {
   for (const e of scene.edges) {
-    if (e.kind === 'trunk' || seen[e.id] === e.at) continue
-    seen[e.id] = e.at
-    changed = true
-    if (e.isFresh && !e.isLive && !isMotionReduced) flashes[e.id] = ms
+    if (e.kind === 'trunk' || c.seen[e.id] === e.at) continue
+    c.seen[e.id] = e.at
+    if (e.isFresh && !e.isLive && !isMotionReduced) c.flashes[e.id] = c.ms
   }
-  return changed ? { ...s, seen, flashes } : null
 }
 
 const KEYS: Readonly<Record<string, 'next' | 'prev' | 'left' | 'right' | 'up' | 'down'>> = {
@@ -105,7 +112,7 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
   const { Box, Text } = surface.elements
   const columns = surface.columns > 0 ? Math.min(surface.columns, props.columns) : props.columns
   // 流し続ける点のコマは、描き始めた時刻のコマ（props.frame）から数える（R104）
-  const clock = live.get(surface) ?? { scene: props, ms: 0, columns, frame: props.frame, sceneMs: 0, phases: new Map<string, number>(), growth: NO_GROWTH }
+  const clock = live.get(surface) ?? clockOf(props, columns)
   if (clock.scene !== props) {
     clock.sceneMs = clock.ms
     // R139・R142: 前の場面と比べて、新しい線を伸ばし、消えた線を縮める。描き始めた時点の場面とは比べない（R141）
@@ -114,9 +121,17 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
   clock.scene = props
   clock.columns = columns
   live.set(surface, clock)
+  notice(props, clock, surface.isMotionReduced)
+  /** 図を描く。Raster で出すなら、コマを hooks に渡す */
+  const render = (scene: S, s: State): Painted => {
+    const painted = skin.paint(scene, clock.columns, viewOf(scene, s, clock, surface.isMotionReduced), clock.ms, surface)
+    clock.owner = painted.owner
+    if (painted.frame !== undefined) surface.post({ columns: clock.columns, rows: scene.rows, cells: painted.frame.cells } satisfies Post)
+    return painted
+  }
 
   if (surface.state === undefined) {
-    surface.setState(noticed(props, FIRST, 0, surface.isMotionReduced) ?? FIRST)
+    surface.setState(FIRST)
     surface.every(DOT_MS, () => {
       const s = surface.state
       const c = live.get(surface)
@@ -132,12 +147,16 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
       for (const [id, phase] of c.phases) beats[id] = lookOf(phase)
       const key = beatKey(beats)
       const isStream = c.scene.edges.some(e => e.isLive || e.isFlowing)
-      const isNewFrame = Math.floor(c.ms / TRUNK_MS) !== Math.floor(s.ms / TRUNK_MS)
+      const isNewFrame = Math.floor(c.ms / TRUNK_MS) !== Math.floor(c.drawnMs / TRUNK_MS)
       // 光らせている間は毎回（終わった回も色を戻すために描く）、流し続けるだけなら 1 桁進むときだけ、
       // 鼓動と、線が生える・縮むのは見た目が変わるときだけ描き直す（R138・R150）
       const isMoving = skin.tick(c.scene as S, c.ms, surface)
-      if (isMoving || Object.keys(s.flashes).length > 0 || (isStream && isNewFrame) || key !== s.beatKey || gKey !== s.growKey)
-        surface.setState({ ...s, ms: c.ms, flashes: keep(s, c.ms), beats, beatKey: key, growKey: gKey })
+      const isBeat = key !== c.beatKey && c.ms % (skin.beatMs ?? DOT_MS) === 0
+      if (!(isMoving || Object.keys(c.flashes).length > 0 || (isStream && isNewFrame) || isBeat || gKey !== c.growKey)) return
+      Object.assign(c, { drawnMs: c.ms, flashes: keep(c, c.ms), beats, beatKey: key, growKey: gKey })
+      // R278: Raster のコマだけを替え、重ねる文字が変わるときだけ木を描き直す
+      if (skin.isRaster?.(c.scene as S) === true && wideKeyOf(render(c.scene as S, s)) === c.wideKey) return
+      surface.setState({ ...s, turn: s.turn + 1 })
     })
     surface.onKey((e: ClientKeyEvent) => {
       const s = surface.state
@@ -152,8 +171,7 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
       const s = surface.state
       const c = live.get(surface)
       if (s === undefined || c === undefined) return
-      const painted = skin.paint(c.scene as S, c.columns, viewOf(c.scene, s, c, surface.isMotionReduced), c.ms, surface)
-      const id = hitAt(painted, e.x, e.y - HEAD_ROWS)
+      const id = hitAt(c, e.x, e.y - HEAD_ROWS)
       if (e.type === 'down' && e.button === 'left') {
         if (id !== s.sel) surface.setState({ ...s, sel: id })
       } else if (e.type === 'move' && e.button === undefined) {
@@ -163,14 +181,15 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
   } else {
     // R119: 選んでいたノード（マウスが乗っていたノード）が消えたら選択を解く。あとで同じノードが現れても選び直さない
     const was = surface.state
-    let next = noticed(props, was, clock.ms, surface.isMotionReduced) ?? was
+    let next = was
     if (current(props, next.sel) !== next.sel || current(props, next.hover) !== next.hover) next = { ...next, sel: current(props, next.sel), hover: current(props, next.hover) }
     if (next !== was) surface.setState(next)
   }
 
   const s = surface.state ?? FIRST
   const view = viewOf(props, s, clock, surface.isMotionReduced)
-  const painted = skin.paint(props, columns, view, clock.ms, surface)
+  const painted = render(props, s)
+  clock.wideKey = wideKeyOf(painted)
   const focusNode = props.nodes.find(n => n.id === (view.focus ?? 'main')) ?? props.nodes[0]
   const line = (runs: readonly Run[], key: string) => (
     <Text key={key}>
@@ -182,6 +201,19 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
     </Text>
   )
   const figure = [line(skin.legend(columns, surface.isMotionReduced, props), 'legend'), ...painted.rows.map((runs, i) => line(runs, `g${i}`))]
+  // R278: 図は下に敷いた Raster が見せる。ここには、Raster に置けない全角の文字だけを出す
+  const sheet =
+    painted.frame === undefined ? null : (
+      <Box key="sheet" height={props.rows} width={columns}>
+        {painted.frame.wides.map(w => (
+          <Box key={`${w.x}:${w.y}`} position="absolute" top={w.y} left={w.x}>
+            <Text color={w.color} {...(skin.background === undefined ? {} : { backgroundColor: skin.background })} bold={w.isBold}>
+              {w.text}
+            </Text>
+          </Box>
+        ))}
+      </Box>
+    )
   // R270: 図だけの場面では、選んだノードの強調だけを見せる
   const below =
     props.isFigureOnly === true
@@ -206,6 +238,7 @@ export function drawGraph<S extends Scene>(skin: Skin<S>, props: S, surface: Cli
           {figure}
         </Box>
       )}
+      {sheet}
       {below}
     </Box>
   )
@@ -221,8 +254,11 @@ function propsOf(r: Run) {
   }
 }
 
+/** 図に重ねている文字を比べる鍵。文字の行で描いているときは空 */
+const wideKeyOf = (painted: Painted): string => (painted.frame === undefined ? '' : JSON.stringify(painted.frame.wides))
+
 /** 光らせている線のうち、まだ 1 秒経っていないもの */
-function keep(s: State, ms: number): Record<string, number> {
+function keep(s: Clock, ms: number): Record<string, number> {
   const out: Record<string, number> = {}
   for (const [id, start] of Object.entries(s.flashes)) if (ms - start < GLOW_MS) out[id] = start
   return out
@@ -237,12 +273,12 @@ function current(scene: Scene, id: string | null): string | null {
  * 描くときの状態。clock の frame は流し続ける点のコマの起点（R104）。
  * 伸ばしている線と縮めている線は、場面が変わった直後の描画にも入るように、state ではなく時計から出す（R139・R142）
  */
-function viewOf(scene: Scene, s: State, clock: { frame: number; ms: number; growth: Growth }, isMotionReduced: boolean): View {
+function viewOf(scene: Scene, s: State, clock: Clock, isMotionReduced: boolean): View {
   return {
     focus: current(scene, s.hover) ?? current(scene, s.sel),
-    frame: clock.frame + Math.floor(s.ms / TRUNK_MS),
-    flashes: isMotionReduced ? {} : flashesAt(s, s.ms),
-    beats: s.beats, // 動きを減らす設定では paint が描かない（R137）
+    frame: clock.frame + Math.floor(clock.drawnMs / TRUNK_MS),
+    flashes: isMotionReduced ? {} : flashesAt(clock, clock.drawnMs),
+    beats: clock.beats, // 動きを減らす設定では paint が描かない（R137）
     grows: growsAt(clock.growth, clock.ms), // 動きを減らす設定では paint が使わない（R149）
     ghosts: ghostsAt(clock.growth, clock.ms),
     isMotionReduced,

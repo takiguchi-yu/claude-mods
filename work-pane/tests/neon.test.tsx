@@ -23,6 +23,20 @@ const sceneIn = async (ui: Ui) => (await ui.find({ type: 'Client', key: 'neon' }
 /** 記録された出来事を「種類 ノード」で並べる */
 const events = async (ui: Ui) => (await sceneIn(ui)).fx.map(f => `${f.kind} ${f.who}`)
 const textIn = async (ui: Ui, key: string) => (await ui.findAll({ type: 'Text', in: key })).map(t => t.text).join('\n')
+/** Raster に描いた図（R278）の、最後のコマの文字と、書き換えた回数。isRefused なら書き換えを拒む */
+function figureOf(on: On) {
+  const at = { text: '', posts: 0, isRefused: false }
+  on('ui.blit', (_, e) => {
+    const { key, cells } = e as unknown as { key: string; cells: string }
+    if (key !== 'figure') return { value: {} } as never
+    at.posts += 1
+    if (at.isRefused) return { deny: 'hidden' } as never
+    at.text = charsOf(cells)
+    return { value: {} } as never
+  })
+  return at
+}
+const charsOf = (cells: string) => [...new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)].filter((_, i) => i % 3 === 0).map(c => String.fromCharCode(c)).join('')
 /** ツールの結果を差し替えられる、下のエンジン */
 function tools(on: On) {
   const answer: { ran: Record<string, unknown> } = { ran: { result: {} } }
@@ -233,7 +247,7 @@ describe('グラフ', () => {
     expect(narrow.text).toContain('▲')
   })
 
-  test('R170: クリックとキーで選んだノードの詳細を出し、ほかを暗くする', async ($, on) => {
+  test('R170・R282: クリックとキーで選んだノードの詳細を出し、ほかを暗くする', async ($, on) => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })
     tools(on)
@@ -259,17 +273,19 @@ describe('グラフ', () => {
     engine(on)
     const clock = mock.clock(on, { now: T0 })
     const answer = tools(on)
+    const figure = figureOf(on)
     await start($)
     answer.ran = { result: {}, isError: true }
     await $.tool.call({ tool: 'Bash', command: 'false' })
     await clock.settle()
     const ui = await openPane($)
     await ui.advance(200)
-    expect(await textIn(ui, 'neon')).not.toMatch(/[╲╱]/)
+    expect(figure.text).toContain('▀')
+    expect(figure.text).not.toMatch(/[╲╱]/)
     await $.tool.call({ tool: 'Bash', command: 'false' })
     await clock.settle()
     await ui.advance(200)
-    expect(await textIn(ui, 'neon')).toMatch(/[╲╱]/)
+    expect(figure.text).toMatch(/[╲╱]/)
     await ui.unmount()
   })
 
@@ -309,23 +325,25 @@ describe('グラフ', () => {
     engine(on).agents = [agentInfo('running')] // main からの線に ✦ が流れ続ける場面
     const clock = mock.clock(on, { now: T0 })
     const answer = tools(on)
+    const figure = figureOf(on)
     await start($)
     await $.turn.start({ text: '', turnId: 't1' })
     const ui = await openPane($)
-    expect(await textIn(ui, 'neon')).toContain('✦')
+    await ui.advance(100)
+    expect(figure.text).toContain('✦')
     await ui.setMotionReduced(true)
     const all = async () => JSON.stringify(await Promise.all(['neon', 'edge:状況:top', 'cost'].map(k => ui.drawn({ in: k }))))
     answer.ran = { result: {}, isError: true }
     await $.tool.call({ tool: 'Bash', command: 'false' })
     await clock.settle()
-    const was = await all()
+    const was = [await all(), figure.text]
     await ui.advance(700)
-    expect(await all()).toBe(was)
-    expect(await textIn(ui, 'neon')).not.toMatch(/[╲╱✦]|Live/)
+    expect([await all(), figure.text]).toEqual(was)
+    expect((await textIn(ui, 'neon')) + figure.text).not.toMatch(/[╲╱✦]|Live/)
     await ui.unmount()
   })
 
-  test('R183: ノードがいちばん多く、演出が重なったときも、1 回の描画は 9 万字に収まる', async ($, on) => {
+  test('R183・R279: Raster で渡せない大きさの図は文字で描き、ノードがいちばん多く、演出が重なったときも、1 回の描画は 9 万字に収まる', async ($, on) => {
     const world = engine(on)
     const clock = mock.clock(on, { now: T0 })
     const answer = tools(on)
@@ -334,7 +352,8 @@ describe('グラフ', () => {
     await $.turn.start({ text: '', turnId: 't1' })
     for (let i = 0; i < 12; i += 1) await $.tool.call({ tool: 'Edit', file_path: `/repo/file-${i}.ts`, old_string: 'a', new_string: 'b' })
     await clock.settle()
-    const ui = await openPane($)
+    const ui = await $.ui.mount({ ...WIDE, props: { ...WIDE.props, bodyColumns: 190 } })
+    expect(await ui.find({ type: 'Raster', key: 'figure' })).toBeUndefined()
     await endTurn($, 'answer')
     await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p' } as never)
     answer.ran = { result: {}, isError: true }
@@ -348,6 +367,59 @@ describe('グラフ', () => {
     }
     expect(most).toBeGreaterThan(20_000)
     expect(most).toBeLessThanOrEqual(MAX_CHARS)
+    await ui.unmount()
+  })
+
+  test('R278・R281: 図は Raster に描き、ターンの間は 0.1 秒ごと、演出の間は 0.05 秒ごとにコマだけを替えて、文字の木は替えない', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    tools(on)
+    const figure = figureOf(on)
+    await start($)
+    await $.turn.start({ text: '', turnId: 't1' })
+    const ui = await openPane($)
+    const tree = async () => JSON.stringify(await ui.drawn({ in: 'neon' }))
+    /** ms 進める間にコマを替えた回数 */
+    const during = async (ms: number) => {
+      const was = figure.posts
+      for (let t = 0; t < ms; t += 50) await ui.advance(50)
+      return figure.posts - was
+    }
+    await during(100)
+    expect(await during(1000)).toBe(10)
+    await $.tool.call({ tool: 'Bash', command: 'git commit -m x' })
+    await clock.settle()
+    await during(300) // 揺れの間（R176）は、重ねた全角の文字も一緒に動く
+    const was = await tree()
+    expect(await during(1000)).toBe(20)
+    expect(await tree()).toBe(was)
+    expect(was).not.toMatch(/[▀▄┼]{2}/)
+    await ui.unmount()
+  })
+
+  test('R280: 図を書き換えられない間は、最後のコマを 1 秒ごとに試し、ペインを描き直したときはそのコマから出す', async ($, on) => {
+    engine(on)
+    const clock = mock.clock(on, { now: T0 })
+    tools(on)
+    const figure = figureOf(on)
+    figure.isRefused = true
+    await start($)
+    const ui = await openPane($)
+    await clock.settle()
+    const tried = figure.posts
+    expect(tried).toBeGreaterThan(0)
+    await clock.advance(3000)
+    expect(figure.posts - tried).toBeGreaterThanOrEqual(2)
+    expect(figure.posts - tried).toBeLessThanOrEqual(4)
+    await ui.redraw()
+    const raster = await ui.find({ type: 'Raster', key: 'figure' })
+    expect(charsOf(raster!.props.cells as string)).toContain('▀')
+    figure.isRefused = false
+    await clock.advance(1000)
+    expect(figure.text).toContain('▀')
+    const done = figure.posts
+    await clock.advance(5000)
+    expect(figure.posts - done).toBeLessThanOrEqual(3) // 2 秒ごとの読み直しでペインが描き直される分だけ
     await ui.unmount()
   })
 })
@@ -393,7 +465,7 @@ describe('グラフの下のタスク一覧', () => {
       expect((await ui.find({ type: 'Text', text: /^ T1$/ }))?.props.dimColor).toBe(true)
       // 図の Client のすぐ次に置く
       const parent = nodesIn(await ui.drawn()).find(n => childrenOf(n).some(c => (c as Node).props?.key === 'glance'))!
-      expect(childrenOf(parent).map(c => (c as Node).props?.key)).toEqual([neon ? 'neon' : 'graph', 'glance'])
+      expect(childrenOf(parent).map(c => (c as Node).props?.key)).toEqual([neon ? 'stack' : 'graph', 'glance'])
       await ui.unmount()
     })
 
@@ -772,8 +844,8 @@ describe('枠・数値・背景', () => {
     const clock = mock.clock(on, { now: T0 })
     let blits = 0
     on('ui.render', { component: 'Underlay' }, () => ({ type: 'engine', ref: 0 }) as never)
-    on('ui.blit', () => {
-      blits += 1
+    on('ui.blit', (_, e) => {
+      if ((e as unknown as { key: string }).key === 'sky') blits += 1
       return { value: {} } as never
     })
     await start($)

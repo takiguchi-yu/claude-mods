@@ -12,7 +12,7 @@ import { aimOf, drawHunt, freeSpots } from './foes'
 import { finaleOf } from './fx'
 import type { Hit, Running, Shot } from './fx'
 import { BEDS, drawCloud, drawGear, drawLight } from './gear'
-import { gridAt, gridInks } from './grid'
+import { eachGrid, gridInks } from './grid'
 import { auraOf, auraTone, CHARGE_S, drawAura, drawHero, gearOf, huntOf, poseOf, scenarioOf } from './hero'
 import { drawSprite, GLYPHS, KIND_INK, SPRITE_ROWS, spriteColumns } from './sprites'
 
@@ -147,22 +147,23 @@ function toneOf(n: SceneNode, isFailing: boolean): (c: Rgb) => Rgb {
 const EDGE_INK = { trunk: INK.violet, read: INK.cyan, write: INK.orange } as const
 const FAINT = 0.35
 
-/** running は main の実行中のツールが続けさせるアクション（R204） */
-export type Look = { isSprite: boolean; isStill: boolean; running?: Running | null }
+/** running は main の実行中のツールが続けさせるアクション（R204）、isRaster は文字の行の代わりに Raster のコマを作るか（R278） */
+export type Look = { isSprite: boolean; isStill: boolean; running?: Running | null; isRaster?: boolean }
 
 /** 図を描く。上限を超えるときは、方眼、火花と花火の順に省く（R183） */
 export function paintNeon(scene: Scene, columns: number, view: View, shot: Shot, look: Look): Painted {
   const width = Math.max(1, columns)
   const plan = planOf(scene, width, look.isSprite, view.focus)
+  if (look.isRaster === true) return { rows: [], owner: plan.owner, frame: draw(scene, width, view, shot, look, plan, 'none').toFrame(shot.shift) }
   let rows: Run[][] = []
   for (const cut of ['none', 'grid', 'particles'] as const) {
-    rows = draw(scene, width, view, shot, look, plan, cut)
+    rows = draw(scene, width, view, shot, look, plan, cut).toRows(shot.shift)
     if (sizeOf(rows) <= MAX_CHARS) break
   }
   return { rows, owner: plan.owner }
 }
 
-function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, plan: Plan, cut: 'none' | 'grid' | 'particles'): Run[][] {
+function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, plan: Plan, cut: 'none' | 'grid' | 'particles'): Canvas {
   const canvas = new Canvas(width, scene.rows)
   const { at, paths } = plan
   const { ms } = shot
@@ -315,14 +316,9 @@ function draw(scene: Scene, width: number, view: View, shot: Shot, look: Look, p
   }
   if (cut === 'none') {
     const inks = gridInks(shot.flow)
-    for (let y = 0; y < scene.rows; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const cell = gridAt(x, y, shot.flow)
-        if (cell !== null) canvas.put(x, y, cell.ch, inks[cell.step]!)
-      }
-    }
+    eachGrid(width, scene.rows, shot.flow, (x, y, cell) => canvas.put(x, y, cell.ch, inks[cell.step]!))
   }
-  return canvas.toRows(shot.shift)
+  return canvas
 }
 
 /** ファイルの色。そのファイルへの線が、書いたものか読んだものかで決まる（R167） */

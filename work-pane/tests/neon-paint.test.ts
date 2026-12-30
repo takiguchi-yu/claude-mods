@@ -268,6 +268,35 @@ describe('出来事への反応', () => {
   })
 })
 
+/** Raster のコマを、マスごとの文字と文字色にする */
+function wordsIn(cells: string): { ch: string; color: string }[] {
+  const words = new Uint32Array(Uint8Array.from(atob(cells), c => c.charCodeAt(0)).buffer)
+  return Array.from({ length: words.length / 3 }, (_, i) => ({ ch: String.fromCodePoint(words[i * 3]!), color: `#${words[i * 3 + 1]!.toString(16).padStart(6, '0')}` }))
+}
+
+test('R278: Raster のコマは、文字の行で描いた図と同じマス・同じ色になる。全角と幅の決まらない文字は、図に入れずに重ねる', () => {
+  const names = ['設計メモ.md', 'café.ts', '🍣.txt', '한글.md']
+  const at = build([agent('a1', { touches: names.map(n => touch(`/r/${n}`)) })])
+  for (const shift of [-1, 0, 1]) {
+    const shot = { ...STILL_SHOT, ms: 900, flow: 700, shift, bursts: launch([], 1, 2, 0) }
+    const look = { isSprite: at.isSprite, isStill: false }
+    const { frame, owner } = paintNeon(at.scene, WIDTH, view(), shot, { ...look, isRaster: true })
+    const text = paintNeon(at.scene, WIDTH, view(), shot, look)
+    expect(owner).toEqual(text.owner)
+    const words = wordsIn(frame!.cells)
+    expect(words.length).toBe(WIDTH * at.scene.rows)
+    for (const c of cellsIn(text)) {
+      if (cellsOf(c.ch) === 2 || c.ch === ' ' || c.ch === 'é' || c.ch === '…') continue
+      expect(words[c.y * WIDTH + c.x]).toEqual({ ch: c.ch, color: c.color })
+    }
+    expect(words.filter(w => cellsOf(w.ch) !== 1 || /[^\x20-\x7e·•★✦─-◿⠀-⣿]/u.test(w.ch))).toEqual([])
+    const over = frame!.wides.map(w => w.text)
+    expect(over).toContain('設計メモ')
+    expect(over).toContain('調査中')
+    for (const w of frame!.wides) expect(linesOf(text)[w.y]).toContain(w.text)
+  }
+})
+
 test('R183: 9 万字を超えるときは、方眼を先に省き、それでも超えれば火花と花火を省く。絵とタグは残す', () => {
   const wide = build([agent('a1')], { rows: 40, isFill: true }, 300)
   const at = (width: number, shot: Shot) => paintNeon(wide.scene, width, view(), shot, { isSprite: true, isStill: false })

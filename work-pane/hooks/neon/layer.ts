@@ -5,10 +5,13 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
 import type { Fx, FxKind } from '../../types'
+import type { Post } from '../graph'
 import { MAIN } from '../model'
-import { encode, paintSky } from './backdrop'
+import { EDGE, paintSky } from './backdrop'
 import { launch } from './burst'
 import type { Burst } from './burst'
+import { encode, filled } from './cells'
+import { NIGHT } from './color'
 import { burstsFor, endOf, finaleOf, isDetached, isRareAt, push, startOf } from './fx'
 import type { FxLog } from './fx'
 import { STACK_S } from './gear'
@@ -27,6 +30,38 @@ const fx = atom({ plugin: 'work-pane', key: 'fx' } as const, { seq: 0, list: [] 
 // 同じ宣言をここにも置く（shape を上げるときは両方を上げる）
 const isOpen = atom({ plugin: 'work-pane', key: 'isOpen' } as const, false, { shape: 'open-1' })
 const turnAt = atom({ plugin: 'work-pane', key: 'turnAt' } as const, null as number | null, { shape: 'turn-at-1' })
+
+/** 図の Raster の key と、1 度に渡せる文字数（surface.post は 10 万字まで） */
+export const FIGURE = 'figure'
+const MAX_POST = 99_000
+/** 図の最後の 1 コマ。ペインを描き直すたびに、ここから出し直す（R279） */
+let figure: Post | null = null
+/** 書き換えを拒まれて、出し直しを待っているか */
+let isRetrying = false
+
+/** 図を Raster で描ける大きさか（R278）。1 マスは base64 で 16 文字。Raster は 512×256 桁まで */
+export const fitsRaster = (columns: number, rows: number): boolean => columns > 0 && columns <= 512 && rows <= 256 && columns * rows * 16 <= MAX_POST
+
+/** 図の最後のコマ。大きさが違えば、下地だけ */
+export const figureCells = (columns: number, rows: number): string =>
+  figure !== null && figure.columns === columns && figure.rows === rows ? figure.cells : encode(filled(columns * rows, 0xffffff, Number.parseInt(NIGHT.slice(1), 16)))
+
+/** 図のコマを受け取って書き換える（R278）。拒まれている間は、最後のコマを 1 秒ごとに試す（R279） */
+async function showFigure($: EngineInterface, requestId: string): Promise<void> {
+  if (figure === null) return
+  const isDenied = await $.ui.blit({ requestId, key: FIGURE, ...figure }).then(
+    out => out.deny !== undefined,
+    () => true,
+  )
+  if (!isDenied || isRetrying || !(await read($, isOpen))) return
+  isRetrying = true
+  $.clock.after(PACE.denied, () => {
+    isRetrying = false
+    void showFigure($, requestId).catch(() => undefined)
+  })
+}
+
+const isPost = (data: unknown): data is Post => typeof data === 'object' && data !== null && 'cells' in data && typeof data.cells === 'string' && 'columns' in data && typeof data.columns === 'number' && 'rows' in data && typeof data.rows === 'number'
 
 /** 背景を描く場所。出していなければ null */
 type Stand = { requestId: string; columns: number; rows: number; isBusy: boolean }
@@ -131,7 +166,7 @@ async function tick($: EngineInterface, mine: number, waited: number): Promise<v
 }
 
 function cellsAt(at: Stand): string {
-  const visible = Math.max(20, at.columns - (paneColumns === 0 ? 0 : paneColumns + 3))
+  const visible = Math.max(20, at.columns - (paneColumns === 0 ? 0 : paneColumns + EDGE))
   return encode(paintSky({ columns: at.columns, rows: at.rows, visible, ms, flow, bursts }))
 }
 
@@ -145,6 +180,14 @@ function lower(): void {
 
 /** 演出のフックを登録する。設定がオンのときだけ呼ぶ（R160） */
 export function installNeon(on: On): void {
+  on('ui.message', async ($, e, next) => {
+    if (e.module.endsWith('neon/graph.tsx') && isPost(e.data)) {
+      figure = { columns: e.data.columns, rows: e.data.rows, cells: e.data.cells }
+      await showFigure($, e.requestId)
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('ui.press', { plugin: 'work-pane' }, async ($, e, next) => {
     noteFx($, 'press', MAIN)
     return next(e)

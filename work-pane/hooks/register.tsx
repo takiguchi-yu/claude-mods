@@ -51,7 +51,7 @@ import { BEAT } from './beat'
 import { buildScene } from './scene'
 import { callingOf, foremost } from './neon/fx'
 import type { Running } from './neon/fx'
-import { coverWith, installNeon, noteEnd, noteFx, noteStart, perform, recentFx } from './neon/layer'
+import { coverWith, FIGURE, figureCells, fitsRaster, installNeon, noteEnd, noteFx, noteStart, perform, recentFx } from './neon/layer'
 import { parseShow, SHOW_HELP, SHOWS } from './neon/show'
 import { litDigits, partsOf } from './neon/parts'
 import { SpriteHold } from './neon/hold'
@@ -366,6 +366,7 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
   const { Box, Text, Button, Progress, Code } = ui
   // R31: Client を描けるのは端末とデスクトップだけ。vscode・mobile では空の箱になるので、画面の種類で決める
   const Client = (e.surface === 'terminal' || e.surface === 'desktop') && 'Client' in ui ? ui.Client : null
+  const Raster = e.surface === 'terminal' && 'Raster' in ui ? ui.Raster : null
   const view = taskView(await read($, tasks))
   const allTools = await read($, tools)
   const rows = tree(await read($, agents), allTools, await read($, hidden))
@@ -810,11 +811,22 @@ async function draw($: EngineInterface, e: RenderInput<'Pane'> | RenderInput<'Ab
     const placed = isSprite ? fitted : null
     spare = room - (placed ?? scene).rows
     if (isStage) stageKind = placed === null ? 'glyph' : 'clawd'
+    // R278: 図は Raster に描き、選択を受ける Client を上に重ねる。凡例の 1 行を空ける
+    const { rows } = placed ?? scene
+    const sheet =
+      Raster === null || !fitsRaster(inner, rows) ? null : (
+        <Box key="under" position="absolute" top={1} left={0}>
+          <Raster key={FIGURE} columns={inner} rows={rows} cells={figureCells(inner, rows)} />
+        </Box>
+      )
     mapBody =
       glow === null ? (
         <Client key={graphs.keyOf('graph')} module="./graph.tsx" props={scene} />
       ) : (
-        <Client key={graphs.keyOf('neon')} module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($) }} />
+        <Box key="stack" flexDirection="column">
+          {sheet}
+          <Client key={graphs.keyOf('neon')} module="./neon/graph.tsx" props={{ ...(placed ?? scene), isSprite: placed !== null, isBusy, calling: foremost(mainCalls), fx: await recentFx($), isRaster: sheet !== null }} />
+        </Box>
       )
   } else
     mapBody = (

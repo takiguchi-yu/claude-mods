@@ -20,6 +20,15 @@ export function gridAt(x: number, y: number, flow: number): GridCell | null {
   return { ch: isV && isH ? '┼' : isH ? '─' : '│', step: Math.round(wave * STEPS) }
 }
 
+/** 方眼の線のマスだけを順に渡す。線の無いマスは見ない */
+export function eachGrid(columns: number, rows: number, flow: number, visit: (x: number, y: number, cell: GridCell) => void): void {
+  const first = (GAP_X - (Math.floor(flow / COLUMN_MS) % GAP_X)) % GAP_X
+  for (let y = 0; y < rows; y += 1) {
+    const isH = (y + Math.floor(flow / (COLUMN_MS * 2))) % GAP_Y === 0
+    for (let x = isH ? 0 : first; x < columns; x += isH ? 1 : GAP_X) visit(x, y, gridAt(x, y, flow)!)
+  }
+}
+
 /** 段ごとの色。光の帯の色相は時間とともに青緑から桃色の間を行き来する */
 export function gridInks(flow: number): Rgb[] {
   const glow = hsv(0.6 + 0.3 * Math.sin(flow * 0.0002), 0.8, 0.85)

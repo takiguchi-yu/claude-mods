@@ -71,13 +71,14 @@ README の GIF と静止画は [vhs](https://github.com/charmbracelet/vhs) で�
 | `show.ts` | `/work <名前> [gold]` の引数を読む |
 | `burst.ts`・`grid.ts`・`backdrop.ts` | 花火・方眼・会話の余白の背景 |
 | `parts.tsx` と `edge.tsx`・`cost.tsx`・`bar.tsx` | 欄の枠・見出し・費用・進捗バー |
-| `canvas.ts`・`color.ts`・`tween.ts` | 図の面、色の計算（`tint` がタスクの進み具合を色にする）、費用とバーを新しい値まで動かす時計 |
+| `canvas.ts`・`cells.ts`・`color.ts`・`tween.ts` | 図の面、`Raster` に渡すマスの列、色の計算（`tint` がタスクの進み具合を色にする）、費用とバーを新しい値まで動かす時計 |
 
 変えるときに当たるエンジンの制約:
 
 - 同じイベントに、matcher の無いフックを 2 つ登録できない。ツール・送信・ターンの出来事は、`register.tsx` のフックから `noteStart`・`noteEnd`・`noteFx` を呼んで知らせる
 - `on` と `$` は、最上位の関数にしか渡せない（クラスやオブジェクトのメソッドには渡せない）。`read`・`update` に渡す atom は、同じファイルで宣言する。`fx`・`isOpen`・`turnAt` は `layer.ts` にも同じ宣言があり、`shape` を上げるときは両方を上げる
-- `Client` は 1 回の描画が 10 万字を超えると外れる。`paint.ts` が 9 万字で方眼、火花と花火の順に省く
+- 図は `Raster` 1 枚に描く（`Client` の中には置けない）。`graph.tsx` がコマを作って `surface.post` で渡し、`layer.ts` が `$.ui.blit` で書き換える。`Raster` は 1 桁幅の文字だけを受け、1 文字でも外れると図ごと拒む。全角などは `canvas.ts` の `toFrame` が分けて返し、`Client` が上に重ねる
+- 1 度に渡せるのは 10 万字まで。入らない大きさの図は、文字の行で描く。`Client` は 1 回の描画が 10 万字を超えると外れる。`paint.ts` が 9 万字で方眼、火花と花火の順に省く
 - `Client` は 1 回の描画が 1 秒（実時間）を超えても外れ、同じ `key` では二度と描かれない。グラフは `hooks/revive.ts` の間を空けて、新しい `key` で出し直す
 - `Underlay` は全画面の端末でだけ出て、文字の無いマスにだけ見える。右のペインは不透明なので、グラフの中の方眼は `paint.ts` が別に描く
 

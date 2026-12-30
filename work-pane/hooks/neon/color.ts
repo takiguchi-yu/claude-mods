@@ -37,10 +37,21 @@ export function hsv(h: number, s: number, v: number): Rgb {
 export const mix = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 export const dim = (c: Rgb, k: number): Rgb => [c[0] * k, c[1] * k, c[2] * k]
 
-/** 16 段に丸めた #rrggbb。近い色が同じ値になり、同じ色の続くマスを 1 つの文字列にまとめられる（R183） */
-export function hexOf(c: Rgb): string {
-  return `#${c.map(v => (Math.round(clamp(v, 0, 255) / 17) * 17).toString(16).padStart(2, '0')).join('')}`
+const step = (v: number): number => (v <= 0 ? 0 : v >= 255 ? 15 : Math.round(v / 17))
+
+/** 16 段に丸めた 0xRRGGBB。近い色が同じ値になり、同じ色の続くマスをまとめられる（R183）。Raster が 1 度に出せる色の組（1024）も超えにくい */
+export const packOf = (c: Rgb): number => ((step(c[0]) << 16) | (step(c[1]) << 8) | step(c[2])) * 17
+
+const hexes = new Map<number, string>()
+/** 0xRRGGBB の #rrggbb。mod の中では文字列を作るのが遅いので覚えておく */
+export function hexFrom(packed: number): string {
+  let hex = hexes.get(packed)
+  if (hex === undefined) hexes.set(packed, (hex = `#${packed.toString(16).padStart(6, '0')}`))
+  return hex
 }
+
+/** 16 段に丸めた #rrggbb */
+export const hexOf = (c: Rgb): string => hexFrom(packOf(c))
 
 /** 金色に塗り替える（R245）。明るさの差は広げる。狭い幅に寄せると、縁や窓が消えて別の物に見える */
 export function gold(c: Rgb): Rgb {

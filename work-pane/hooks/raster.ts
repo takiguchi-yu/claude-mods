@@ -9,6 +9,7 @@ import type { Phase } from './doing'
 import { hiddenOf } from './grow'
 import type { GhostLine } from './grow'
 import { TRUNK_GAP } from './map'
+import type { Frame } from './neon/canvas'
 import { cellsOf, fit } from './model'
 import type { Scene, SceneEdge, SceneKind, SceneNode } from './scene'
 
@@ -73,7 +74,7 @@ const BIT: readonly (readonly number[])[] = [
 ]
 
 /** 描いた図。rows は行ごとの文字のまとまり、owner は桁ごとのノード（押された桁を決める。R117） */
-export type Painted = { rows: Run[][]; owner: (string | null)[][] }
+export type Painted = { rows: Run[][]; owner: (string | null)[][]; frame?: Frame }
 
 /** ノードの中心（点の座標）。桁の幅が場面と違えば横を伸び縮みさせる */
 function center(n: Pick<SceneNode, 'col' | 'row'>, scale: number): { x: number; y: number } {
@@ -445,8 +446,8 @@ function ownerGrid(cells: Cell[][], labels: (Label | undefined)[][]): (string | 
 }
 
 /** 押された桁のノード（R117）。円とタグの桁、無ければ左右 1 桁の円 */
-export function hitAt(painted: Painted, x: number, y: number): string | null {
-  const row = painted.owner[y]
+export function hitAt({ owner }: Pick<Painted, 'owner'>, x: number, y: number): string | null {
+  const row = owner[y]
   if (row === undefined) return null
   return row[x] ?? row[x - 1] ?? row[x + 1] ?? null
 }
