@@ -10,6 +10,7 @@ import { BUGS, freeSpots, SPOTS, waveOf } from '../hooks/neon/foes'
 import { gold, hexOf, INK, mix } from '../hooks/neon/color'
 import { callingOf, endOf, finaleOf, foremost, isDetached, isRareAt, LEVEL, Stage, startOf } from '../hooks/neon/fx'
 import type { Running, Shot } from '../hooks/neon/fx'
+import { clawdArt } from '../hooks/neon/clawd'
 import { poseOf, scenarioOf } from '../hooks/neon/hero'
 import { sizeOf } from '../hooks/neon/canvas'
 import { MAX_CHARS, paintNeon } from '../hooks/neon/paint'
@@ -441,28 +442,49 @@ test('R265: 小道具と雲は、虫と同じくらいの大きさで描く', ()
 
 describe('考えごとの雲', () => {
   const DOT = hexOf([40, 90, 170])
-  /** 雲の白のマスの数と、点のドットの数。Clawd の右だけを数える */
+  /** 雲の白のマスの数。Clawd の右だけを数える */
   const cloudOf = (p: Painted) => {
-    let [white, dots] = [0, 0]
+    let white = 0
     for (const runs of p.rows.slice(0, main.row)) {
       let x = 0
       for (const r of runs) for (const ch of r.text) {
         if (x > main.col + 6 && x < main.col + 28 && (r.bg === '#ffffff' || (ch === '▀' && r.color === '#ffffff'))) white += 1
-        dots += (r.bg === DOT ? 1 : 0) + (r.color === DOT && ch !== ' ' ? 1 : 0) // 1 マスに上下 2 ドット
         x += cellsOf(ch)
       }
     }
-    return { white, dots }
+    return { white }
   }
 
-  test('R258: ターンの間に 2 秒静かなら雲を出し、点を 1 つずつ増やす。ツールの実行中とターンの外では出さない', () => {
+  test('R258: ターンの間に 2 秒静かなら雲を出す。ツールの実行中とターンの外では出さない', () => {
     expect([1950, 2000, 9950].map(ms => new Play().wait(ms).story().kind)).toEqual(['work', 'think', 'think'])
     expect(cloudOf(draw(new Play().wait(1950))).white).toBe(0)
-    const dots = [2300, 2600, 3100, 3600, 4100].map(ms => cloudOf(draw(new Play().wait(ms))).dots)
-    expect(dots).toEqual([0, 1, 2, 3, 0])
+    expect(cloudOf(draw(new Play().wait(2300))).white).toBeGreaterThan(0)
     expect(new Play().wait(5000, 'other').shot.hero.cloud).toBe(0)
     expect(new Play(false).wait(5000).shot.hero.cloud).toBe(0)
     expect(cloudOf(draw(new Play().wait(5000), null, true)).white).toBe(0) // R182
+  })
+
+  test('R276: 3 つの点を出したまま左から順に跳ねさせ、0.1 秒ごとにどれか 1 つを動かす', () => {
+    const play = new Play().wait(2300)
+    /** 左の点から順の、いちばん低い点からの高さ */
+    const heights = () => {
+      const dots = dotsOf(draw(play), [DOT]).filter(d => d.x > 8)
+      const feet = [12, 15, 18].map(x => Math.max(...dots.filter(d => d.x === x).map(d => d.y)))
+      expect(dots.length).toBe(6) // 横 1・縦 2 ドットが 3 つ
+      return feet.map(y => Math.max(...feet) - y).join('')
+    }
+    const seen = Array.from({ length: 19 }, () => {
+      const now = heights()
+      play.wait(100)
+      return now
+    })
+    const lap = ['010', '020', '010', '001', '002', '001', '100', '200', '100']
+    expect(seen).toEqual([...lap, ...lap, lap[0]!])
+  })
+
+  test('R277: 雲を出している間、Clawd は右を見たまま足踏みする', () => {
+    const poses = [2000, 3500, 5000, 9900].map(ms => poseOf(new Play().wait(ms).story(), 0, 'left').art.join())
+    expect(new Set(poses)).toEqual(new Set([clawdArt({ eyes: 'right', isMouthOpen: false, feet: 'left' }).join()]))
   })
 
   test('R259: 0.3 秒でふくらみ、次のアクションを待たせずに 0.3 秒でしぼむ', () => {
@@ -487,7 +509,7 @@ describe('考えごとの雲', () => {
       const shades = paintNeon(band, 85, VIEW, new Play().wait(3600).shot, { isSprite: true, isStill: false }).rows.flat()
       return shades.reduce((n, r) => n + cellsOf(r.text) * ((r.bg === DOT ? 1 : 0) + (r.color === DOT && r.text.trim() !== '' ? 1 : 0)), 0)
     }
-    expect([dotsIn([]), dotsIn([agent])]).toEqual([3, 3])
+    expect([dotsIn([]), dotsIn([agent])]).toEqual([6, 6])
   })
 
   test('R247・R258: /work think は、ターンの外でも雲を出して、終わるとしぼむ', () => {

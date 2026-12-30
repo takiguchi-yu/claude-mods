@@ -174,9 +174,9 @@ export function drawLight(canvas: Canvas, p: Point, light: number, t: number, to
 /** 考えごとの雲。Clawd の右上に浮かべる */
 const CLOUD = ['..SSSSSSS..', '.SWWWWWWWS.', 'SWWWWWWWWWS', 'SWWWWWWWWWS', '.SWWWWWWWS.', '..SSSSSSS..'] as const
 const CLOUD_AT = { x: 10, y: -12 } as const
-/** 雲の中の点の色と、点が 1 つ増えるまで（秒） */
+/** 雲の中の点の色と、0.1 秒ごとの点の高さ（ドット）。左から 3 コマずつずらし、いつもどれか 1 つが動くようにする（R276） */
 const THOUGHT: Rgb = [40, 90, 170]
-const THOUGHT_S = 0.5
+const BOUNCE = [1, 2, 1, 0, 0, 0, 0, 0, 0] as const
 
 /** 考えている間の雲（R258）。size は 0〜1 で、大きさだけを変える（R259）。薄くすると、重なったノードを暗い雲が覆うため */
 export function drawCloud(canvas: Canvas, p: Point, size: number, t: number, tone: (c: Rgb) => Rgb): void {
@@ -184,7 +184,10 @@ export function drawCloud(canvas: Canvas, p: Point, size: number, t: number, ton
   const b = brushOn(canvas, p, tone)
   const [wide, high] = [CLOUD[0].length, CLOUD.length]
   const y = Math.max(b.top, CLOUD_AT.y + Math.round(Math.sin(t * 2) * 0.6)) // 低い帯では、上端に合わせて下げる
-  if (size === 1) for (let k = 0; k < Math.floor(t / THOUGHT_S) % 4; k += 1) b.dot(CLOUD_AT.x + 2 + k * 3, y + 3, THOUGHT)
+  if (size === 1) {
+    const step = Math.floor(t * 10 + 1e-6) // 0.3 × 10 のような小数の誤差で、1 コマ戻らないようにする
+    for (let k = 0; k < 3; k += 1) for (const j of [3, 4]) b.dot(CLOUD_AT.x + 2 + k * 3, y + j - BOUNCE[(step + BOUNCE.length - k * 3) % BOUNCE.length]!, THOUGHT)
+  }
   // 小さい間は、元の絵のマスを間引いて、まん中に寄せる
   const [w, h] = [Math.max(1, Math.round(wide * size)), Math.max(1, Math.round(high * size))]
   const small = Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => CLOUD[Math.floor(((j + 0.5) * high) / h)]![Math.floor(((i + 0.5) * wide) / w)]!).join(''))
